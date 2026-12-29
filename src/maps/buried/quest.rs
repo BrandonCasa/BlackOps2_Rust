@@ -10,8 +10,8 @@ use crate::{
     damage::{EnemyDeath, ImpactSource},
     gameplay::Zombie,
     life::{LifeState, Vitality},
+    perks::PerkInventory,
     rendering::AmplifierCharge,
-    solo_revive::PerkInventory,
 };
 use avian3d::prelude::SpatialQuery;
 use std::collections::VecDeque;
@@ -228,7 +228,7 @@ fn dialogue(
         return;
     }
     while let Some(line) = dialogue.queue.pop_front() {
-        if let Some(alias) = audio::resolve_alias(&game, &line) {
+        if let Some(alias) = game.audio.resolve_alias(&line) {
             dialogue.current = Some(audio::emit(
                 &mut commands,
                 alias,
@@ -339,7 +339,7 @@ fn setup(
             }
         }
     }
-    for spot in sites(&game, "sq_amplifier_spot") {
+    for spot in game.sites.named("sq_amplifier_spot") {
         let e = spot.spawn(&mut commands, &game, &server);
         let drone = audio::emit_loop(
             &mut commands,

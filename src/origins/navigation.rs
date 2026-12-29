@@ -186,27 +186,20 @@ pub(crate) fn bind(game: &mut GameDefinition, bytes: &[u8]) -> Result<(), String
 }
 
 fn derive_zones(game: &GameDefinition, data: &PathData) -> Result<BTreeMap<u16, ZoneId>, String> {
-    use avian3d::prelude::{Collider, SimpleCollider};
+    use avian3d::prelude::SimpleCollider;
     use bevy::prelude::{Quat, Vec3};
     let shapes = game
         .access
         .volumes
         .iter()
         .map(|volume| {
-            let vertices = volume
-                .volume
-                .vertices
-                .iter()
-                .copied()
-                .map(Vec3::from_array)
-                .collect::<Vec<_>>();
-            let collider = Collider::convex_hull(&vertices).ok_or_else(|| {
+            let collider = volume.volume.collider().ok_or_else(|| {
                 format!(
                     "Gameplay zone {} has an invalid source volume {}",
                     volume.zone.0, volume.volume.id
                 )
             })?;
-            let origin = Vec3::from_array(volume.volume.position);
+            let origin = volume.volume.position;
             let bounds = collider.aabb(origin, Quat::IDENTITY, crate::assets::SOURCE_UNIT_METERS);
             Ok((&volume.zone, origin, bounds, collider))
         })
@@ -268,7 +261,7 @@ fn derive_zones(game: &GameDefinition, data: &PathData) -> Result<BTreeMap<u16, 
 
 #[test]
 fn native_paths_keep_directed_ids_and_convert_costs_and_axes_once() {
-    let mut game: GameDefinition = super::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     game.content.navigation_nodes.clear();
     game.content.navigation_links.clear();
     game.access.volumes.clear();

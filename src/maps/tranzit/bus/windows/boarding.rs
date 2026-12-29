@@ -364,7 +364,6 @@ fn play(
     damage: u32,
     queue: &mut DamageQueue,
     dt: f32,
-    barriers: &mut Barriers,
     roof_free: bool,
 ) {
     let open = &w.slots[r.slot];
@@ -393,7 +392,6 @@ fn play(
                 if piece.state == BoardState::Closed {
                     piece.state = BoardState::Opening(0.);
                     w.pulled += 1;
-                    barriers.destroyed += 1;
                     sound(
                         commands,
                         "zmb_break_boards",
@@ -462,7 +460,6 @@ fn play(
         Phase::Idle => r.gate(open, zombie, session, player),
         Phase::Climb | Phase::ThroughDoor | Phase::Drop => {
             w.boarded += 1;
-            barriers.entries += 1;
             r.walk(Phase::Inside, commands, entity, zombie);
         }
         Phase::ClimbRoof | Phase::Ascend => {
@@ -492,12 +489,7 @@ pub(super) fn carry(
         if rider.phase.scripted() || rider.previous == *body {
             continue;
         }
-        let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         let center = body_center(enemy, zombie.crawler());
@@ -527,7 +519,6 @@ pub(super) fn move_zombies(
     )>,
     on: Res<OnBus>,
     mut queue: ResMut<DamageQueue>,
-    mut barriers: ResMut<Barriers>,
 ) {
     let (Ok((mut bus, body, mut windows)), Ok((owner, player, pose, life))) =
         (buses.single_mut(), players.single())
@@ -633,12 +624,7 @@ pub(super) fn move_zombies(
             }
             continue;
         }
-        let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         let center = body_center(enemy, zombie.crawler());
@@ -662,7 +648,6 @@ pub(super) fn move_zombies(
                     enemy.damage,
                     &mut queue,
                     dt,
-                    &mut barriers,
                     roof_free,
                 );
                 if r.phase == Phase::ClimbRoof {
@@ -743,7 +728,7 @@ pub(super) fn move_zombies(
             && delta.y.abs() < 74. * INCH
             && (moving || here.xz().distance_squared(open.jump.xz()) <= (16. * INCH).powi(2));
         if ram || reachable && attached < 6 && zombie.action != EnemyAnimation::Attack {
-            let side = if slot >= 5 && slot < FRONT && bus.shape.doors_open {
+            let side = if (5..FRONT).contains(&slot) && bus.shape.doors_open {
                 if slot == 5 { 'l' } else { 'r' }
             } else if session.random() % 10 > 5 {
                 'r'

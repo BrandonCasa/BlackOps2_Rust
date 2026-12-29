@@ -154,12 +154,22 @@ struct CachedPose {
     used: bool,
 }
 
+pub(super) struct RayInstance {
+    pub(super) blas: Blas,
+    pub(super) transform: Mat4,
+    pub(super) materials: Arc<[MaterialKey]>,
+    pub(super) uvs: Arc<[Vec<u32>]>,
+}
+
 #[derive(Resource, Default)]
 pub(super) struct AnimatedBlas {
     inputs: Vec<Instance>,
     poses: HashMap<(BufferId, usize), CachedPose>,
-    pub(super) instances: Vec<(Blas, Mat4, Arc<[MaterialKey]>, Arc<[Vec<u32>]>)>,
+    pub(super) instances: Vec<RayInstance>,
     pub(super) changed: bool,
+    // Pose updates rebuild the TLAS, but leave these two streams alone.
+    pub(super) material_revision: u64,
+    pub(super) uv_revision: u64,
     #[cfg(feature = "dev-tools")]
     pub(super) skinned_count: usize,
     #[cfg(feature = "dev-tools")]
@@ -223,7 +233,7 @@ fn extract(
             continue;
         }
         scene.inputs.push(Instance {
-            entity: entity.into(),
+            entity,
             model: draw.model,
             lod: draw.lod,
             transform: transform.to_matrix(),
@@ -243,11 +253,14 @@ pub(super) fn build(
         poses,
         instances,
         changed,
+        material_revision,
+        uv_revision,
         #[cfg(feature = "dev-tools")]
         skinned_count,
         ..
     } = &mut *scene;
     *changed = false;
+    let previous_count = instances.len();
     #[cfg(feature = "dev-tools")]
     {
         *skinned_count = 0;
@@ -312,35 +325,41 @@ pub(super) fn build(
         }
         let uvs = &model.ray_uvs[input.lod];
         debug_assert_eq!(uvs.len(), geometry.materials.len());
-        if let Some((blas, transform, materials, previous_uvs)) = instances.get_mut(count) {
-            if *blas != pose.blas {
-                *blas = pose.blas.clone();
+        if let Some(current) = instances.get_mut(count) {
+            if current.blas != pose.blas {
+                current.blas = pose.blas.clone();
                 *changed = true;
             }
-            if *transform != input.transform {
-                *transform = input.transform;
+            if current.transform != input.transform {
+                current.transform = input.transform;
                 *changed = true;
             }
-            if !Arc::ptr_eq(materials, &geometry.materials) {
-                *materials = geometry.materials.clone();
+            if !Arc::ptr_eq(&current.materials, &geometry.materials) {
+                current.materials = geometry.materials.clone();
+                *material_revision += 1;
                 *changed = true;
             }
-            if !Arc::ptr_eq(previous_uvs, uvs) {
-                *previous_uvs = uvs.clone();
+            if !Arc::ptr_eq(&current.uvs, uvs) {
+                current.uvs = uvs.clone();
+                *uv_revision += 1;
                 *changed = true;
             }
         } else {
-            instances.push((
-                pose.blas.clone(),
-                input.transform,
-                geometry.materials.clone(),
-                uvs.clone(),
-            ));
-            *changed = true;
+            instances.push(RayInstance {
+                blas: pose.blas.clone(),
+                transform: input.transform,
+                materials: geometry.materials.clone(),
+                uvs: uvs.clone(),
+            });
         }
         count += 1;
     }
-    *changed |= instances.len() != count || !pending.is_empty();
+    if count != previous_count {
+        *material_revision += 1;
+        *uv_revision += 1;
+        *changed = true;
+    }
+    *changed |= !pending.is_empty();
     instances.truncate(count);
     poses.retain(|_, pose| std::mem::take(&mut pose.used));
     if pending.is_empty() {
@@ -366,7 +385,7 @@ pub(super) fn build(
                 })
                 .collect();
             BlasBuildEntry {
-                blas: &instances[index].0,
+                blas: &instances[index].blas,
                 geometry: BlasGeometries::TriangleGeometries(triangles),
             }
         })

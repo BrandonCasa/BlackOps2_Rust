@@ -19,10 +19,12 @@ fn packed_half(value: f32) -> u16 {
 fn packed_vertex(position: Vec3, color: [u8; 4], uv: Vec2, normal: u32, tangent: u32) -> [u8; 32] {
     let mut bytes = [0u8; 32];
     for (word, value) in bytes
-        .chunks_exact_mut(4)
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
         .zip([position.x, position.y, position.z, -1.])
     {
-        word.copy_from_slice(&value.to_le_bytes());
+        *word = value.to_le_bytes();
     }
     bytes[16..20].copy_from_slice(&color);
     bytes[20..22].copy_from_slice(&packed_half(uv.x).to_le_bytes());
@@ -88,7 +90,7 @@ fn the_sun_submits_distinct_sprites_in_one_draw() {
     assert_eq!(indices, 30 * 6);
     assert_eq!(data.indices.len(), indices as usize * 2);
     assert_eq!(data.vertices.len(), 30 * 4 * 32);
-    for (i, v) in data.vertices.chunks_exact(32).enumerate() {
+    for (i, v) in data.vertices.as_chunks::<32>().0.iter().enumerate() {
         assert_eq!(v[12..16], (-63_f32).to_le_bytes());
         assert_eq!(v[16..20], [(i / 4) as u8, 11, 255, 127]);
     }
@@ -114,8 +116,7 @@ pub(super) fn line_rotation(velocity: Vec3, to_eye: Vec3) -> Option<Quat> {
 
 #[test]
 fn origins_box_marker_keeps_its_axis_when_viewed_from_below() {
-    let catalog: super::Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let catalog = &*crate::test_support::FX;
     let marker = &catalog.effects["maps/zombie_tomb/fx_tomb_marker"];
     let facing = crate::staff_puzzles::native_rotation(-90., 0., -90.);
     for line in &marker.elements[..2] {
@@ -178,8 +179,7 @@ pub(super) fn quad(
 
 #[test]
 fn spawn_lantern_tapers_at_the_lens_and_opens_away_from_it() {
-    let catalog: super::Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let catalog = &*crate::test_support::FX;
     let ray = catalog.effects["maps/zombie_tomb/fx_tomb_light_md"]
         .elements
         .iter()
@@ -310,6 +310,10 @@ pub(super) fn trail(
 ) -> Result<(NativeEffectGeometry, Aabb, u32), String> {
     let inverse = pose.compute_affine().inverse();
     let local_start = inverse.transform_vector3(start - pose.translation);
+    let length = local_start.length();
+    if !length.is_finite() || !size.is_finite() || !rotation.is_finite() {
+        return Err("original trail has non-finite dimensions".into());
+    }
     let source_from_bevy = crate::rendering::world::source_frame().inverse();
     // Source trail vertices span a cross-section. Extruding in local XY
     // collapses flat ribbons when the projectile travels down local X.
@@ -322,24 +326,27 @@ pub(super) fn trail(
     let (sin, cos) = rotation.sin_cos();
     let a = right * cos - depth * sin;
     let b = right * sin + depth * cos;
-    let length = local_start.length();
     let sections = if source.split_distance > 0. {
         (length / (source.split_distance * 0.0254)).ceil().max(1.) as usize
     } else {
         1
     };
     let count = source.vertices.len();
-    let vertex_count = (sections + 1)
-        .checked_mul(count)
+    let vertex_count = sections
+        .checked_add(1)
+        .and_then(|rings| rings.checked_mul(count))
         .filter(|count| *count > 0 && *count <= u16::MAX as usize + 1)
         .ok_or("original trail exceeds one Uint16 draw or has no vertices")?;
-    if !source.indices.len().is_multiple_of(2)
-        || source.indices.iter().any(|v| *v as usize >= count)
-    {
+    let (edges, tail) = source.indices.as_chunks::<2>();
+    if edges.is_empty() || !tail.is_empty() || source.indices.iter().any(|v| *v as usize >= count) {
         return Err("original trail has an invalid edge index".into());
     }
     let mut vertices = Vec::with_capacity(vertex_count * 32);
-    let mut indices = Vec::with_capacity(sections * source.indices.len() * 6);
+    let index_count = (sections * 6)
+        .checked_mul(edges.len())
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or("original trail exceeds the draw index count")?;
+    let mut indices = Vec::with_capacity(index_count as usize * 2);
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
     for ring in 0..=sections {
@@ -374,9 +381,9 @@ pub(super) fn trail(
         }
     }
     for ring in 0..sections {
-        for edge in source.indices.chunks_exact(2) {
-            let a = ring * count + edge[0] as usize;
-            let b = ring * count + edge[1] as usize;
+        for &[from, to] in edges {
+            let a = ring * count + from as usize;
+            let b = ring * count + to as usize;
             let c = a + count;
             let d = b + count;
             for index in [a, b, c, b, d, c] {
@@ -384,7 +391,6 @@ pub(super) fn trail(
             }
         }
     }
-    let index_count = (indices.len() / 2) as u32;
     Ok((
         NativeEffectGeometry {
             layout: NativeEffectVertexLayout::Packed32,
@@ -398,8 +404,7 @@ pub(super) fn trail(
 
 #[test]
 fn ray_gun_ribbon_has_width_across_the_flight_path() {
-    let catalog: super::Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let catalog = &*crate::test_support::FX;
     let effect = &catalog.effects["weapon/raygun2/fx_zm_raygun2_ug_bolt_emit"];
     let source = effect.elements[0].trail.as_ref().unwrap();
     let (_, bounds, _) = trail(
@@ -414,4 +419,33 @@ fn ray_gun_ribbon_has_width_across_the_flight_path() {
     )
     .unwrap();
     assert!(bounds.half_extents.z > 0.02);
+}
+
+#[test]
+fn unrepresentable_trails_never_reach_the_vertex_or_index_upload() {
+    let catalog = &*crate::test_support::FX;
+    let effect = &catalog.effects["weapon/raygun2/fx_zm_raygun2_ug_bolt_emit"];
+    let mut source = effect.elements[0].trail.clone().unwrap();
+    let invalid = |source: &Trail, start: Vec3| {
+        assert!(
+            trail(
+                source,
+                Transform::IDENTITY,
+                start,
+                Vec3::Y,
+                Vec2::ONE,
+                0.,
+                [255; 4],
+                Affine2::IDENTITY
+            )
+            .is_err()
+        );
+    };
+    invalid(&source, Vec3::X * f32::MAX);
+    invalid(&source, Vec3::splat(f32::NAN));
+    source.split_distance = f32::MIN_POSITIVE;
+    invalid(&source, Vec3::X);
+    source.split_distance = 1.;
+    source.indices.clear();
+    invalid(&source, Vec3::X);
 }

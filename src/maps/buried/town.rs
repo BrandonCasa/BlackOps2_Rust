@@ -101,7 +101,7 @@ fn setup(
         (Recipe::Booze, "booze_p6_zm_bu_booze"),
         (Recipe::Candy, "candy_p6_zm_bu_sloth_candy_bowl"),
     ] {
-        for s in sites(&game, key) {
+        for s in game.sites.named(key) {
             if s.get("script_forcespawn") == "1" {
                 stock.jail.insert(recipe, (s.id, s.pose));
             } else {
@@ -109,7 +109,7 @@ fn setup(
             }
         }
     }
-    for site in sites(&game, "piece_purchase") {
+    for site in game.sites.named("piece_purchase") {
         let kind = match site.get("script_noteworthy") {
             "candy" => Recipe::Candy,
             "booze" => Recipe::Booze,
@@ -124,15 +124,10 @@ fn setup(
     }
     let rules: serde_json::Value =
         serde_json::from_str(include_str!("../../../gameplay/buried/rules.json")).unwrap();
-    for source in sites(&game, "chalk_p6_zm_bu_chalk") {
+    for source in game.sites.named("chalk_p6_zm_bu_chalk") {
         let key = source.get("script_noteworthy");
         let weapon = WeaponId(format!("weapon.{key}"));
-        let def = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == weapon)
-            .expect("wallbuy weapon");
+        let def = game.content.weapon(&weapon).expect("wallbuy weapon");
         let (outline, wall, price) = if key == "tazer_knuckles_zm" {
             // _zm_weap_tazer_knuckles registers its own melee price.
             (
@@ -164,7 +159,7 @@ fn setup(
             },
         );
     }
-    for s in sites(&game, "chalk_buildable_trigger") {
+    for s in game.sites.named("chalk_buildable_trigger") {
         let pose = game.site(s.get("target")).pose;
         let question = native_fx::emit(&mut commands, "maps/zombie/fx_zmb_wall_buy_question", pose);
         commands.spawn((
@@ -433,11 +428,9 @@ pub(super) fn install(
         .insert((placement, usable, Visibility::Inherited));
     if let Some(scene) = game
         .content
-        .weapons
-        .iter()
-        .find(|w| w.id == source.weapon)
+        .weapon(&source.weapon)
         .and_then(|w| w.pickup.as_ref())
-        .and_then(|id| game.content.presentations.iter().find(|p| &p.id == id))
+        .and_then(|id| game.content.presentation(id))
         .and_then(|p| p.scene.as_ref())
     {
         let offset = if source.weapon.0 == "weapon.870mcs_zm" {

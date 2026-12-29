@@ -28,13 +28,7 @@ pub(super) fn handoff_time(clip: &crate::origins::content::AnimationDefinition) 
 }
 #[test]
 fn unmarked_deaths_run_to_the_fallback_but_authored_handoffs_win() {
-    use crate::origins::content::AnimationDefinition;
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        animations: Vec<AnimationDefinition>,
-    }
-    let catalog: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/enemies.json"));
+    let catalog = &*crate::test_support::ACTORS;
     let handoff = |name: &str| {
         handoff_time(
             catalog
@@ -519,11 +513,7 @@ fn bullets(
             continue;
         };
         let point = event.origin + *direction * hit.distance;
-        let weapon = game
-            .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == event.weapon);
+        let weapon = game.content.weapon(&event.weapon);
         if let Some(effect) = weapon.and_then(|weapon| {
             effects.impact(weapon.mechanics.impact_type, 7, 2 | u32::from(limb.head))
         }) {
@@ -682,12 +672,7 @@ fn severed(wounds: &crate::combat_effects::Wounds, joint: &str) -> bool {
 #[test]
 fn amputations_keep_both_thighs_and_only_the_remaining_shins() {
     use crate::combat_effects::{BodyGib, Wounds};
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        enemies: Vec<crate::origins::content::EnemyDefinition>,
-    }
-    let actors: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/enemies.json"));
+    let actors = &*crate::test_support::ACTORS;
     let profile = actors
         .enemies
         .iter()

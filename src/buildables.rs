@@ -86,7 +86,10 @@ impl Plugin for BuildablePlugin {
                     .in_set(GameStep::Combat)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 collect_shield
@@ -199,42 +202,35 @@ fn actions(
         && !state.drone_disabled
         && state.drone.is_none()
         && state.drone_cooldown <= 0.
+        && let Some(home) = crafting.drone_home()
     {
-        if let Some(home) = crafting.drone_home() {
-            let entity = commands
-                .spawn((
-                    Drone::new(owner, home, state.drone_upgraded),
-                    SessionEntity,
-                    Transform::from_translation(pose.translation + Vec3::Y * 2.),
-                    Visibility::Inherited,
-                    Vitality::ordinary_actor(200, 200).expect("drone health"),
-                    Collider::sphere(0.4),
-                    crate::hit_regions::Hitboxes::humanoid(0.8, 0.4),
-                    RigidBody::Kinematic,
-                    CustomPositionIntegration,
-                ))
-                .id();
-            visual(
-                &mut commands,
-                entity,
-                "veh_t6_dlc_zm_quadrotor",
-                &game,
-                &server,
-            );
-            crate::audio::emit_loop(
-                &mut commands,
-                "veh_qrdrone_turbine_idle",
-                crate::audio::SoundSource::attached(entity),
-            );
-            equipment.owned.remove("equip_dieseldrone_zm");
-            state.drone = Some(entity);
-            if equipment.equipped.as_deref() == Some("equip_dieseldrone_zm") {
-                equipment.equipped = equipment
-                    .owned
-                    .contains("tomb_shield_zm")
-                    .then(|| "tomb_shield_zm".into());
-            }
-        }
+        let entity = commands
+            .spawn((
+                Drone::new(owner, home, state.drone_upgraded),
+                SessionEntity,
+                Transform::from_translation(pose.translation + Vec3::Y * 2.),
+                Visibility::Inherited,
+                Vitality::ordinary_actor(200, 200).expect("drone health"),
+                Collider::sphere(0.4),
+                crate::hit_regions::Hitboxes::humanoid(0.8, 0.4),
+                RigidBody::Kinematic,
+                CustomPositionIntegration,
+            ))
+            .id();
+        visual(
+            &mut commands,
+            entity,
+            "veh_t6_dlc_zm_quadrotor",
+            &game,
+            &server,
+        );
+        crate::audio::emit_loop(
+            &mut commands,
+            "veh_qrdrone_turbine_idle",
+            crate::audio::SoundSource::attached(entity),
+        );
+        equipment.remove_item("equip_dieseldrone_zm");
+        state.drone = Some(entity);
     }
     if input.buildable && equipment.owned.contains("tomb_shield_zm") && equipment.shield_health > 0
     {
@@ -255,9 +251,7 @@ fn actions(
                     .iter()
                     .all(|(_, p)| p.translation.distance_squared(position) >= 2.54_f32.powi(2))
                     && shield_reachable(&query, player.eye(pose), position, &filter)
-                    && query
-                        .shape_intersections(&shape, position, rotation, &filter)
-                        .is_empty()
+                    && crate::environment::is_clear(&query, &shape, position, rotation, &filter)
                 {
                     if let Some(previous) = equipment.deployed_shield.take() {
                         commands.entity(previous).despawn();
@@ -270,8 +264,11 @@ fn actions(
                             Visibility::Inherited,
                             RigidBody::Static,
                             shape,
-                            Vitality::ordinary_actor(equipment.shield_health, 1500)
-                                .expect("shield health"),
+                            Vitality::ordinary_actor(
+                                equipment.shield_health,
+                                crate::crafting::SHIELD_HEALTH,
+                            )
+                            .expect("shield health"),
                         ))
                         .id();
                     visual(
@@ -282,10 +279,7 @@ fn actions(
                         &server,
                     );
                     equipment.deployed_shield = Some(entity);
-                    equipment.shield_health = 0;
-                    equipment.shield_held = false;
-                    equipment.owned.remove("tomb_shield_zm");
-                    equipment.equipped = None;
+                    equipment.remove_item("tomb_shield_zm");
                 }
             }
         } else {
@@ -350,17 +344,13 @@ fn actions(
                 0.8,
             );
             if equipment.shield_health > 0 {
-                equipment.shield_health = equipment.shield_health.saturating_sub(100);
+                let broken = equipment.damage_shield(100);
                 crate::actions::Rumble::shield(
                     &mut commands,
                     pose.translation - Vec3::Y * player.height * 0.5,
-                    equipment.shield_health == 0,
+                    broken,
                 );
             }
-        }
-        if equipment.shield_health == 0 {
-            equipment.owned.remove("tomb_shield_zm");
-            equipment.shield_held = false;
         }
     }
 }
@@ -524,20 +514,20 @@ fn drones(
         }
         if drone.quest_goal.is_none() && !drone.returning {
             if drone.revive.is_some_and(|(target, _)| {
-                players
+                !players
                     .get(target)
                     .is_ok_and(|(_, _, _, v)| v.state() == LifeState::Downed)
-                    == false
             }) {
                 drone.revive = None;
             }
-            if drone.revive.is_none() && players.iter().len() > 1 {
-                if let Some((target, _, _, _)) = players.iter().find(|(_, _, p, v)| {
+            if drone.revive.is_none()
+                && players.iter().len() > 1
+                && let Some((target, _, _, _)) = players.iter().find(|(_, _, p, v)| {
                     v.state() == LifeState::Downed
                         && p.translation.distance_squared(pose.translation) < 12.7_f32.powi(2)
-                }) {
-                    drone.revive = Some((target, 0.));
-                }
+                })
+            {
+                drone.revive = Some((target, 0.));
             }
         } else {
             drone.revive = None;
@@ -658,7 +648,7 @@ fn drone_fire(
         } else {
             "weapon.quadrotorturret_zm"
         };
-        let Some(weapon) = game.content.weapons.iter().find(|w| w.id.0 == weapon_id) else {
+        let Some(weapon) = game.content.weapon_named(weapon_id) else {
             continue;
         };
         let target = enemies
@@ -683,7 +673,7 @@ fn drone_fire(
             .min_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance));
         if let Some(hit) = target {
             if drone.burst <= 0. {
-                drone.burst = 1.5 + (session.random() as f32 / u32::MAX as f32) * 1.5;
+                drone.burst = 1.5 + session.fraction() * 1.5;
             }
             drone.burst -= dt;
             if drone.cooldown <= 0. {
@@ -705,7 +695,7 @@ fn drone_fire(
                 );
             }
             if drone.burst <= 0. {
-                drone.pause = 0.5 + (session.random() as f32 / u32::MAX as f32) * 0.5;
+                drone.pause = 0.5 + session.fraction() * 0.5;
             }
         } else {
             drone.burst = 0.;
@@ -854,14 +844,7 @@ fn cleanup(
 fn shield_use_cannot_cross_a_thin_wall() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     let position = Vec3::NEG_Z * 1.2;
     let shield = app

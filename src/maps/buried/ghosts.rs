@@ -11,9 +11,9 @@ use crate::{
     life::{LifeState, Vitality},
     mines::MineInventory,
     origins::{ContentId, DamageCategory, content::EnemyAnimation},
+    perks::PerkInventory,
     player::MovementScale,
     rounds::{Gait, PopulationKind},
-    solo_revive::PerkInventory,
     weapons::HitRegion,
 };
 use avian3d::prelude::SpatialQuery;
@@ -145,7 +145,7 @@ fn setup(
         .iter()
         .filter(|s| s.get("script_noteworthy") == "ghost_zone")
         .collect();
-    let spots = |name: &str| sites(&game, name).map(|s| s.pose).collect();
+    let spots = |name: &str| game.sites.named(name).map(|s| s.pose).collect();
     *mansion = Mansion {
         rooms: rooms
             .iter()
@@ -186,7 +186,9 @@ fn setup(
         chalk: Some(Volume::new(game.site("ee_bar_chalk_line_trigger"))),
         ..default()
     };
-    let bullseye = sites(&game, "dart_board")
+    let bullseye = game
+        .sites
+        .named("dart_board")
         .find(|s| s.get("script_noteworthy") == "bullseye")
         .expect("saloon bullseye brush");
     commands.spawn((Bullseye, damage_volume(bullseye)));

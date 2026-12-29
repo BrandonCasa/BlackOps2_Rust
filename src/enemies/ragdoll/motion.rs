@@ -124,9 +124,9 @@ pub(super) fn settle(
             && !stumbling
             && !held
             && actor.bodies().all(|entity| {
-                bodies.get(entity).is_ok_and(|(v, w, limb)| {
-                    limb.motion_squared(v.0, w.0) < limit_squared
-                })
+                bodies
+                    .get(entity)
+                    .is_ok_and(|(v, w, limb)| limb.motion_squared(v.0, w.0) < limit_squared)
             });
         actor.quiet_seconds = if quiet { actor.quiet_seconds + dt } else { 0. };
     }
@@ -334,7 +334,9 @@ pub(super) fn step(
         } else {
             state.remaining / state.duration
         };
-        let strength = support_left * support_left * (3. - 2. * support_left)
+        let strength = support_left
+            * support_left
+            * (3. - 2. * support_left)
             * ((upright - 0.38) / 0.34).min(1.);
         let com = pelvis.lerp(chest.position(), 0.45);
         let velocity = hips.linear_velocity().lerp(chest.linear_velocity(), 0.45);

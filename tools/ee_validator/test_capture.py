@@ -22,3 +22,10 @@ class Capture(unittest.TestCase):
             path.write_bytes(image[:-1])
             with self.assertRaises(ValidationFailure):
                 capture(client, "test")
+
+    def test_missing_capture_fails_with_the_report_path(self):
+        with tempfile.TemporaryDirectory() as root:
+            client = Mock(report=Path(root))
+            client.send.return_value = {"after": {"width": 1, "height": 1}}
+            with self.assertRaisesRegex(ValidationFailure, "gone.png"):
+                capture(client, "gone")

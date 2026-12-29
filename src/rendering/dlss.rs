@@ -8,7 +8,6 @@ use crate::upscale::{
 };
 mod motion;
 use bevy::{
-    asset::{embedded_asset, load_embedded_asset},
     camera::MainPassResolutionOverride,
     core_pipeline::{
         FullscreenShader,
@@ -32,7 +31,10 @@ pub(super) use motion::NativeMotion;
 
 pub(super) type RayReconstruction = Dlss<DlssRayReconstructionFeature>;
 pub(super) type HasDlss = (Has<Dlss>, Has<RayReconstruction>);
-pub(super) type WithDlss = Or<(With<Dlss>, With<RayReconstruction>)>;
+pub(super) type WithNativeDlss = (
+    With<NativeRenderView>,
+    Or<(With<Dlss>, With<RayReconstruction>)>,
+);
 
 // Bevy checks Vulkan extensions only. NGX also checks driver support.
 fn supports_rr_driver(vendor: u32, version: &str) -> bool {
@@ -111,10 +113,8 @@ pub(super) struct NativeDlssPlugin;
 impl Plugin for NativeDlssPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(OnEnter(crate::GameState::StartingSession), reset_history);
-        embedded_asset!(app, "dlss_inputs.wesl");
-        embedded_asset!(app, "dlss_motion.wesl");
-        let shader = load_embedded_asset!(app, "dlss_inputs.wesl");
-        let motion_shader = load_embedded_asset!(app, "dlss_motion.wesl");
+        let shader = shader_entry!(app, "dlss_inputs.wesl");
+        let motion_shader = shader_entry!(app, "dlss_motion.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -209,37 +209,40 @@ fn jitter_native_scene(
             Option<&mut NativeFxFrame>,
             Option<&mut super::native_water::WaterScene>,
         ),
-        WithDlss,
+        WithNativeDlss,
     >,
 ) {
-    if views.is_empty() {
+    let Ok((jitter, size, view, dlss, mip_bias, mut scene, effects, water)) = views.single_mut()
+    else {
+        motion.deactivate();
+        return;
+    };
+    if size.0.min_element() == 0 {
         motion.deactivate();
         return;
     }
-    for (jitter, size, view, dlss, mip_bias, mut scene, effects, water) in &mut views {
-        scene.texture_mip_scale = mip_bias.0.exp2();
-        let unjittered = *scene;
-        let offset = jitter.offset * Vec2::new(2., -2.) / size.0.as_vec2();
-        let w = scene.view_projection_rows[3];
-        scene.view_projection_rows[0] -= w * offset.x;
-        scene.view_projection_rows[1] -= w * offset.y;
-        motion.begin(
-            view,
-            &unjittered,
-            &scene,
-            frame.0,
-            history_reset(dlss),
-            dlss.1.is_some(),
-        );
-        if let Some(mut effects) = effects {
-            effects.scene = *scene;
-            effects.viewport_size = size.0;
-        }
-        if let Some(mut water) = water {
-            water.world = *scene;
-            water.render_target_size.x = size.0.x as f32;
-            water.render_target_size.y = size.0.y as f32;
-        }
+    scene.texture_mip_scale = mip_bias.0.exp2();
+    let unjittered = *scene;
+    let offset = jitter.offset * Vec2::new(2., -2.) / size.0.as_vec2();
+    let w = scene.view_projection_rows[3];
+    scene.view_projection_rows[0] -= w * offset.x;
+    scene.view_projection_rows[1] -= w * offset.y;
+    motion.begin(
+        view,
+        &unjittered,
+        &scene,
+        frame.0,
+        history_reset(dlss),
+        dlss.1.is_some(),
+    );
+    if let Some(mut effects) = effects {
+        effects.scene = *scene;
+        effects.viewport_size = size.0;
+    }
+    if let Some(mut water) = water {
+        water.world = *scene;
+        water.render_target_size.x = size.0.x as f32;
+        water.render_target_size.y = size.0.y as f32;
     }
 }
 
@@ -362,10 +365,23 @@ struct ReactiveMasks {
     reactive: [CachedTexture; 2],
 }
 
+// The texture cache may recycle an HDR image when the history buffers change.
+// Include every external allocation captured by a bind group.
+#[derive(PartialEq, Eq)]
+struct Sources {
+    color: TextureViewId,
+    depth: TextureViewId,
+    before_transparency: TextureViewId,
+    guide_depth: TextureViewId,
+    hdr: Option<TextureViewId>,
+    gbuffer: Option<[TextureViewId; 2]>,
+    history: Option<[BufferId; 2]>,
+}
+
 #[derive(Component)]
 pub(crate) struct DlssInputs {
     pipeline: CachedRenderPipelineId,
-    source_ids: [Option<TextureViewId>; 7],
+    sources: Sources,
     group: [BindGroup; 2],
     uniforms: UniformBuffer<Reprojection>,
     previous_clip_from_world: Mat4,
@@ -374,7 +390,7 @@ pub(crate) struct DlssInputs {
     index: usize,
     frame: u32,
     pub(super) rendered_input: Option<TextureViewId>,
-    pub(super) weapon_detail: Option<BindGroup>,
+    pub(super) weapon_detail: BindGroup,
     jitter: Vec2,
 }
 
@@ -388,6 +404,7 @@ fn prepare_inputs(
     mut textures: ResMut<TextureCache>,
     frame: Res<bevy::diagnostic::FrameCount>,
     mut pipeline: ResMut<DlssInputPipeline>,
+    prepared: Query<Entity, With<DlssInputs>>,
     mut views: Query<
         (
             Entity,
@@ -402,26 +419,51 @@ fn prepare_inputs(
             Option<&HybridOutput>,
             Option<&mut DlssInputs>,
         ),
-        (With<NativeRenderView>, WithDlss),
+        WithNativeDlss,
     >,
 ) {
+    let mut ready = None;
     for (entity, view, prepass, color, native_depth, depth, size, jitter, dlss, hybrid, previous) in
         &mut views
     {
+        let (Some(guide_depth), Some(_), Some(before)) = (
+            &prepass.depth,
+            &prepass.motion_vectors,
+            images.get(native_depth.resolved_scene),
+        ) else {
+            continue;
+        };
+        if size.0.min_element() == 0 || size.0.cmpgt(color.size).any() {
+            continue;
+        }
         let rr = dlss.1.is_some();
-        let hdr = hybrid.map(|output| &output.hdr.default_view);
-        let traced_guides = hybrid.filter(|_| rr);
-        let guides = if rr {
-            let (Some(gbuffer), Some(guide_depth)) = (&color.gbuffer, &prepass.depth) else {
+        let gbuffer = if rr {
+            let Some(gbuffer) = &color.gbuffer else {
                 continue;
             };
-            Some((gbuffer, &guide_depth.texture))
+            Some(gbuffer)
         } else {
             None
         };
-        let Some(before) = images.get(native_depth.resolved_scene) else {
-            continue;
+        ready = Some(entity);
+        let hdr = hybrid.map(|output| &output.hdr.default_view);
+        let traced_guides = hybrid.filter(|_| rr);
+        let depth = depth
+            .attachment
+            .depth_stencil_views()
+            .depth_only_view()
+            .expect("native depth aspect");
+        let source = &color.image.default_view;
+        let sources = Sources {
+            color: source.id(),
+            depth: depth.id(),
+            before_transparency: before.texture_view.id(),
+            guide_depth: guide_depth.texture.default_view.id(),
+            hdr: hdr.map(TextureView::id),
+            gbuffer: gbuffer.map(|g| [g.normal.default_view.id(), g.albedo.default_view.id()]),
+            history: traced_guides.map(|out| out.history.each_ref().map(Buffer::id)),
         };
+        let previous = previous.filter(|p| p.sources == sources);
         let history_valid = previous.as_ref().is_some_and(|p| {
             p.rendered_input.is_some() && p.frame == frame.0.wrapping_sub(1) && p.size == size.0
         }) && !history_reset(dlss);
@@ -430,7 +472,7 @@ fn prepare_inputs(
         let mut projection = view.clip_from_view;
         jitter.jitter_projection(&mut projection, size.0.as_vec2());
         let world_from_clip = (projection * view_from_world).inverse();
-        let mut data = Reprojection {
+        let data = Reprojection {
             world_from_clip,
             clip_from_world,
             previous_clip_from_world: previous
@@ -452,25 +494,7 @@ fn prepare_inputs(
                 .extend(jitter.offset.y),
             eye: view.world_from_view.translation().extend(1.),
         };
-        let depth = depth
-            .attachment
-            .depth_stencil_views()
-            .depth_only_view()
-            .expect("native depth aspect");
-        let source = &color.image.default_view;
-        let ids = [
-            Some(source.id()),
-            Some(depth.id()),
-            Some(before.texture_view.id()),
-            hdr.map(|view| view.id()),
-            guides.map(|(gbuffer, _)| gbuffer.normal.default_view.id()),
-            guides.map(|(gbuffer, _)| gbuffer.albedo.default_view.id()),
-            prepass
-                .depth
-                .as_ref()
-                .map(|depth| depth.texture.default_view.id()),
-        ];
-        if let Some(mut previous) = previous.filter(|previous| previous.source_ids == ids) {
+        if let Some(mut previous) = previous {
             previous.uniforms.set(data);
             previous.uniforms.write_buffer(&device, &queue);
             previous.previous_clip_from_world = clip_from_world;
@@ -482,7 +506,6 @@ fn prepare_inputs(
             continue;
         }
         let (pipeline_id, layout) = pipeline.variant(&cache, &fullscreen, hdr.is_some(), rr);
-        data.render_size.z = 0.;
         let mut uniforms = UniformBuffer::from(data);
         uniforms.write_buffer(&device, &queue);
         let descriptor = TextureDescriptor {
@@ -517,7 +540,7 @@ fn prepare_inputs(
                 },
             )
         });
-        if let Some((gbuffer, depth)) = guides {
+        if let Some(gbuffer) = gbuffer {
             let mut guide = |label, format| {
                 textures.get(
                     &device,
@@ -534,7 +557,7 @@ fn prepare_inputs(
                     diffuse_albedo: gbuffer.albedo.clone(),
                     specular_albedo: guide("RR specular albedo", TextureFormat::Rgba16Float),
                     normal_roughness: lit_normals.as_ref().unwrap_or(&gbuffer.normal).clone(),
-                    depth: depth.clone(),
+                    depth: guide_depth.texture.clone(),
                     specular_motion_vectors: guide("RR specular motion", TextureFormat::Rg16Float),
                 });
         }
@@ -551,7 +574,7 @@ fn prepare_inputs(
             if let Some(hdr) = hdr {
                 entries = entries.extend_with_indices(((5, hdr),));
             }
-            if let Some((gbuffer, _)) = guides {
+            if let Some(gbuffer) = gbuffer {
                 entries = entries.extend_with_indices(((6, &gbuffer.normal.default_view),));
             }
             if let (Some(out), Some(normals)) = (traced_guides, &lit_normals) {
@@ -566,29 +589,29 @@ fn prepare_inputs(
                 &entries,
             )
         });
-        let weapon_detail = prepass.depth.as_ref().map(|guide| {
-            device.create_bind_group(
-                "Native weapon resolve",
-                &cache.get_bind_group_layout(&weapon_detail_layout()),
-                &BindGroupEntries::sequential((
-                    uniforms.binding().unwrap(),
-                    source,
-                    depth,
-                    &before.texture_view,
-                    &guide.texture.default_view,
-                    hdr.unwrap_or(&before.texture_view),
-                )),
-            )
-        });
+        let weapon_detail = device.create_bind_group(
+            "Native weapon resolve",
+            &cache.get_bind_group_layout(&weapon_detail_layout()),
+            &BindGroupEntries::sequential((
+                uniforms.binding().unwrap(),
+                source,
+                depth,
+                &before.texture_view,
+                &guide_depth.texture.default_view,
+                hdr.unwrap_or(&before.texture_view),
+            )),
+        );
         let mut camera = commands.entity(entity);
         if let Some(masks) = &masks {
-            camera.insert(DlssBiasCurrentColor(masks.bias.default_view.clone()));
+            camera
+                .remove::<ViewDlssRayReconstructionTextures>()
+                .insert(DlssBiasCurrentColor(masks.bias.default_view.clone()));
         } else {
             camera.remove::<DlssBiasCurrentColor>();
         }
         camera.insert(DlssInputs {
             pipeline: *pipeline_id,
-            source_ids: ids,
+            sources,
             group,
             uniforms,
             previous_clip_from_world: clip_from_world,
@@ -601,6 +624,17 @@ fn prepare_inputs(
             jitter: jitter.offset,
         });
     }
+    // There is one native game view. Disabling DLSS or losing a required
+    // attachment must also retire the last frame's evaluation inputs.
+    for entity in &prepared {
+        if Some(entity) != ready {
+            commands.entity(entity).remove::<(
+                DlssInputs,
+                DlssBiasCurrentColor,
+                ViewDlssRayReconstructionTextures,
+            )>();
+        }
+    }
 }
 
 fn write_inputs(
@@ -611,7 +645,7 @@ fn write_inputs(
             &mut DlssInputs,
             Option<&ViewDlssRayReconstructionTextures>,
         ),
-        WithDlss,
+        WithNativeDlss,
     >,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -677,4 +711,85 @@ fn write_inputs(
     pass.draw(0..3, 0..1);
     drop(pass);
     inputs.rendered_input = Some(output.destination.id());
+}
+
+#[test]
+fn only_the_native_view_can_drive_motion_and_weapon_projection() {
+    use bevy::{diagnostic::FrameCount, render::view::RetainedViewEntity};
+
+    let mut world = World::new();
+    world.insert_resource(FrameCount(1));
+    world.insert_resource(NativeMotion::new(default()));
+    let mut schedule = Schedule::default();
+    schedule.add_systems(jitter_native_scene);
+    let rows = |x| [Vec4::X * x, Vec4::Y, Vec4::Z, Vec4::W];
+    let mut camera = |x| {
+        let mut entity = world.spawn_empty();
+        let key = RetainedViewEntity::new(entity.id().into(), None, 0);
+        entity
+            .insert((
+                ExtractedView {
+                    retained_view_entity: key,
+                    clip_from_view: Mat4::IDENTITY,
+                    world_from_view: default(),
+                    clip_from_world: None,
+                    target_format: TextureFormat::Rgba8Unorm,
+                    viewport: UVec4::new(0, 0, 1600, 900),
+                    color_grading: default(),
+                    invert_culling: false,
+                },
+                NativeWorldScene {
+                    view_projection_rows: rows(x),
+                    ..default()
+                },
+                TemporalJitter {
+                    offset: Vec2::splat(0.25),
+                },
+                MainPassResolutionOverride(UVec2::new(800, 450)),
+                MipBias(-1.0),
+            ))
+            .id()
+    };
+    let a = camera(1.);
+    let b = camera(2.);
+    world
+        .entity_mut(a)
+        .insert(Dlss::<crate::upscale::DlssSuperResolutionFeature>::default());
+    world.entity_mut(b).insert(RayReconstruction::default());
+    let key = |id: Entity| RetainedViewEntity::new(id.into(), None, 0);
+    let projection = |world: &World, id| {
+        world
+            .get::<NativeWorldScene>(id)
+            .unwrap()
+            .view_projection_rows
+    };
+    let current = |world: &mut World, id| {
+        world
+            .resource_mut::<NativeMotion>()
+            .for_view(key(id))
+            .map(|m| m.unjittered_projection())
+    };
+    for (active, inactive, x) in [(a, b, 1.), (b, a, 2.)] {
+        world.entity_mut(inactive).remove::<NativeRenderView>();
+        world.entity_mut(active).insert(NativeRenderView);
+        let prior = projection(&world, inactive);
+        schedule.run(&mut world);
+        assert_eq!(projection(&world, inactive), prior);
+        let scene = world.get::<NativeWorldScene>(active).unwrap();
+        assert_eq!(scene.texture_mip_scale, 0.5);
+        assert_ne!(scene.view_projection_rows, rows(x));
+        assert_eq!(current(&mut world, inactive), None);
+        assert_eq!(current(&mut world, active), Some(rows(x)));
+    }
+    world
+        .entity_mut(b)
+        .insert(MainPassResolutionOverride(UVec2::ZERO));
+    schedule.run(&mut world);
+    assert_eq!(current(&mut world, b), None);
+    world
+        .entity_mut(b)
+        .remove::<RayReconstruction>()
+        .insert(MainPassResolutionOverride(UVec2::ONE));
+    schedule.run(&mut world);
+    assert_eq!(current(&mut world, b), None);
 }

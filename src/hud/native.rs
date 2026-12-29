@@ -194,9 +194,7 @@ pub(crate) fn image(
     let id = format!("ui.{name}");
     let asset = game
         .content
-        .ui_assets
-        .iter()
-        .find(|asset| asset.id.0 == id)
+        .ui_asset_named(&id)
         .unwrap_or_else(|| panic!("required HUD image {id} is missing from the UI catalog"));
     ImageNode::new(load_image(server, asset))
 }
@@ -350,14 +348,9 @@ fn render(
         }
         let (asset, font, metrics) = fonts.entry(label.style).or_insert_with(|| {
             let font_id = format!("ui.font.{}", label.style);
-            let asset = game
-                .content
-                .ui_assets
-                .iter()
-                .find(|asset| asset.id.0 == font_id)
-                .unwrap_or_else(|| {
-                    panic!("required HUD font {font_id} is missing from the UI catalog")
-                });
+            let asset = game.content.ui_asset_named(&font_id).unwrap_or_else(|| {
+                panic!("required HUD font {font_id} is missing from the UI catalog")
+            });
             let font = asset.font.as_ref().expect("required HUD font metrics");
             let metrics: BTreeMap<_, _> = font
                 .glyphs

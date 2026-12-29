@@ -1,5 +1,5 @@
 use crate::{
-    access::{self, DoorEvidence, DoorProp, ZoneAccess},
+    access::{self, DoorProp, ZoneAccess},
     assets::GameDefinition,
     environment::brushes::MapBrush,
     maps::{self, MapId},
@@ -10,19 +10,18 @@ use bevy::prelude::*;
 use std::collections::BTreeSet;
 
 pub(super) fn install(app: &mut App) {
-    app.init_resource::<DoorEvidence>()
-        .add_systems(
-            Update,
-            (clear, origins, maps::doors::assemble, mark)
-                .chain()
-                .run_if(rebuild),
-        )
-        .add_systems(
-            FixedUpdate,
-            access::opening
-                .after(SurvivalStep::Simulate)
-                .run_if(resource_exists::<LevelReady>),
-        );
+    app.add_systems(
+        Update,
+        (clear, origins, maps::doors::assemble, mark)
+            .chain()
+            .run_if(rebuild),
+    )
+    .add_systems(
+        FixedUpdate,
+        access::opening
+            .after(SurvivalStep::Simulate)
+            .run_if(resource_exists::<LevelReady>),
+    );
 }
 
 // Keep the marker after the opening animation removes DoorProp. The next
@@ -30,12 +29,7 @@ pub(super) fn install(app: &mut App) {
 #[derive(Component)]
 struct DoorModel;
 
-fn clear(
-    mut commands: Commands,
-    models: Query<(Entity, Has<MapBrush>), With<DoorModel>>,
-    mut evidence: ResMut<DoorEvidence>,
-) {
-    *evidence = default();
+fn clear(mut commands: Commands, models: Query<(Entity, Has<MapBrush>), With<DoorModel>>) {
     for (entity, brush) in &models {
         if brush {
             commands.entity(entity).remove::<(DoorModel, DoorProp)>();
@@ -53,30 +47,8 @@ fn origins(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetS
         if door.debris {
             continue;
         }
-        let sound = door
-            .sound
-            .as_ref()
-            .and_then(|id| game.audio.bindings.get(&id.0));
-        for part in &door.props {
-            let Some(scene) = game
-                .content
-                .presentations
-                .iter()
-                .find(|item| item.id == part.presentation)
-                .and_then(|item| item.scene.as_ref())
-            else {
-                continue;
-            };
-            let start = Transform::from_translation(Vec3::from_array(part.position))
-                .with_rotation(Quat::from_rotation_y(part.yaw));
-            let mut end = start;
-            end.translation += Vec3::from_array(part.offset);
-            commands.spawn((
-                DoorProp::new(door, start, end, 0., sound.cloned()),
-                WorldAssetRoot(server.load(scene.clone())),
-                start,
-                Visibility::Inherited,
-            ));
+        for model in door.models(&game, &server) {
+            commands.spawn(model);
         }
     }
 }

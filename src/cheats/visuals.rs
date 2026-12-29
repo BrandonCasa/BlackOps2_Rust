@@ -1,9 +1,10 @@
 use super::{Cheats, Gun, physics::PhysicsGun};
+use crate::assets::ModelLoad::RenderOnly;
 use crate::{GameState, gameplay::SessionEntity, player::Player};
 use bevy::{
     camera::visibility::{NoFrustumCulling, RenderLayers},
     prelude::*,
-    world_serialization::{WorldAssetRoot, WorldInstanceReady},
+    world_serialization::WorldInstanceReady,
 };
 
 #[derive(Component)]
@@ -41,8 +42,7 @@ fn gun_view(gun: Gun) -> Option<(&'static str, Transform)> {
 
 #[test]
 fn physics_and_tool_guns_stay_upright_and_aim_along_the_camera() {
-    let game: crate::assets::GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let camera = Transform::from_xyz(3., 2., -5.).with_rotation(Quat::from_euler(
         EulerRot::YXZ,
         0.65,
@@ -61,7 +61,7 @@ fn physics_and_tool_guns_stay_upright_and_aim_along_the_camera() {
     ] {
         let (model, pose) = gun_view(gun).unwrap();
         assert_eq!(
-            crate::assets::native_scene(&game, model).map(String::as_str),
+            crate::assets::native_scene(game, model).map(String::as_str),
             Some(scene)
         );
         assert_eq!(pose.translation, Vec3::new(0.22, -0.25, -0.38));
@@ -127,15 +127,7 @@ fn models(
         .spawn((
             GunModel(cheats.gun),
             SessionEntity,
-            WorldAssetRoot(
-                server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                        settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                    })
-                    .load(scene.clone()),
-            ),
+            RenderOnly.root(&server, scene),
             crate::rendering::native_weapon_view::NativeWeaponViewOwner(owner),
             pose,
             Visibility::Inherited,

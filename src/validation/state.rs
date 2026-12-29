@@ -198,13 +198,13 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             "health": h.current(), "life": format!("{:?}", h.state()),
             "platform": support.and_then(|s| s.entity).map(Entity::to_bits),
             "shovel": digger.is_some_and(|d| d.shovel), "inventory": owned,
-            "perks":world.get::<crate::solo_revive::PerkInventory>(entity).map(|v| &v.owned),
+            "perks":world.get::<crate::perks::PerkInventory>(entity).map(|v| &v.owned),
             "weapon": inventory.active().map(|w| &w.definition.0),
         });
         (Some(player), firing)
     }).unwrap_or_default();
     let enemies:Vec<_>=world.query::<(Entity,&crate::enemies::Zombie,&Transform,&Vitality,Option<&crate::rounds::SpawnZone>,Option<&crate::generators::GeneratorDefender>,Option<&crate::hit_regions::Hitboxes>,Option<&InheritedVisibility>)>().iter(world).map(|(e,z,t,h,zone,defender,boxes,visibility)| {
-        let head_offset=boxes.and_then(|boxes|boxes.volumes.iter().find(|v|v.region.head())).map(|v|(v.start+v.end)*0.5);
+        let head_offset=boxes.and_then(|boxes|boxes.volumes.iter().find(|v|v.region.head())).map(|v|v.center);
         let head=head_offset.map(|p|t.transform_point(p).to_array());
         let aim=t.transform_point(boxes.and_then(aim_point).unwrap_or(Vec3::ZERO));
         json!({"entity":e.to_bits(),"position":t.translation.to_array(),"aim":aim.to_array(),"head":head,"head_offset":head_offset.map(|p|p.to_array()),"definition":z.definition.0,"generator":defender.map(|d|&d.generator.0),"health":h.current(),"life":format!("{:?}",h.state()),"visible":visibility.is_some_and(|v|v.get()),"emerged":z.completed_emerging(),"action":format!("{:?}",z.action),"velocity":z.velocity.to_array(),"route":z.route_state(),"zone":zone.map(|z|z.0.0.clone())})
@@ -345,7 +345,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         result["spawning"] = json!({"attempts":spawning.attempts,"failed":spawning.failed_admissions,
             "last_rejection":spawning.last_rejection,"cap_waits":spawning.cap_waits,
             "retired":spawning.retired,"requeued":spawning.requeued,
-            "admitted":spawning.admitted.iter().rev().take(8).collect::<Vec<_>>()});
+            "admitted":spawning.admitted.iter().rev().collect::<Vec<_>>()});
     }
     if let Some(access) = world.get_resource::<crate::access::ZoneAccess>() {
         result["access"] =
@@ -360,7 +360,15 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             |b| json!({"owned":b.owned,"equipped":b.equipped}),
         );
     if let Some(crafting) = world.get_resource::<crate::crafting::Crafting>() {
-        result["crafting"] = json!({"crafted":crafting.crafted,"consumed":crafting.consumed,
+        let consumed: Vec<_> = world
+            .get_resource::<crate::environment::parts::Parts>()
+            .into_iter()
+            .flat_map(|parts| &parts.pieces)
+            .filter_map(|(id, state)| {
+                matches!(state, crate::environment::parts::PartState::Consumed).then_some(id)
+            })
+            .collect();
+        result["crafting"] = json!({"crafted":crafting.crafted,"consumed":consumed,
             "records":crafting.records,"gramophone":crafting.gramophone});
     }
     if let (Some(p), Some(u)) = (
@@ -446,13 +454,12 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     if let Some(game) = world.get_resource::<crate::assets::GameDefinition>() {
         if let Some(digging) = &game.environment.digging {
             for target in result["targets"].as_array_mut().unwrap() {
-                if target["target"]["kind"] == "mound" {
-                    if let Some(site) = target["target"]["value"]
+                if target["target"]["kind"] == "mound"
+                    && let Some(site) = target["target"]["value"]
                         .as_u64()
                         .and_then(|i| digging.mounds.get(i as usize))
-                    {
-                        target["zone"] = json!(site.zone);
-                    }
+                {
+                    target["zone"] = json!(site.zone);
                 }
             }
         }
@@ -466,7 +473,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     }
     result["speed"] = json!(world.resource::<Time<Virtual>>().relative_speed_f64());
     if let Some(movie) = world.get_resource::<super::cinematic::Playback>() {
-        result["cinematic"] = serde_json::to_value(movie).unwrap();
+        result["cinematic"] = serde_json::to_value(&movie.report).unwrap();
     }
     if let Some(physics) = world.get_resource::<Time<avian3d::prelude::Physics>>() {
         result["physics_seconds"] = json!(physics.elapsed_secs_f64());
@@ -557,7 +564,7 @@ pub(super) fn aim_point(boxes: &crate::hit_regions::Hitboxes) -> Option<Vec3> {
                 .volumes
                 .iter()
                 .find(|v| v.region == region)
-                .map(|v| (v.start + v.end) * 0.5)
+                .map(|v| v.center)
         })
 }
 #[derive(Component)]

@@ -12,7 +12,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-#[cfg(all(windows, feature = "renzora"))]
+#[cfg(all(feature = "renzora", any(windows, test)))]
 mod embedded;
 
 #[derive(Resource, Default)]
@@ -39,13 +39,8 @@ struct Stem {
     channel: Channel,
 }
 impl Cinematics {
-    pub(crate) fn load(root: &std::path::Path) -> Self {
-        let path = root.join("cinematics.json");
-        serde_json::from_slice(
-            &std::fs::read(&path)
-                .unwrap_or_else(|error| panic!("Read {}: {error}", path.display())),
-        )
-        .unwrap_or_else(|error| panic!("Decode {}: {error}", path.display()))
+    pub(crate) fn load(root: &std::path::Path) -> Result<Self, String> {
+        crate::origins::try_read(&root.join("cinematics.json"))
     }
 }
 struct Video {
@@ -53,8 +48,6 @@ struct Video {
     pipe: String,
     connection: Option<File>,
     skip_enabled: bool,
-    #[cfg(feature = "dev-tools")]
-    exit_seen: Option<std::time::Instant>,
 }
 impl Drop for Video {
     fn drop(&mut self) {
@@ -110,7 +103,7 @@ fn start(
     state: Res<State<GameState>>,
     options: Res<LaunchOptions>,
     sequences: Res<Cinematics>,
-    audio: Res<AudioSettings>,
+    controls: Res<crate::input::ControlSettings>,
     mut playback: ResMut<LoadingPlayback>,
     mut cameras: Query<&mut Camera, With<crate::rendering::GameCamera>>,
     windows: Query<&bevy::window::RawHandleWrapper, With<bevy::window::PrimaryWindow>>,
@@ -156,7 +149,7 @@ fn start(
         ));
     }
     playback.skippable = ending && !observed;
-    playback.video = Some(sequence.play(&options.asset_root, &audio, parent, observed));
+    playback.video = Some(sequence.play(&options.asset_root, &controls.audio, parent, observed));
     for mut camera in &mut cameras {
         camera.is_active = false;
     }
@@ -245,8 +238,6 @@ impl Sequence {
             pipe,
             connection: None,
             skip_enabled: false,
-            #[cfg(feature = "dev-tools")]
-            exit_seen: None,
         }
     }
 }
@@ -282,53 +273,29 @@ fn advance(
     if **state == GameState::Ending
         && let Some(observed) = observed.as_mut()
     {
-        match observed.poll(&video.pipe) {
-            Ok(controls) => {
-                if let Some(controller) = controller.as_mut() {
-                    for control in controls {
-                        match control.as_str() {
-                            "validator-toggle-pause" => controller.request_pause_toggle(),
-                            "validator-abort" => controller.request_abort(),
-                            _ => {}
-                        }
-                    }
-                }
+        match observed.advance(&video.pipe, &mut video.player, controller.as_deref_mut()) {
+            Ok(true) => {
+                playback.video = None;
+                playback.done = true;
+                next.set(GameState::GameOver);
             }
+            Ok(false) => (),
             Err(reason) => {
                 if observed.failed(reason.clone()) {
                     commands.queue(move |world: &mut World| crate::validation::fail(world, reason));
                 }
-                return;
             }
-        }
-        if let Some(status) = video.player.try_wait().expect("cinematic player status") {
-            let exited = video.exit_seen.get_or_insert_with(std::time::Instant::now);
-            if observed.terminal.is_none()
-                && status.success()
-                && exited.elapsed().as_secs_f32() < 1.
-            {
-                return;
-            }
-            if let Err(reason) = observed.exited() {
-                if observed.failed(reason.clone()) {
-                    commands.queue(move |world: &mut World| crate::validation::fail(world, reason));
-                }
-                return;
-            }
-            playback.video = None;
-            playback.done = true;
-            next.set(GameState::GameOver);
         }
         return;
     }
-    if video.connection.is_none() {
-        if let Ok(mut pipe) = OpenOptions::new().read(true).write(true).open(&video.pipe) {
-            send_command(
-                &mut pipe,
-                serde_json::json!(["show-text", "Loading world...", 600000]),
-            );
-            video.connection = Some(pipe);
-        }
+    if video.connection.is_none()
+        && let Ok(mut pipe) = OpenOptions::new().read(true).write(true).open(&video.pipe)
+    {
+        send_command(
+            &mut pipe,
+            serde_json::json!(["show-text", "Loading world...", 600000]),
+        );
+        video.connection = Some(pipe);
     }
     if let Some(status) = video.player.try_wait().expect("cinematic player status") {
         assert!(status.success(), "cinematic player failed: {status}");
@@ -339,20 +306,20 @@ fn advance(
         }
         return;
     }
-    if skippable != video.skip_enabled {
-        if let Some(pipe) = video.connection.as_mut() {
-            let binding = if skippable { "quit" } else { "ignore" };
-            for key in ["ESC", "SPACE"] {
-                send_command(pipe, serde_json::json!(["keybind", key, binding]));
-            }
-            let prompt = if skippable {
-                "ESC / SPACE   Skip"
-            } else {
-                "Loading world..."
-            };
-            send_command(pipe, serde_json::json!(["show-text", prompt, 600000]));
-            video.skip_enabled = skippable;
+    if skippable != video.skip_enabled
+        && let Some(pipe) = video.connection.as_mut()
+    {
+        let binding = if skippable { "quit" } else { "ignore" };
+        for key in ["ESC", "SPACE"] {
+            send_command(pipe, serde_json::json!(["keybind", key, binding]));
         }
+        let prompt = if skippable {
+            "ESC / SPACE   Skip"
+        } else {
+            "Loading world..."
+        };
+        send_command(pipe, serde_json::json!(["show-text", prompt, 600000]));
+        video.skip_enabled = skippable;
     }
     if skippable
         && windows.single().is_ok_and(|window| window.focused)

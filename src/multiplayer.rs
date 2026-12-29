@@ -11,6 +11,7 @@ mod scene;
 mod validation;
 mod zombies;
 
+pub(crate) use launch::load_failed;
 pub use launch::run;
 pub use level::{Level, LevelReady, Spawn};
 

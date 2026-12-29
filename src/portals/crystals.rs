@@ -1,4 +1,5 @@
 use super::{GameDefinition, LifeState, Player, Portals, SessionEntity, Vitality};
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     crafting::CraftTarget,
     environment::parts::{PartState, Parts},
@@ -8,7 +9,6 @@ use bevy::prelude::*;
 #[derive(Component)]
 pub(super) struct CrystalPlinth {
     element: usize,
-    part: &'static str,
     origin: Vec3,
     stage: CrystalStage,
 }
@@ -53,28 +53,24 @@ pub(super) fn mark_ready(plinths: &mut Query<&mut CrystalPlinth>) {
 }
 
 pub(super) fn spawn(commands: &mut Commands, game: &GameDefinition, server: &AssetServer) {
-    for (element, (model, part, origin, yaw)) in [
+    for (element, (model, origin, yaw)) in [
         (
             "p6_zm_tm_elm_plinth_top_fire",
-            "part.elemental_staff_fire.gem",
             Vec3::new(256.6416, -11.4808, 206.8068),
             135_f32,
         ),
         (
             "p6_zm_tm_elm_plinth_top_wind",
-            "part.elemental_staff_air.gem",
             Vec3::new(268.6304, -11.4808, 206.8068),
             45.,
         ),
         (
             "p6_zm_tm_elm_plinth_top_lightning",
-            "part.elemental_staff_lightning.gem",
             Vec3::new(256.6416, -11.4808, 194.818),
             315.,
         ),
         (
             "p6_zm_tm_elm_plinth_top_ice",
-            "part.elemental_staff_water.gem",
             Vec3::new(268.6304, -11.4808, 194.818),
             315.,
         ),
@@ -87,7 +83,6 @@ pub(super) fn spawn(commands: &mut Commands, game: &GameDefinition, server: &Ass
             SessionEntity,
             CrystalPlinth {
                 element,
-                part,
                 origin,
                 stage: CrystalStage::Waiting,
             },
@@ -95,14 +90,7 @@ pub(super) fn spawn(commands: &mut Commands, game: &GameDefinition, server: &Ass
                 .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
         ));
         if let Some(scene) = crate::assets::native_scene(game, model) {
-            plinth.insert(WorldAssetRoot(
-                server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                    })
-                    .load(scene.clone()),
-            ));
+            plinth.insert(RetainMaterials.root(server, scene));
         }
     }
 }
@@ -119,11 +107,12 @@ pub(super) fn update(
     let dt = time.delta_secs();
     for (mut plinth, mut base) in &mut plinths {
         let index = plinth.element;
+        let part = crate::crafting::gem(crate::staff_upgrades::CHAMBER_ORDER[index]);
         if portals.visited[index] && plinth.stage == CrystalStage::Waiting {
             plinth.stage = CrystalStage::Plinth(6.);
         }
         // Resolve the current entity from crafting so recovery can replace a picked-up gem.
-        let Some(&PartState::Available { entity }) = parts.pieces.get(plinth.part) else {
+        let Some(&PartState::Available { entity }) = parts.pieces.get(part) else {
             base.translation = plinth.origin + Vec3::Y * plinth.stage.offset();
             continue;
         };
@@ -151,7 +140,7 @@ pub(super) fn update(
         match (stage, plinth.stage) {
             (CrystalStage::Looking(_), CrystalStage::Rising(_)) => {
                 pose.translation.y -= 0.381;
-                crate::staff_upgrades::part_glow(&mut commands, entity, plinth.part);
+                crate::staff_upgrades::part_glow(&mut commands, entity, part);
                 crate::audio::emit_loop(
                     &mut commands,
                     "zmb_squest_crystal_loop",

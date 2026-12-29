@@ -2,8 +2,8 @@ use super::{
     Challenge, HANDSHAKE_TIMEOUT, Join, Lobby, MAX_NAME, Rejection, TIMEOUT, VERSION, Welcome,
     access_key,
     channel::{
-        CHALLENGE, Channel, INPUT, JOIN, MAX_INPUT, MAX_SNAPSHOT, PING, PONG, REJECTED, SNAPSHOT,
-        WELCOME, encode,
+        CHALLENGE, Channel, Encoder, INPUT, JOIN, MAX_INPUT, MAX_SNAPSHOT, PING, PONG, REJECTED,
+        SNAPSHOT, WELCOME, encode,
     },
     invalid, valid_name,
 };
@@ -27,7 +27,8 @@ pub struct Client {
     channel: Option<Channel>,
     identity: Option<Identity>,
     welcome: Option<Welcome>,
-    snapshot: Option<Vec<u8>>,
+    snapshot: Vec<u8>,
+    inputs: Encoder,
     error: Option<String>,
     ping_ms: u32,
     last_ping: Option<Instant>,
@@ -50,7 +51,8 @@ impl Client {
             channel: None,
             identity: Some(Identity { name, key }),
             welcome: None,
-            snapshot: None,
+            snapshot: Vec::new(),
+            inputs: Encoder::default(),
             error: None,
             ping_ms: 0,
             last_ping: None,
@@ -78,7 +80,7 @@ impl Client {
         self.channel = None;
         self.identity = None;
         self.welcome = None;
-        self.snapshot = None;
+        self.snapshot = Vec::new();
     }
 
     fn receive(&mut self) -> io::Result<()> {
@@ -108,7 +110,7 @@ impl Client {
             };
             match kind {
                 CHALLENGE if self.identity.is_some() => {
-                    let challenge: Challenge = serde_json::from_slice(&bytes)?;
+                    let challenge: Challenge = serde_json::from_slice(bytes)?;
                     if challenge.version != VERSION {
                         return Err(invalid("Incompatible game version"));
                     }
@@ -126,7 +128,7 @@ impl Client {
                     )?)?;
                 }
                 WELCOME if self.identity.is_none() && self.welcome.is_none() => {
-                    let welcome: Welcome = serde_json::from_slice(&bytes)?;
+                    let welcome: Welcome = serde_json::from_slice(bytes)?;
                     welcome.lobby.validate()?;
                     if welcome.slot >= welcome.lobby.capacity {
                         return Err(invalid("Invalid player slot"));
@@ -134,10 +136,10 @@ impl Client {
                     self.welcome = Some(welcome);
                 }
                 REJECTED => {
-                    let rejection: Rejection = serde_json::from_slice(&bytes)?;
+                    let rejection: Rejection = serde_json::from_slice(bytes)?;
                     return Err(invalid(rejection.message()));
                 }
-                SNAPSHOT if self.welcome.is_some() => self.snapshot = Some(bytes),
+                SNAPSHOT if self.welcome.is_some() => std::mem::swap(&mut self.snapshot, bytes),
                 PONG if self.welcome.is_some() => {
                     if let Some(sent) = self.last_ping {
                         self.ping_ms = sent.elapsed().as_millis() as u32;
@@ -175,7 +177,7 @@ impl Client {
         let (Some(_), Some(channel)) = (&self.welcome, &mut self.channel) else {
             return false;
         };
-        let Ok(frame) = encode(INPUT, input) else {
+        let Ok(frame) = self.inputs.encode(INPUT, input) else {
             return false;
         };
         if let Err(error) = channel.send(frame) {
@@ -186,7 +188,12 @@ impl Client {
     }
 
     pub fn snapshot<S: DeserializeOwned>(&mut self) -> Option<S> {
-        match serde_json::from_slice(&self.snapshot.take()?) {
+        if self.snapshot.is_empty() {
+            return None;
+        }
+        let decoded = serde_json::from_slice(&self.snapshot);
+        self.snapshot.clear();
+        match decoded {
             Ok(value) => Some(value),
             Err(_) => {
                 self.fail("Incompatible game state");

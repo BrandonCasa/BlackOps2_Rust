@@ -2,7 +2,8 @@ use super::{
     Challenge, HANDSHAKE_TIMEOUT, Join, Lobby, MAX_NAME, Rejection, TIMEOUT, VERSION, Welcome,
     access_key,
     channel::{
-        CHALLENGE, Channel, INPUT, JOIN, MAX_INPUT, PING, PONG, REJECTED, SNAPSHOT, WELCOME, encode,
+        CHALLENGE, Channel, Encoder, INPUT, JOIN, MAX_INPUT, PING, PONG, REJECTED, SNAPSHOT,
+        WELCOME, encode,
     },
     invalid,
     lobby::Discovery,
@@ -68,6 +69,7 @@ pub struct Server {
     host: bool,
     peers: Vec<Peer>,
     events: VecDeque<Event<Vec<u8>>>,
+    snapshots: Encoder,
 }
 
 impl Server {
@@ -89,6 +91,7 @@ impl Server {
             host: false,
             peers: Vec::new(),
             events: VecDeque::new(),
+            snapshots: Encoder::default(),
         })
     }
 
@@ -153,11 +156,7 @@ impl Server {
         let _ = peer.reject(Rejection::Finished);
     }
 
-    fn join(&mut self, index: usize, bytes: &[u8]) -> io::Result<()> {
-        if self.closed {
-            return self.peers[index].reject(Rejection::Finished);
-        }
-        let join: Join = serde_json::from_slice(bytes)?;
+    fn join(&mut self, index: usize, join: Join) -> io::Result<()> {
         if !valid_name(&join.name, MAX_NAME) {
             return self.peers[index].reject(Rejection::Name);
         }
@@ -227,19 +226,26 @@ impl Server {
                 continue;
             }
             match (peer.slot, kind) {
-                (None, JOIN) => self.join(index, &bytes)?,
+                (None, JOIN) if self.closed => return peer.reject(Rejection::Finished),
+                (None, JOIN) => {
+                    let join = serde_json::from_slice(bytes)?;
+                    self.join(index, join)?;
+                }
                 (Some(slot), INPUT) => {
                     peer.received_input = true;
                     // Bound per-player memory while a map is loading or a game is paused.
                     if peer.queued < 128 {
-                        self.events.push_back(Event::Input { slot, value: bytes });
+                        self.events.push_back(Event::Input {
+                            slot,
+                            value: std::mem::take(bytes),
+                        });
                         peer.queued += 1;
                     } else if let Some(Event::Input { value, .. }) =
                         self.events.iter_mut().rev().find(
                             |event| matches!(event, Event::Input { slot: id, .. } if *id == slot),
                         )
                     {
-                        *value = bytes;
+                        std::mem::swap(value, bytes);
                     }
                 }
                 (Some(_), PING) => peer.channel.send(encode(PONG, &())?)?,
@@ -302,7 +308,7 @@ impl Server {
         if !self.has_remote_players() {
             return false;
         }
-        let Ok(frame) = encode(SNAPSHOT, snapshot) else {
+        let Ok(frame) = self.snapshots.encode(SNAPSHOT, snapshot) else {
             log::warn!("Unable to encode the game snapshot within the packet limit");
             return false;
         };

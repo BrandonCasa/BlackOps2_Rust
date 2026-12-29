@@ -25,11 +25,7 @@ pub(crate) fn place(
         .strip_prefix("placement.wall.")
         .and_then(|id| id.parse().ok())
         .expect("wall buy source id");
-    let site = game
-        .sites
-        .iter()
-        .find(|s| s.id == id)
-        .expect("wall buy source");
+    let site = game.sites.by_id(id).expect("wall buy source");
     let weapon = site.get("zombie_weapon_upgrade");
     if weapon == "claymore_zm" {
         commands.entity(trigger).insert(ClaymoreWall);
@@ -45,7 +41,7 @@ pub(crate) fn place(
     };
     crate::native_fx::emit(
         commands,
-        &format!("maps/zombie/fx_zmb_wall_buy_{suffix}"),
+        format!("maps/zombie/fx_zmb_wall_buy_{suffix}"),
         site.pose,
     );
     let target = game.site(site.get("target"));

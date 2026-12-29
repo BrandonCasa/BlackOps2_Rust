@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -19,6 +20,7 @@ use bevy::{
     world_serialization::{WorldInstanceReady, WorldInstanceSpawner},
 };
 mod source;
+pub(crate) use source::{WarningPaths, warning_paths};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HatchState {
     Closed,
@@ -77,7 +79,6 @@ pub struct Robots {
     eject_warning: Option<Entity>,
     pub entries: u32,
     pub evacuations: u32,
-    pub stomps: u32,
     pub triple_round: u32,
     pub triple_active: bool,
     foot_activation_delay: f32,
@@ -95,7 +96,6 @@ impl Default for Robots {
             eject_warning: None,
             entries: 0,
             evacuations: 0,
-            stomps: 0,
             triple_round: 0,
             triple_active: false,
             foot_activation_delay: 30.,
@@ -181,12 +181,11 @@ pub(crate) struct Foot {
     light: Entity,
     fx: Option<Entity>,
     clips: [usize; 3],
+    hatch: Entity,
     impact: Entity,
 }
 #[derive(Component)]
 pub struct FootTarget(pub(crate) Entity);
-#[derive(Component)]
-struct FootSocket(Entity);
 pub(crate) const FOOT_COLLISION_LAYER: u32 = 1024;
 #[derive(Component)]
 struct SafeSpot;
@@ -202,7 +201,7 @@ struct RobotBody {
     warnings: [WarningFoot; 2],
 }
 struct WarningFoot {
-    path: Vec<source::Footprint>,
+    path: std::sync::Arc<[source::Footprint]>,
     cursor: usize,
     effects: Vec<Entity>,
     phase: Option<WarningPhase>,
@@ -352,24 +351,18 @@ fn setup(
     mut access: ResMut<crate::access::ZoneAccess>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
-    options: Res<crate::assets::LaunchOptions>,
 ) {
     *robots = default();
     let mut initial = pass(0., false);
     initial.intro = true;
     robots.passes[1] = Some(initial);
-    let bytes = std::fs::read(
-        options.asset_root.join(
-            game.entity_metadata
-                .as_ref()
-                .expect("Robot source entity metadata"),
-        ),
-    )
-    .expect("Read robot source entity metadata");
-    let paths = source::warning_paths(&bytes);
-    let mut paths = paths.into_iter();
-    for i in 0..3 {
-        let warnings = paths.next().unwrap().map(|path| WarningFoot {
+    let Some(paths) = game.robot_paths.as_deref() else {
+        return commands.queue(crate::assets::LoadFailure(
+            "Missing robot warning paths".into(),
+        ));
+    };
+    for (i, feet) in paths.iter().enumerate() {
+        let warnings = feet.clone().map(|path| WarningFoot {
             path,
             cursor: 0,
             effects: Vec::new(),
@@ -402,14 +395,7 @@ fn setup(
                     handles,
                     warnings,
                 },
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
+                RetainMaterials.root(&server, scene),
                 Transform::from_translation(Vec3::from_array(source::ALIGNMENT[i])),
                 Visibility::Hidden,
                 RigidBody::Kinematic,
@@ -456,7 +442,8 @@ fn ready(
     event: On<WorldInstanceReady>,
     mut commands: Commands,
     mut bodies: Query<&mut RobotBody>,
-    feet: Query<&Foot>,
+    mut feet: Query<(&mut Foot, Option<&Children>)>,
+    targets: Query<(), With<FootTarget>>,
     tags: Query<&Name>,
     surfaces: Query<&Mesh3d>,
     meshes: Res<Assets<Mesh>>,
@@ -465,34 +452,29 @@ fn ready(
     spawner: Res<WorldInstanceSpawner>,
 ) {
     if let Ok(mut body) = bodies.get_mut(event.entity) {
-        for side in 0..2 {
-            let tag = if side == 0 {
-                "tag_attach_hatch_le"
-            } else {
-                "tag_attach_hatch_ri"
-            };
-            let Some(socket) = spawner.iter_instance_entities(event.instance_id).find(|e| {
-                tags.get(*e)
-                    .is_ok_and(|name| name.as_str().eq_ignore_ascii_case(tag))
-            }) else {
-                panic!("Robot {} required socket {tag} missing", body.index);
-            };
-            let impact_tag = if side == 0 {
-                "tag_hatch_fx_le"
-            } else {
-                "tag_hatch_fx_ri"
-            };
-            let impact = spawner
-                .iter_instance_entities(event.instance_id)
-                .find(|e| {
+        let sockets = [
+            ["tag_attach_hatch_le", "tag_hatch_fx_le"],
+            ["tag_attach_hatch_ri", "tag_hatch_fx_ri"],
+        ];
+        for (side, names) in sockets.into_iter().enumerate() {
+            let [Some(hatch), Some(impact)] = names.map(|tag| {
+                spawner.iter_instance_entities(event.instance_id).find(|e| {
                     tags.get(*e)
-                        .is_ok_and(|name| name.as_str().eq_ignore_ascii_case(impact_tag))
+                        .is_ok_and(|name| name.as_str().eq_ignore_ascii_case(tag))
                 })
-                .unwrap_or_else(|| {
-                    panic!("Robot {} required socket {impact_tag} missing", body.index)
-                });
-            if let Some(root) = body.feet[side] {
-                commands.entity(root).insert(FootSocket(socket));
+            }) else {
+                return commands.queue(crate::assets::LoadFailure(format!(
+                    "Robot {} requires hatch and impact sockets {names:?}",
+                    body.index
+                )));
+            };
+            // Reimporting the robot replaces both skeleton entities. Keep the
+            // hatch state and its clips, and rebind both points together.
+            if let Some(root) = body.feet[side]
+                && let Ok((mut foot, _)) = feet.get_mut(root)
+            {
+                foot.hatch = hatch;
+                foot.impact = impact;
                 continue;
             }
             let Some(scene) = crate::assets::native_scene(&game, "veh_t6_dlc_zm_robot_foot_hatch")
@@ -500,15 +482,12 @@ fn ready(
                 continue;
             };
             let side_name = if side == 0 { "left" } else { "right" };
+            let trigger = format!("trig_stomp_kill_{side_name}_{}", body.index);
             let Some(kill) = game
                 .environment
                 .triggers
                 .iter()
-                .find(|t| {
-                    t.source.get("targetname").is_some_and(|n| {
-                        n == &format!("trig_stomp_kill_{side_name}_{}", body.index)
-                    })
-                })
+                .find(|t| t.source.get("targetname") == Some(&trigger))
                 .and_then(|t| t.collider())
             else {
                 continue;
@@ -526,14 +505,9 @@ fn ready(
             if let Some(scene) =
                 crate::assets::native_scene(&game, "veh_t6_dlc_zm_robot_foot_hatch_lights")
             {
-                commands.entity(light).insert(WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ));
+                commands
+                    .entity(light)
+                    .insert(RetainMaterials.root(&server, scene));
             }
             commands.entity(root).insert((
                 SessionEntity,
@@ -562,32 +536,22 @@ fn ready(
                             })
                             .unwrap_or_else(|| panic!("Required robot hatch clip {name}"))
                     }),
+                    hatch,
                     impact,
                 },
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
-                FootSocket(socket),
+                RetainMaterials.root(&server, scene),
                 Transform::IDENTITY,
                 Visibility::Hidden,
                 ChildOf(event.entity),
                 DamageEmitter::Robot(format!("robot.{}", body.index)),
                 ColliderDisabled,
             ));
+            let clip = format!("clip_foot_{side_name}_{}", body.index);
             if let Some(shape) = game
                 .environment
                 .brush_entities
                 .iter()
-                .find(|b| {
-                    b.source
-                        .get("targetname")
-                        .is_some_and(|n| n == &format!("clip_foot_{side_name}_{}", body.index))
-                })
+                .find(|b| b.source.get("targetname") == Some(&clip))
                 .and_then(|b| b.collider())
             {
                 commands.entity(root).insert((
@@ -599,7 +563,13 @@ fn ready(
                 ));
             }
         }
-    } else if feet.contains(event.entity) {
+    } else if let Ok((_, children)) = feet.get(event.entity) {
+        // Sensors are children of the persistent foot, outside the glTF instance.
+        if let Some(children) = children {
+            for child in children.iter().filter(|child| targets.contains(*child)) {
+                commands.entity(child).despawn();
+            }
+        }
         for mesh in spawner.iter_instance_entities(event.instance_id) {
             if let Ok(handle) = surfaces.get(mesh)
                 && let Some(shape) = meshes.get(&handle.0).and_then(Collider::trimesh_from_mesh)
@@ -622,41 +592,24 @@ fn ready(
     }
 }
 fn follow_sockets(
-    mut poses: ParamSet<(
-        Query<(&Transform, Option<&ChildOf>)>,
-        Query<(Entity, &FootSocket, &ChildOf, &mut Transform)>,
-    )>,
+    transforms: Query<(&Transform, &ChildOf), Without<Foot>>,
+    mut feet: Query<(&Foot, &ChildOf, &mut Transform)>,
 ) {
-    let attachments: Vec<_> = poses
-        .p1()
-        .iter()
-        .map(|(entity, socket, parent, _)| (entity, socket.0, parent.parent()))
-        .collect();
-    let transforms = poses.p0();
-    let followed: Vec<_> = attachments
-        .into_iter()
-        .filter_map(|(entity, socket, parent)| {
-            let mut cursor = socket;
-            let mut local = Mat4::IDENTITY;
-            while cursor != parent {
-                let Ok((pose, Some(ancestor))) = transforms.get(cursor) else {
-                    return None;
-                };
-                local = pose.to_matrix() * local;
-                cursor = ancestor.parent();
-            }
-            // The attached model already imports a Y-up root.
-            Some((
-                entity,
-                Transform::from_matrix(local * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2))
-                    .with_scale(Vec3::ONE),
-            ))
-        })
-        .collect();
-    for (entity, followed) in followed {
-        if let Ok((_, _, _, mut pose)) = poses.p1().get_mut(entity) {
-            pose.set_if_neq(followed);
+    'feet: for (foot, parent, mut pose) in &mut feet {
+        let mut cursor = foot.hatch;
+        let mut local = Mat4::IDENTITY;
+        while cursor != parent.parent() {
+            let Ok((joint, ancestor)) = transforms.get(cursor) else {
+                continue 'feet;
+            };
+            local = joint.to_matrix() * local;
+            cursor = ancestor.parent();
         }
+        // The attached model already imports a Y-up root.
+        pose.set_if_neq(
+            Transform::from_matrix(local * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::ONE),
+        );
     }
 }
 fn walk_clip(robot: usize, step: usize) -> String {
@@ -710,7 +663,7 @@ fn tick(
         robots.next -= dt;
         if robots.next <= 0. {
             robots.triple_active = false;
-            let triple = session.round % 4 == 0 && robots.triple_round != session.round
+            let triple = session.round.is_multiple_of(4) && robots.triple_round != session.round
                 || quest.enabled && quest.stage == QuestStage::BreakSeal;
             let nml = access
                 .open
@@ -942,15 +895,15 @@ fn foot_events(
         else {
             continue;
         };
-        let impact = globals.get(foot.impact).expect("Robot foot impact socket");
-        let point = impact.translation();
         if matches!(event.action, FootAction::Kill) {
             foot.active = true;
             foot.finish = 0.;
             foot.poll = 0.;
         } else if matches!(event.action, FootAction::Impact | FootAction::OpeningImpact) {
             foot.finish = 0.5;
-            robots.stomps += 1;
+            // A skeleton reload can land between a foot event and propagation.
+            let impact = globals.get(foot.impact).unwrap_or(foot_pose);
+            let point = impact.translation();
             stomps.write(RobotStomp(point));
             crate::native_fx::emit(
                 &mut commands,
@@ -972,14 +925,12 @@ fn foot_events(
                     opening,
                 },
             ));
-        } else {
-            if let FootAction::Sound(alias) = event.action {
-                crate::audio::emit(
-                    &mut commands,
-                    alias,
-                    crate::audio::SoundSource::attached(entity),
-                );
-            }
+        } else if let FootAction::Sound(alias) = event.action {
+            crate::audio::emit(
+                &mut commands,
+                alias,
+                crate::audio::SoundSource::attached(entity),
+            );
         }
     }
     for (entity, mut foot, pose) in &mut feet {
@@ -1025,14 +976,14 @@ fn foot_events(
             }
             if safe.iter().any(|(shape, pose)| {
                 let pose = pose.compute_transform();
-                spatial
-                    .shape_intersections(
-                        shape,
-                        pose.translation,
-                        pose.rotation,
-                        &SpatialQueryFilter::default(),
-                    )
-                    .contains(&owner)
+                crate::environment::any_overlap(
+                    &spatial,
+                    shape,
+                    pose.translation,
+                    pose.rotation,
+                    &SpatialQueryFilter::default(),
+                    |hit| hit == owner,
+                )
             }) {
                 continue;
             }
@@ -1325,20 +1276,11 @@ fn prone(
 
 #[test]
 fn robot_prone_preserves_the_normal_player_hull_and_foot_position() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let mut world = World::new();
     let owner = world.spawn_empty().id();
-    let mut player = Player {
-        yaw: 0.,
-        pitch: 0.,
-        velocity: Vec3::ZERO,
-        height: game.tuning.standing_height,
-        grounded: true,
-        crouched: false,
-        prone: false,
-        eye_height: game.tuning.eye_height,
-    };
+    let mut player =
+        crate::test_support::standing_player(game.tuning.standing_height, game.tuning.eye_height);
     let mut pose = Transform::from_xyz(0., player.height * 0.5, 0.);
     world.entity_mut(owner).insert((
         Position(pose.translation),
@@ -1350,7 +1292,7 @@ fn robot_prone_preserves_the_normal_player_hull_and_foot_position() {
         &mut player,
         &mut pose,
         &mut default(),
-        &game,
+        game,
     );
     world.flush();
     let shape = world.get::<Collider>(owner).unwrap();
@@ -1484,14 +1426,13 @@ fn select_landing(
         !reservations
             .iter()
             .any(|r| r.point.distance_squared(feet) < 1.5_f32.powi(2))
-            && spatial
-                .shape_intersections(
-                    &shape,
-                    feet + Vec3::Y * (height * 0.5 + 0.025),
-                    Quat::IDENTITY,
-                    &filter,
-                )
-                .is_empty()
+            && crate::environment::is_clear(
+                spatial,
+                &shape,
+                feet + Vec3::Y * (height * 0.5 + 0.025),
+                Quat::IDENTITY,
+                &filter,
+            )
     };
     if occupancy.tank_bunker {
         return source::TANK_LANDINGS

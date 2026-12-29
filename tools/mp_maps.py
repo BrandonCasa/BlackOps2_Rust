@@ -5,10 +5,13 @@ import json
 import math
 import shutil
 import struct
+from array import array
 from pathlib import Path
 
 from map_gameplay import INCH, at, rotation, save, xyz, yaw
-from mp_props import demolition_zone, placements as prop_placements, play_modes
+from mp_collision import attribute, write_group
+from mp_props import demolition_zone, play_modes
+from mp_props import placements as prop_placements
 
 CATALOG = Path(__file__).resolve().parents[1] / "gameplay/multiplayer/maps.json"
 MAPS = {entry["id"]: entry["dlc"] for entry in json.loads(CATALOG.read_bytes())}
@@ -141,12 +144,16 @@ def environment(rows, placements, models, meshes):
 
 def write_collision(glb, destination, rows):
     """Keep the native surface type for footsteps, movement and bullet response."""
-    from scripts.cod.collision import ENGINE_SURFACES, SURFACE_TYPES_BY_GAME, SURFACE_TYPE_SHIFT
-    from scripts.cod.gltf import read_accessor, read_glb
+    from scripts.cod.collision import (
+        ENGINE_SURFACES,
+        SURFACE_TYPE_SHIFT,
+        SURFACE_TYPES_BY_GAME,
+    )
+    from scripts.cod.gltf import read_glb
 
     doc, binary = read_glb(str(glb))
     dem_zone = demolition_zone(rows)
-    groups = collections.defaultdict(list)
+    groups = collections.defaultdict(lambda: array("I"))
     positions, surfaces = {}, {}
     native = {ENGINE_SURFACES.index(name): i << SURFACE_TYPE_SHIFT
               for i, name in enumerate(SURFACE_TYPES_BY_GAME["t6"])}
@@ -158,18 +165,24 @@ def write_collision(glb, destination, rows):
             accessor = primitive["attributes"]["POSITION"]
             ids = primitive["attributes"]["_SURFACE"]
             if accessor not in positions:
-                positions[accessor] = read_accessor(doc, binary, accessor)
+                positions[accessor] = attribute(doc, binary, accessor, "POSITION")
             if ids not in surfaces:
-                surfaces[ids] = read_accessor(doc, binary, ids)
+                surfaces[ids] = attribute(doc, binary, ids, "_SURFACE")
             values = surfaces[ids]
-            indices = read_accessor(doc, binary, primitive["indices"])
+            indices = attribute(doc, binary, primitive["indices"], "indices")
             if not indices or len(indices) % 3:
                 raise ValueError("Collision mesh contains an incomplete triangle")
-            for i in range(0, len(indices), 3):
-                a, b, c = indices[i:i+3]
-                if values[a] != values[b] or values[a] != values[c]:
+            if len(values) * 12 != len(positions[accessor]) or max(indices) >= len(values):
+                raise ValueError("Invalid collision vertex or surface count")
+            faces = iter(indices)
+            for a, b, c in zip(faces, faces, faces, strict=True):
+                surface = values[a]
+                if surface != values[b] or surface != values[c]:
                     raise ValueError("Mixed surface IDs on a single collision triangle")
-                groups[contents, modes, accessor, native[values[a]]].extend((a, b, c))
+                flags = native.get(surface)
+                if flags is None:
+                    raise ValueError(f"Unknown collision surface {surface}")
+                groups[contents, modes, accessor, flags].extend((a, b, c))
     if not groups:
         raise ValueError("No collision groups exported")
     restrictions, flags = {}, {}
@@ -180,10 +193,12 @@ def write_collision(glb, destination, rows):
                 restrictions[i] = modes
             flags[i] = surface
             remap = {}
-            compact = [remap.setdefault(index, len(remap)) for index in indices]
-            output.write(struct.pack("<III", contents, len(remap), len(compact) // 3))
-            output.write(b"".join(struct.pack("<3f", *positions[accessor][j]) for j in remap))
-            output.write(struct.pack(f"<{len(compact)}I", *compact))
+            compact = array("I", (remap.setdefault(j, len(remap)) for j in indices))
+            points = positions[accessor]
+            packed = bytearray()
+            for j in remap:
+                packed.extend(points[j * 12:j * 12 + 12])
+            write_group(output, contents, packed, compact)
     return restrictions, flags
 
 
@@ -215,8 +230,8 @@ def minimap(rows, path=None, output=None):
 
 
 def gameplay(zone, assets, backend, *, dedicated=False):
-    from scripts.cod.entities import parse_ents
     from map_collision import export_collision
+    from scripts.cod.entities import parse_ents
 
     work = assets.parent / "collision-work"
     _, manifest, clip, ents, placements = export_collision(zone, work, assets, backend)
@@ -244,7 +259,7 @@ def gameplay(zone, assets, backend, *, dedicated=False):
 def textures(zone, assets, reports, walks, world, materials, required):
     """Only mount images actually referenced by this world's BSP, props and sky."""
     from native_images import _sources
-    from repack_ktx2 import Ktx, dds, verify
+    from repack_ktx2 import Ktx, repack
 
     compass = materials["compass_map_" + zone.stem]
     compass_name = next(t["image"] for t in compass["textures"] if t.get("name") == "colorMap")
@@ -275,11 +290,7 @@ def textures(zone, assets, reports, walks, world, materials, required):
             game["minimap"] = minimap(rows, io.BytesIO(image["dds"]), assets)
             save(assets / "match.json", game)
         stem = zone.stem + "_lut_win" if image["name"] == lut else image["name"].replace("*", "_")
-        path = out / (stem + ".ktx2")
-        info, mips = dds(image["dds"])
-        library.write(info, mips, path)
-        verify(path.read_bytes(), info, mips)
-        total += len(image["pixels"])
+        total += repack(library, image["dds"], out / (stem + ".ktx2"))
     save(reports / "native-images.json", dict(source_zones=sources, textures=len(images), lut=lut,
                                                verified_payload_bytes=total))
     print(f"{zone.stem}: verified {len(images)} textures, {total} payload bytes", flush=True)

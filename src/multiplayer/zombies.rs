@@ -16,12 +16,12 @@ use crate::{
     GameState,
     assets::{GameDefinition, LaunchOptions},
     gameplay::Session,
-    life::{PlayerLethalPolicy, ReviveToken, Vitality},
+    life::{PlayerLethalPolicy, Vitality},
     maps::MapId,
     movement::{Mobility, SprintState},
     navigation::Navigation,
     player::{Player, player_bounds, starting_weapons},
-    player_health::{HealthEvidence, Recovery},
+    player_health::Recovery,
     weapons::WeaponInventory,
 };
 use avian3d::prelude::*;
@@ -41,7 +41,6 @@ pub(super) struct Survivor {
     points: u32,
     downed: f32,
     revive: f32,
-    attempt: Option<ReviveToken>,
     previous: Control,
 }
 
@@ -51,22 +50,12 @@ impl Survivor {
             id,
             name,
             prompt: String::new(),
-            player: Player {
-                yaw: game.yaw,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: game.tuning.standing_height,
-                grounded: false,
-                crouched: false,
-                prone: false,
-                eye_height: game.tuning.eye_height,
-            },
+            player: Player::standing(&game.tuning, game.yaw),
             inventory: starting_weapons(game),
             points: 500,
             kills: 0,
             downed: 0.,
             revive: 0.,
-            attempt: None,
             previous: default(),
         }
     }
@@ -148,20 +137,18 @@ enum SurvivalStep {
 pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Result<(), String> {
     let map = MapId::parse(&config.map).ok_or("Unknown Zombies map")?;
     let root = map.root(&config.asset_root);
-    for path in ["game.json", "collision-bevy.glb", "source-weapons.json"] {
-        if !root.join(path).is_file() {
-            return Err(format!(
-                "Export {} before starting a match. Missing {path}",
-                map.title()
-            ));
-        }
+    if !root.join("collision-bevy.glb").is_file() {
+        return Err(format!(
+            "Export {} before starting a match. Missing collision-bevy.glb",
+            map.title()
+        ));
     }
     let client = app.world().contains_resource::<Client>();
     let game = if headless {
         GameDefinition::load_headless_survival(&root, !client)
     } else {
-        GameDefinition::load_from_root(&root)
-    };
+        GameDefinition::try_load_from_root(&root)
+    }?;
     if game.map != map {
         return Err("Zombies export and map do not agree".into());
     }
@@ -174,13 +161,12 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
         }
         app.init_resource::<Session>()
             .init_resource::<Navigation>()
-            .init_resource::<HealthEvidence>()
             .add_systems(Startup, crate::navigation::reset);
     }
     if headless {
         app.insert_resource(LevelReady);
     } else {
-        super::scene::survival(app, &root, &game)?;
+        super::scene::survival(app, &root, &game);
         display::install(app);
     }
     app.insert_resource(LaunchOptions { asset_root: root })

@@ -21,7 +21,7 @@ pub(super) struct Generator {
 pub(super) fn setup(mut commands: Commands, game: Res<GameDefinition>) {
     let target = game.site("sq_zombie_launch_target").pose.translation;
     for (name, side) in [("pts_lion", Side::Maxis), ("pts_ghoul", Side::Richtofen)] {
-        for (n, site) in named(&game, name).enumerate() {
+        for (n, site) in game.sites.named(name).enumerate() {
             let i = if side == Side::Maxis {
                 site.get("script_noteworthy")
                     .strip_prefix("lion_pair_")

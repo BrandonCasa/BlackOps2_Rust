@@ -70,9 +70,7 @@ pub(crate) fn stage_checkpoint(
     let beacon = world
         .resource::<crate::assets::GameDefinition>()
         .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.beacon_zm")
+        .weapon_named("weapon.beacon_zm")
         .expect("Origins G-Strike");
     let mut tactical = crate::equipment::TacticalInventory::default();
     tactical.receive(beacon).expect("Origins G-Strike tactical");
@@ -116,8 +114,7 @@ pub(crate) fn stage_checkpoint(
         equipment.owned.insert(drone.into());
         equipment.equipped = Some(drone.into());
     } else {
-        equipment.owned.remove(drone);
-        equipment.equipped = equipment.owned.first().cloned();
+        equipment.remove_item(drone);
     }
     if let Some(count) = souls {
         let mut finale = world.resource_mut::<crate::finale::Finale>();
@@ -179,7 +176,10 @@ impl Plugin for MainQuestPlugin {
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 (buttons, interact)
@@ -267,10 +267,7 @@ fn progress(
     brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
     mut targets: Query<(&Target, &Transform, &mut Visibility)>,
     spatial: SpatialQuery,
-    triggers: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    triggers: crate::environment::triggers::ActiveVolumes,
     (waves, mut session, generators, crafting): (
         Res<crate::panzer::PanzerWaves>,
         ResMut<crate::gameplay::Session>,
@@ -302,9 +299,7 @@ fn progress(
     }
     if quest.stage == QuestStage::UpgradeStaffs {
         quest.update_prerequisites(
-            crate::staff_upgrades::RECIPES
-                .into_iter()
-                .all(|staff| crafting.crafted.contains(staff)),
+            crafting.all_staffs_crafted(),
             generators.active_count() == 6,
         );
     }
@@ -312,11 +307,10 @@ fn progress(
         for (index, delay) in remaining.iter_mut().enumerate() {
             let before = *delay;
             *delay = (*delay - time.delta_secs()).max(0.);
-            if before >= 3. && *delay < 3. {
-                if let Some((_, pose, _)) = targets.iter().find(|(target, _, _)| matches!(target, Target::Staff { index: slot, .. } if *slot == index)) {
+            if before >= 3. && *delay < 3.
+                && let Some((_, pose, _)) = targets.iter().find(|(target, _, _)| matches!(target, Target::Staff { index: slot, .. } if *slot == index)) {
                     crate::audio::emit(&mut commands, "zmb_footprintbox_disappear", crate::audio::SoundSource::World(pose.translation));
                 }
-            }
             if *delay == 0. {
                 quest.placed.remove(&crate::staff_upgrades::ELEMENTS[index]);
             }
@@ -346,28 +340,15 @@ fn progress(
         if !quest.strike_authorized() || state.seal_open || state.collapse_delay > 0. {
             continue;
         }
-        let accepted = spatial
-            .shape_intersections(
-                &Collider::sphere(0.254),
-                strike.point + Vec3::Y * 0.3048,
-                Quat::IDENTITY,
-                &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
-            )
-            .iter()
-            .filter_map(|e| triggers.get(*e).ok())
-            .filter(|(_, state)| state.enabled)
-            .map(|(trigger, _)| trigger)
-            .any(|v| {
-                game.environment
-                    .triggers
-                    .iter()
-                    .find(|t| t.id == v.0)
-                    .is_some_and(|t| {
-                        t.source
-                            .get("targetname")
-                            .is_some_and(|n| n == "fire_link_damage")
-                    })
-            });
+        let accepted = crate::environment::triggers::in_volume(
+            &game,
+            &triggers,
+            &spatial,
+            &Collider::sphere(0.254),
+            strike.point + Vec3::Y * 0.3048,
+            Quat::IDENTITY,
+            "fire_link_damage",
+        );
         if accepted {
             state.collapse_delay = 3.;
             crate::audio::emit(
@@ -481,7 +462,7 @@ fn progress(
                 );
                 state.encounter_spawned += 1;
             }
-            state.spawn_timer = 0.5 + session.random() as f32 / u32::MAX as f32 * 0.5;
+            state.spawn_timer = 0.5 + session.fraction() * 0.5;
         }
     }
     if state.encounter_killed >= 8 {
@@ -663,7 +644,7 @@ fn select_interaction(
     {
         let height = match target {
             Target::Staff { index, .. } => {
-                let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
+                let id = crate::staff_upgrades::UPGRADED[*index];
                 if !inventory.active().is_some_and(|w| w.definition.0 == id) {
                     continue;
                 }
@@ -705,9 +686,7 @@ pub(crate) fn interact(
     if !quest.enabled {
         return;
     }
-    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
-        players.single_mut()
-    else {
+    let Ok((_, _, _, health, mut inventory, drinking, reservation)) = players.single_mut() else {
         return;
     };
     if health.state() != LifeState::Standing {
@@ -731,7 +710,7 @@ pub(crate) fn interact(
     }
     match target {
         Target::Staff { index, .. } => {
-            let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
+            let id = crate::staff_upgrades::UPGRADED[*index];
             if !inventory.active().is_some_and(|w| w.definition.0 == id) {
                 return;
             }
@@ -741,11 +720,7 @@ pub(crate) fn interact(
             inventory.store_staff(&staff);
             quest.placed.insert(crate::staff_upgrades::ELEMENTS[*index]);
             if inventory.active().is_none()
-                && let Some(fists) = game
-                    .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id.0 == "weapon.zombie_fists_zm")
+                && let Some(fists) = game.content.weapon_named("weapon.zombie_fists_zm")
             {
                 let _ = inventory.grant(fists);
             }

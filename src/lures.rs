@@ -25,8 +25,7 @@ pub struct Attraction {
 #[derive(Resource, Default)]
 pub struct Attractions {
     fields: Vec<LureField>,
-    attached: usize,
-    releases: Vec<(Entity, Entity)>,
+    attached: bool,
 }
 
 // Keep the component through reassignment so luring never reshuffles actor archetypes.
@@ -38,27 +37,11 @@ struct LureField {
     center: Vec3,
     range: f32,
     capacity: u32,
-    slots: Vec<Vec3>,
+    slots: [Vec3; 4],
+    slot_count: usize,
     used: u32,
 }
 
-#[derive(Resource, Default)]
-pub struct LureEvidence {
-    pub activated: u32,
-    pub acquired: u32,
-    pub released: u32,
-    pub detonation: u32,
-    pub frames: u32,
-    pub maximum_attached: usize,
-    pub events: Vec<serde_json::Value>,
-}
-impl LureEvidence {
-    pub fn record(&mut self, event: serde_json::Value) {
-        if self.events.len() < 128 {
-            self.events.push(event)
-        }
-    }
-}
 #[derive(Component)]
 #[require(crate::animation::SceneClips)]
 pub struct LureRig {
@@ -72,8 +55,6 @@ impl LureRig {
 }
 pub fn install(app: &mut App) {
     app.init_resource::<Attractions>()
-        .init_resource::<LureEvidence>()
-        .add_observer(retire_target)
         .add_systems(
             FixedUpdate,
             (project_lures, assign)
@@ -99,6 +80,7 @@ fn project_lures(
     mut attractions: ResMut<Attractions>,
 ) {
     attractions.fields.clear();
+    let filter = crate::environment::actor_solids([]);
     for (entity, grenade, pose, beacon_accepted) in &bombs {
         if grenade.definition.0 == "weapon.beacon_zm" && !beacon_accepted {
             continue;
@@ -106,40 +88,34 @@ fn project_lures(
         if !grenade.lure_active {
             continue;
         }
-        let weapons = &definition.content.weapons;
-        let (range, capacity, spacing) = match weapons
-            .iter()
-            .find(|w| w.id == grenade.definition)
+        let (range, capacity, spacing) = match definition
+            .content
+            .weapon(&grenade.definition)
             .and_then(|w| w.lure.as_ref())
         {
             Some(profile) => (profile.range, profile.capacity, profile.spacing),
             // Origins uses the beacon as a large lure once the tablet accepts it.
             None if grenade.definition.0 == "weapon.beacon_zm"
-                && weapons.iter().any(|w| w.lure.is_some()) =>
+                && definition.content.weapons.iter().any(|w| w.lure.is_some()) =>
             {
                 (39.0144, 96, 1.143)
             }
             None => continue,
         };
-        let mut slots = Vec::new();
+        let mut slots = [pose.translation + Vec3::Y * 0.8; 4];
+        let mut slot_count = 0;
         for dir in [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z] {
             let probe = pose.translation + dir * spacing;
-            let hit = query.cast_ray_predicate(
-                probe + Vec3::Y,
-                Dir3::NEG_Y,
-                2.,
-                false,
-                &crate::environment::actor_solids([]),
-                &|e| !enemies.contains(e) && !players.contains(e) && !sensors.contains(e),
-            );
+            let hit =
+                query.cast_ray_predicate(probe + Vec3::Y, Dir3::NEG_Y, 2., false, &filter, &|e| {
+                    !enemies.contains(e) && !players.contains(e) && !sensors.contains(e)
+                });
             if let Some(hit) = hit
                 && hit.normal.y > 0.65
             {
-                slots.push(probe + Vec3::Y * (1. - hit.distance + 0.85));
+                slots[slot_count] = probe + Vec3::Y * (1. - hit.distance + 0.85);
+                slot_count += 1;
             }
-        }
-        if slots.is_empty() {
-            slots.push(pose.translation + Vec3::Y * 0.8);
         }
         attractions.fields.push(LureField {
             bomb: entity,
@@ -147,25 +123,14 @@ fn project_lures(
             range,
             capacity,
             slots,
+            slot_count: slot_count.max(1),
             used: 0,
         });
     }
 }
 
-// A despawn ends the assignment even when the actor disappears between ticks.
-fn retire_target(
-    event: On<Remove<LureTarget>>,
-    targets: Query<&LureTarget>,
-    mut attractions: ResMut<Attractions>,
-) {
-    if let Ok(LureTarget(Some(old))) = targets.get(event.entity) {
-        attractions.releases.push((event.entity, old.bomb));
-    }
-}
-
 fn assign(
     mut attractions: ResMut<Attractions>,
-    mut evidence: ResMut<LureEvidence>,
     mut enemies: Query<(
         Entity,
         Option<&Transform>,
@@ -175,16 +140,14 @@ fn assign(
     )>,
     mut candidates: Local<Vec<(Entity, Vec3)>>,
 ) {
-    let Attractions {
-        fields,
-        attached,
-        releases,
-    } = &mut *attractions;
-    if fields.is_empty() && *attached == 0 && releases.is_empty() {
+    let Attractions { fields, attached } = &mut *attractions;
+    // After the last lure disappears, clear assignments once. Despawning
+    // an actor already drops its LureTarget, so there is no release queue.
+    if fields.is_empty() && !*attached {
         return;
     }
     fields.sort_unstable_by_key(|field| field.bomb.to_bits());
-    *attached = 0;
+    *attached = false;
     for (entity, pose, health, kind, mut target) in &mut enemies {
         if !fields.is_empty()
             && let (Some(pose), Some(health), Some(kind)) = (pose, health, kind)
@@ -192,15 +155,14 @@ fn assign(
             && *kind != PopulationKind::Special
         {
             candidates.push((entity, pose.translation));
-        } else if let Some(old) = target.0 {
-            releases.push((entity, old.bomb));
+        } else if target.0.is_some() {
             target.0 = None;
         }
     }
     candidates.sort_unstable_by_key(|(entity, _)| entity.to_bits());
     for (entity, position) in candidates.drain(..) {
         let (_, _, _, _, mut target) = enemies.get_mut(entity).unwrap();
-        let Some(field) = fields
+        let next = fields
             .iter_mut()
             .filter(|field| {
                 field.used < field.capacity && position.distance(field.center) <= field.range
@@ -210,35 +172,19 @@ fn assign(
                     .distance_squared(a.center)
                     .total_cmp(&position.distance_squared(b.center))
             })
-        else {
-            if let Some(old) = target.0 {
-                releases.push((entity, old.bomb));
-                target.0 = None;
-            }
-            continue;
-        };
-        let next = Attraction {
-            bomb: field.bomb,
-            position: field.slots[field.used as usize % field.slots.len()],
-        };
-        field.used += 1;
-        *attached += 1;
-        if target.0.is_none_or(|old| old.bomb != next.bomb) {
-            evidence.acquired += 1;
-            evidence.record(serde_json::json!({"event":"acquire","actor":entity.to_bits(),"bomb":next.bomb.to_bits(),"position":next.position.to_array(),"distance":position.distance(field.center)}));
-        }
-        if target.0 != Some(next) {
-            target.0 = Some(next);
+            .map(|field| {
+                let position = field.slots[field.used as usize % field.slot_count];
+                field.used += 1;
+                *attached = true;
+                Attraction {
+                    bomb: field.bomb,
+                    position,
+                }
+            });
+        if target.0 != next {
+            target.0 = next;
         }
     }
-    releases.sort_unstable_by_key(|(actor, _)| *actor);
-    for (entity, bomb) in releases.drain(..) {
-        evidence.released += 1;
-        evidence.record(
-            serde_json::json!({"event":"release","actor":entity.to_bits(),"bomb":bomb.to_bits()}),
-        );
-    }
-    evidence.maximum_attached = evidence.maximum_attached.max(*attached);
 }
 fn animate(
     state: Res<State<GameState>>,
@@ -279,8 +225,6 @@ fn animate(
 fn lure_assignment_respects_capacity_and_releases_removed_actors() {
     let mut app = App::new();
     app.init_resource::<Attractions>()
-        .init_resource::<LureEvidence>()
-        .add_observer(retire_target)
         .add_systems(Update, assign);
     let world = app.world_mut();
     let bomb = world.spawn_empty().id();
@@ -306,7 +250,8 @@ fn lure_assignment_respects_capacity_and_releases_removed_actors() {
         range: 4.,
         capacity: 1,
         used: 0,
-        slots: vec![center],
+        slots: [center; 4],
+        slot_count: 1,
     };
     world.resource_mut::<Attractions>().fields =
         vec![field(other, Vec3::X), field(bomb, Vec3::ZERO)];
@@ -320,18 +265,22 @@ fn lure_assignment_respects_capacity_and_releases_removed_actors() {
         world.get::<LureTarget>(last).unwrap().0.unwrap().bomb,
         other
     );
+    // A new actor can occupy the vacated slot without waiting for teardown.
     world.despawn(first);
-    world.entity_mut(last).remove::<PopulationKind>();
-    world.resource_mut::<Attractions>().fields.clear();
+    world.resource_mut::<Attractions>().fields = vec![field(bomb, Vec3::ZERO)];
     app.update();
-    let evidence = app.world().resource::<LureEvidence>();
-    assert_eq!(
-        (
-            evidence.acquired,
-            evidence.released,
-            evidence.maximum_attached
-        ),
-        (2, 2, 2)
-    );
+    let world = app.world_mut();
+    assert_eq!(world.get::<LureTarget>(last).unwrap().0.unwrap().bomb, bomb);
+    world.entity_mut(last).remove::<PopulationKind>();
+    world.resource_mut::<Attractions>().fields = vec![field(bomb, Vec3::ZERO)];
+    app.update();
+    let world = app.world_mut();
+    assert!(world.get::<LureTarget>(last).unwrap().0.is_none());
+    world.entity_mut(last).insert(PopulationKind::Ordinary);
+    app.update();
+    assert!(app.world().resource::<Attractions>().attached);
+    app.world_mut().resource_mut::<Attractions>().fields.clear();
+    app.update();
     assert!(app.world().get::<LureTarget>(last).unwrap().0.is_none());
+    assert!(!app.world().resource::<Attractions>().attached);
 }

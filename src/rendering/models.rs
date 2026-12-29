@@ -114,19 +114,31 @@ pub(crate) struct LoadedModels {
     geometry: BTreeMap<String, NativeWorldGeometry>,
     materials: BTreeMap<String, MaterialDefinition>,
     probes: Vec<ReflectionProbe>,
-    unsupported: BTreeMap<String, String>,
 }
 
 impl StaticModelDefinition {
-    pub(crate) fn load(self, root: &Path, probes: &[ReflectionProbe]) -> LoadedModels {
-        let vertex_lighting = std::fs::read(root.join(&self.model_vertex_lighting_file))
-            .expect("Read original per-placement model vertex lighting");
-        assert!(vertex_lighting.len().is_multiple_of(4));
+    pub(crate) fn load(
+        self,
+        root: &Path,
+        probes: &[ReflectionProbe],
+        placements: usize,
+    ) -> Result<LoadedModels, String> {
+        require_export!(
+            placements != 0 && self.static_models.len() == placements,
+            "Static model placements disagree with the visibility table"
+        );
+        let vertex_lighting =
+            crate::origins::read_bytes(&root.join(&self.model_vertex_lighting_file))?;
+        require_export!(
+            vertex_lighting.len().is_multiple_of(4),
+            "Partial model vertex color"
+        );
+        let mut lighting_ranges =
+            bevy::platform::collections::HashMap::with_capacity(self.model_geometry.len());
         let mut geometry = BTreeMap::new();
         let mut materials = BTreeMap::new();
-        let mut unsupported = BTreeMap::new();
         for (name, model) in &self.model_geometry {
-            assert!(
+            require_export!(
                 !model.lods.is_empty()
                     && model.lods.len() <= 4
                     && model
@@ -139,81 +151,56 @@ impl StaticModelDefinition {
                         .all(|pair| pair[0].dist <= pair[1].dist),
                 "Original model {name} requires its ordered source LOD distances"
             );
-            assert!(
-                model.bounds.iter().flatten().all(|value| value.is_finite())
-                    && (0..3).all(|axis| model.bounds[0][axis] <= model.bounds[1][axis]),
+            require_export!(
+                super::culling::valid_bounds(&model.bounds),
                 "Original model {name} bounds"
             );
-            let read = |path: &str| {
-                std::fs::read(root.join(path)).unwrap_or_else(|error| {
-                    panic!("Read original model {name} stream {path}: {error}")
-                })
-            };
-            let packed = NativeWorldGeometry {
-                primary: read(&model.vertex_file).into(),
-                auxiliary: Vec::new(),
-                indices: read(&model.index_file).into(),
-                vertex_stride: 32,
-            };
-            assert!(
-                !packed.primary.is_empty()
-                    && packed.primary.len().is_multiple_of(32)
-                    && !packed.indices.is_empty()
-                    && packed.indices.len().is_multiple_of(2),
-                "Original model {name} requires complete PACKED32 vertices and Uint16 indices"
-            );
+            let packed = NativeWorldGeometry::packed(root, &model.vertex_file, &model.index_file)
+                .map_err(|error| format!("Original model {name}: {error}"))?;
+            let mut minimum = [0u64; 4];
             for (lod_index, lod) in model.lods.iter().enumerate() {
-                assert!(
+                require_export!(
                     !lod.surfaces.is_empty(),
                     "Original model {name} LOD {lod_index} has no surfaces"
                 );
                 for surface in &lod.surfaces {
-                    let first = surface.first_index as usize * 2;
-                    let end = first + surface.tri_count as usize * 6;
-                    assert!(
-                        surface.vertex_byte_offset.is_multiple_of(32)
-                            && surface.vertex_byte_offset + u64::from(surface.vertex_count) * 32
-                                <= packed.primary.len() as u64
-                            && end <= packed.indices.len(),
-                        "Original model {name} LOD {lod_index} surface stream range"
+                    require_export!(
+                        super::geometry::packed_surface(
+                            &packed.primary,
+                            &packed.indices,
+                            surface.vertex_byte_offset,
+                            surface.vertex_count,
+                            surface.first_index,
+                            surface.tri_count,
+                        ),
+                        "Original model {name} LOD {lod_index} surface range or non-local indices"
                     );
-                    assert!(
-                        packed.indices[first..end].chunks_exact(2).all(|bytes| {
-                            u32::from(u16::from_le_bytes([bytes[0], bytes[1]]))
-                                < surface.vertex_count
-                        }),
-                        "Original model {name} LOD {lod_index} requires surface-local Uint16 indices"
+                    require_export!(
+                        matches!(surface.flags, 0 | 0x82),
+                        "Unsupported original static surface vertex encoding for {name} LOD {lod_index} {} (flags {:#x})",
+                        surface.material,
+                        surface.flags
                     );
-                    if !matches!(surface.flags, 0 | 0x82) {
-                        unsupported.insert(
-                            format!("{name} LOD {lod_index} {}", surface.material),
-                            format!(
-                                "Unsupported original static surface vertex encoding (flags {:#x})",
-                                surface.flags
-                            ),
+                    let material =
+                        MaterialDefinition::cache(&mut materials, root, &surface.material_file)?;
+                    // The same surfaces may be placed thousands of times. Compute
+                    // the lighting extent per LOD once, before visiting placements.
+                    if material.technique_set().starts_with("mlv_") {
+                        minimum[lod_index] = minimum[lod_index].max(
+                            u64::from(surface.base_vert_index) + u64::from(surface.vertex_count),
                         );
                     }
-                    materials
-                        .entry(surface.material_file.clone())
-                        .or_insert_with(|| {
-                            MaterialDefinition::read(&root.join(&surface.material_file))
-                                .unwrap_or_else(|error| panic!("Original model {name}: {error}"))
-                        });
                 }
             }
+            lighting_ranges.insert(name.as_str(), (model.lods.len(), minimum));
             geometry.insert(name.clone(), packed);
         }
-        assert!(
-            !self.static_models.is_empty(),
-            "Origins requires its original static model placements"
-        );
         for placement in &self.static_models {
-            assert!(
-                self.model_geometry.contains_key(&placement.model),
-                "Missing original model {}",
-                placement.model
-            );
-            assert!(
+            let name = placement.model.as_str();
+            let &(lods, minimum) = lighting_ranges
+                .get(name)
+                .ok_or_else(|| format!("Missing original model {name}"))?;
+            require_export!(
                 placement.origin.vector().is_finite()
                     && placement
                         .axis
@@ -227,60 +214,31 @@ impl StaticModelDefinition {
                 "Original static placement {} requires its finite source pose and cullDist",
                 placement.model
             );
-            assert!(
+            require_export!(
                 usize::from(placement.reflection_probe_index) < probes.len(),
                 "Original static placement {} reflectionProbeIndex",
                 placement.model
             );
-        }
-        for placement in &self.static_models {
-            let model = &self.model_geometry[&placement.model];
-            for (lod_index, range) in placement.vertex_lighting.iter().enumerate() {
-                assert!(
+            for (lod, range) in placement.vertex_lighting.iter().enumerate() {
+                let count = u64::from(range.vertex_count);
+                require_export!(
                     range.byte_offset.is_multiple_of(4)
-                        && range.byte_offset + u64::from(range.vertex_count) * 4
-                            <= vertex_lighting.len() as u64,
-                    "Original model {} vertex lighting range",
-                    placement.model
+                        && range.byte_offset.saturating_add(count * 4)
+                            <= vertex_lighting.len() as u64
+                        && (count == 0 || lod < lods)
+                        && count >= minimum[lod],
+                    "Invalid vertex lighting for model {name} LOD {lod}"
                 );
-                if range.vertex_count > 0 {
-                    assert!(
-                        lod_index < model.lods.len(),
-                        "Lighting references missing LOD"
-                    );
-                }
-                if let Some(lod) = model.lods.get(lod_index) {
-                    for surface in &lod.surfaces {
-                        if materials[&surface.material_file]
-                            .technique_set()
-                            .starts_with("mlv_")
-                        {
-                            assert!(
-                                u64::from(surface.base_vert_index)
-                                    + u64::from(surface.vertex_count)
-                                    <= u64::from(range.vertex_count),
-                                "Original model {} LOD {lod_index} lacks authored vertex lighting",
-                                placement.model
-                            );
-                        }
-                    }
-                }
             }
         }
-        for probe in probes {
-            assert!(
-                probe.lighting_sh.iter().all(|value| value.is_finite()),
-                "Original reflection probe SH"
-            );
-        }
-        LoadedModels {
+        drop(lighting_ranges);
+        Ok(LoadedModels {
             vertex_lighting: ModelVertexLighting(vertex_lighting),
             definition: self,
             geometry,
             materials,
             probes: probes.to_vec(),
-            unsupported,
-        }
+        })
     }
 }
 
@@ -471,16 +429,26 @@ pub(crate) fn source_lod(
     }
 }
 
+/// Hold the bound draws until both the BSP and static materials have succeeded.
+/// No placement entities are queued during preparation.
+pub(crate) struct PreparedModels {
+    placements: Vec<Placement>,
+    probes: Vec<ReflectionProbe>,
+    images: Vec<Handle<Image>>,
+    vertex_lighting: Option<Handle<ModelVertexLighting>>,
+    models: BTreeMap<String, BTreeMap<u8, Arc<ModelDraws>>>,
+    ray_meshes: BTreeMap<AssetId<NativeWorldGeometry>, Option<super::hybrid::scene::RayGeometry>>,
+}
+
 impl LoadedModels {
-    pub(crate) fn spawn(
+    pub(crate) fn prepare(
         self,
-        commands: &mut Commands,
         server: &AssetServer,
         geometries: &mut Assets<NativeWorldGeometry>,
         materials: &mut Assets<NativeModelMaterial>,
         lighting: &mut Assets<ModelVertexLighting>,
-    ) {
-        let mut missing = self.unsupported;
+    ) -> Result<PreparedModels, String> {
+        let mut missing = BTreeMap::new();
         let probes: Vec<_> = self
             .probes
             .iter()
@@ -526,16 +494,7 @@ impl LoadedModels {
                 }
             }
         }
-        assert!(
-            missing.is_empty(),
-            "Original full-map static model rendering is incomplete:\n{}",
-            missing
-                .iter()
-                .map(|(path, error)| format!("{path}: {error}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-
+        super::material::check_bindings("static model", missing)?;
         let vertex_lighting =
             (!self.vertex_lighting.0.is_empty()).then(|| lighting.add(self.vertex_lighting));
         let geometry: BTreeMap<_, _> = self
@@ -619,8 +578,20 @@ impl LoadedModels {
                 }),
             );
         }
-        drop(requested);
-        let mut placements = Vec::with_capacity(self.definition.static_models.len());
+        Ok(PreparedModels {
+            placements: self.definition.static_models,
+            probes: self.probes,
+            images: images.into_values().collect(),
+            vertex_lighting,
+            models,
+            ray_meshes,
+        })
+    }
+}
+
+impl PreparedModels {
+    pub(crate) fn spawn(self, commands: &mut Commands) {
+        let mut placements = Vec::with_capacity(self.placements.len());
         let root = commands
             .spawn((
                 Transform::IDENTITY,
@@ -629,8 +600,9 @@ impl LoadedModels {
             ))
             .id();
         let frame = Transform::from_matrix(source_frame());
-        for (source_index, placement) in self.definition.static_models.into_iter().enumerate() {
-            let model = models[placement.model.as_str()][&placement.reflection_probe_index].clone();
+        for (source_index, placement) in self.placements.into_iter().enumerate() {
+            let model =
+                self.models[placement.model.as_str()][&placement.reflection_probe_index].clone();
             let pose = placement.transform();
             let fixture = super::hybrid::enabled()
                 .then(|| {
@@ -658,7 +630,7 @@ impl LoadedModels {
             if let Some(fixture) = fixture {
                 commands.entity(owner).insert(fixture);
             }
-            if let Some(Some(mesh)) = ray_meshes.get(&model.geometry.id()) {
+            if let Some(Some(mesh)) = self.ray_meshes.get(&model.geometry.id()) {
                 commands.entity(owner).insert(mesh.clone());
             }
             let mut instance = StaticModelInstance {
@@ -666,7 +638,7 @@ impl LoadedModels {
                 #[cfg(feature = "renzora")]
                 source_pose: pose,
                 primary_light_index: placement.primary_light_index,
-                vertex_lighting: vertex_lighting.clone(),
+                vertex_lighting: self.vertex_lighting.clone(),
                 lighting_ranges: placement.vertex_lighting,
                 model,
                 origin: placement.origin.vector(),
@@ -708,7 +680,7 @@ impl LoadedModels {
             commands.entity(owner).insert(instance);
         }
         commands.entity(root).insert(NativeModelsRoot {
-            images: images.into_values().collect(),
+            images: self.images,
             placements,
         });
     }

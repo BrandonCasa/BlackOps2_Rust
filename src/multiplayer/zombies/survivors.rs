@@ -1,4 +1,4 @@
-use super::{Control, Input, REVIVE_SECONDS, Survival, Survivor, Walker};
+use super::{Input, REVIVE_SECONDS, Survival, Survivor, Walker};
 use crate::{
     access::{DoorBlocker, ZoneAccess},
     assets::GameDefinition,
@@ -6,10 +6,13 @@ use crate::{
     hit_regions::Hitboxes,
     life::{DamageOutcome, LifeState, ResolvedDamage, ReviveRestoration, Vitality},
     movement::{Mobility, SprintState},
-    multiplayer::combat::{MovementModifiers, step_player},
+    multiplayer::{
+        combat::{MovementModifiers, step_player},
+        network::MAX_ZOMBIES_PLAYERS,
+    },
     origins::{ContentId, InteractionAction, WeaponDelivery},
     player_health::Recovery,
-    weapons::{self, WeaponEmission, WeaponIntent},
+    weapons::{self, WeaponEmission},
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -163,7 +166,7 @@ impl FromWorld for PurchaseSites {
                 }
                 _ => continue,
             };
-            if let Some(placement) = content.placements.iter().find(|p| p.id == site.placement) {
+            if let Some(placement) = content.placement(&site.placement) {
                 sites.push(Site {
                     point: Vec3::from_array(placement.position),
                     reach_squared: site.reach * site.reach,
@@ -188,7 +191,7 @@ pub(super) fn interact(
         return;
     }
     let content = &game.content;
-    let mut downed = [None; 4];
+    let mut downed = [None; MAX_ZOMBIES_PLAYERS as usize];
     for (s, life, _, pose) in &players {
         if life.state() == LifeState::Downed {
             downed[s.id as usize] = Some(pose.translation);
@@ -249,8 +252,7 @@ pub(super) fn interact(
             }
             Purchase::Door { connection, price } => {
                 write!(survivor.prompt, "Open door  [{price}]").unwrap();
-                if !pressed || survivor.points < *price || access.unlock(&game, connection).is_err()
-                {
+                if !pressed || survivor.points < *price || !access.unlock(&game, connection) {
                     continue;
                 }
                 survivor.points -= price;
@@ -295,28 +297,13 @@ pub(super) fn shoot(
         if life.state() != LifeState::Standing {
             continue;
         }
-        let Control {
-            fire,
-            ads,
-            melee,
-            cycle,
-            reload,
-            slot,
-            ..
-        } = input.0;
         let inventory = &mut survivor.inventory;
-        let intent = WeaponIntent {
-            suspended: mobility.busy(),
-            sprint: sprint.sprinting,
-            pressed: fire && !prev.fire,
-            held: fire,
-            reload: reload && !prev.reload,
-            melee: melee && !prev.melee,
-            cycle: cycle && !prev.cycle,
-            slot: slot.filter(|_| slot != prev.slot),
-            ads: ads && !sprint.sprinting,
-            ..default()
-        };
+        let intent = input.0.weapon_intent(
+            prev,
+            inventory.dual_wielding(),
+            sprint.sprinting,
+            mobility.busy(),
+        );
         let events = inventory.tick(time.delta_secs(), intent, weapons);
         let player = &survivor.player;
         inventory.update_spread(
@@ -372,14 +359,8 @@ pub(super) fn shoot(
                     Ok(DamageOutcome::ActorDied { .. }) => {
                         commands.entity(entity).despawn();
                         survival.remaining = survival.remaining.saturating_sub(1);
-                        survivor.kills += 1;
-                        if weapon.is_none() {
-                            130
-                        } else if hit.region.head() {
-                            100
-                        } else {
-                            60
-                        }
+                        survivor.kills = survivor.kills.saturating_add(1);
+                        game.tuning.zombie_kill_points(hit.region, weapon.is_none())
                     }
                     Ok(DamageOutcome::Hurt { .. }) => game.tuning.combat_points[0],
                     _ => 0,
@@ -406,7 +387,7 @@ pub(super) fn revive(
     if players.is_empty() || survival.over {
         return;
     }
-    let mut helpers = [None; 4];
+    let mut helpers = [None; MAX_ZOMBIES_PLAYERS as usize];
     let mut standing = false;
     for (entity, s, input, pose, life, _) in &players {
         if life.state() == LifeState::Standing {
@@ -436,29 +417,27 @@ pub(super) fn revive(
             .min_by_key(|p| p.unwrap().0)
             .and_then(Option::take)
             .map(|v| v.0);
-        if let Some(token) = s.attempt
+        if let Some(token) = life.teammate_revive()
             && Some(token.reviver()) != helper
         {
-            let _ = life.cancel_revive(entity, token);
-            s.attempt = None;
+            life.cancel_revive(entity, token)
+                .expect("Active teammate attempt");
             s.revive = 0.;
         }
         if let Some(reviver) = helper {
-            if s.attempt.is_none() {
-                s.attempt = life.begin_revive(entity, reviver, episode).ok();
-            }
+            let token = life.teammate_revive().unwrap_or_else(|| {
+                life.begin_revive(entity, reviver, episode)
+                    .expect("Standing teammate assisting a downed survivor")
+            });
             s.revive += time.delta_secs();
-            if s.revive + 1e-5 >= REVIVE_SECONDS
-                && let Some(token) = s.attempt.take()
-            {
-                let maximum = life.maximum();
-                let restore = ReviveRestoration::new(maximum, maximum).unwrap();
-                if life.complete_revive(entity, token, restore).is_ok() {
-                    *recovery = Recovery::default();
-                    recovery.immunity = 1.;
-                    s.revive = 0.;
-                    s.downed = 0.;
-                }
+            if s.revive + 1e-5 >= REVIVE_SECONDS {
+                let restore = ReviveRestoration::full(life.maximum());
+                life.complete_revive(entity, token, restore)
+                    .expect("Active teammate attempt");
+                *recovery = Recovery::default();
+                recovery.immunity = 1.;
+                s.revive = 0.;
+                s.downed = 0.;
             }
         } else {
             s.downed += time.delta_secs();

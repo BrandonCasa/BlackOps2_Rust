@@ -150,7 +150,6 @@ def main():
               "proves": "Only the assisted gameplay steps completed in this run",
               "does_not_prove": ["normal spawning", "survival balance", "economy", "unscripted timing", "performance"]}
     process = None
-    output = None
     try:
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", args.port))
@@ -181,10 +180,12 @@ def main():
         env.update(ORIGINS_VALIDATOR_REPORT=str(report), ORIGINS_VALIDATOR_SEED=str(args.seed), ORIGINS_VALIDATOR_PORT=str(args.port),
                    ORIGINS_VALIDATOR_SPEED=str(args.speed),
                    DISABLE_VULKAN_OW_OBS_CAPTURE="1", DISABLE_VK_LAYER_reshade_1="1")
-        output = (report / "game.log").open("wb")
         flags = subprocess.CREATE_NO_WINDOW if args.background and os.name == "nt" else 0
-        process = subprocess.Popen([str(exe), "--asset-root", str(assets), "--map", args.map], cwd=REPO, env=env,
-                                   stdout=output, stderr=subprocess.STDOUT, creationflags=flags)
+        with (report / "game.log").open("wb") as output:
+            process = subprocess.Popen(
+                [str(exe), "--asset-root", str(assets), "--map", args.map],
+                cwd=REPO, env=env, stdout=output, stderr=subprocess.STDOUT, creationflags=flags,
+            )
         client.process_id = process.pid
         (report / "process.json").write_text(json.dumps({"pid": process.pid, "exe": str(exe), "port": args.port}), encoding="utf-8")
         client.beat_start()
@@ -270,13 +271,16 @@ def main():
                     process.wait(timeout=15)
                 except Exception as shutdown:
                     result["shutdown_error"] = str(shutdown)
-                    process.terminate()
-                    process.wait(timeout=10)
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
             result["exit_code"] = process.returncode
             if process.returncode and result["status"] == "passed":
                 result.update(status="failed", error=f"Game exited with code {process.returncode}")
-        if output:
-            output.close()
         (report / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(json.dumps({"status": result["status"], "report": str(report), "error": result.get("error")}), flush=True)
     return 0 if result["status"] == "passed" else 1

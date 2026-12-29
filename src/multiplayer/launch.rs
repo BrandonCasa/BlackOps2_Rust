@@ -6,15 +6,15 @@ use super::{
     rules::Mode,
     zombies,
 };
-use crate::maps::MapId;
-use bevy::{
-    app::ScheduleRunnerPlugin, asset::io::AssetSourceBuilder, prelude::*,
-    render::settings::WgpuSettings,
+use crate::{
+    assets::{LaunchOptions, argument, asset_directory, installed_assets},
+    maps::MapId,
 };
+use bevy::{app::ScheduleRunnerPlugin, asset::io::AssetSourceBuilder, prelude::*};
 use std::{
     env,
     ffi::OsString,
-    io::Read,
+    io::{Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -24,29 +24,44 @@ use std::{
 
 const STEP: Duration = Duration::from_nanos(16_666_667);
 
+#[derive(Resource)]
+struct MenuSession;
+
+pub(crate) fn load_failed(world: &mut World, reason: String) {
+    if world.contains_resource::<MenuSession>() {
+        world.write_message(Launch::Disconnected(reason));
+    } else {
+        world.write_message(AppExit::error());
+    }
+}
+
 pub fn run(args: Vec<OsString>) -> Result<AppExit, String> {
     if legacy(&args) {
-        return Ok(crate::app(args.into_iter()).run());
+        return Ok(crate::solo_app(LaunchOptions::try_parse(args.into_iter())?)?.run());
     }
-    let from_menu = args.first().is_some_and(|arg| arg == "--session");
     let options = Options::parse(args)?;
+    let from_menu = options.session;
     let root = options.root;
     let launch = if from_menu {
-        // Winit owns one event loop per process. Pass the selection through a
-        // private pipe instead of putting a join password in the command line.
-        serde_json::from_reader(std::io::stdin().lock().take(65_536))
-            .map_err(|err| format!("Invalid menu selection: {err}"))?
+        read_session(std::io::stdin().lock())?
     } else {
         options.selection
     };
-    let app = prepare(&root, launch, options.headless);
-    let mut app = match app {
+    let mut app = match prepare(&root, launch, options.headless) {
         Ok(app) => app,
-        Err(reason) if from_menu => menu_app(&root, Some(reason)),
+        // Level loading can fail after Winit has created this process's
+        // one event loop. Return to the menu in a fresh process, as on leave.
+        Err(reason) if from_menu => {
+            handoff(&root, &Launch::Disconnected(reason))?;
+            return Ok(AppExit::Success);
+        }
         Err(reason) => return Err(reason),
     };
     let (sender, receiver) = mpsc::channel();
     app.add_message::<Launch>();
+    if from_menu {
+        app.insert_resource(MenuSession);
+    }
     #[cfg(feature = "dev-tools")]
     super::validation::install(&mut app);
     app.add_systems(
@@ -75,43 +90,58 @@ pub fn run(args: Vec<OsString>) -> Result<AppExit, String> {
                     .spawn()
                     .map_err(|err| err.to_string())?;
             }
-            selection => {
-                let mut child = Command::new(env::current_exe().map_err(|err| err.to_string())?)
-                    .args(["--session", "--asset-root"])
-                    .arg(root)
-                    .stdin(Stdio::piped())
-                    .spawn()
-                    .map_err(|err| format!("Start session: {err}"))?;
-                serde_json::to_writer(child.stdin.take().unwrap(), &selection)
-                    .map_err(|err| format!("Send session: {err}"))?;
-            }
+            selection => handoff(&root, &selection)?,
         }
     }
     Ok(exit)
 }
 
+const MAX_SELECTION: usize = 64 * 1024;
+
+fn read_session(input: impl Read) -> Result<Launch, String> {
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_SELECTION as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("Read menu selection: {err}"))?;
+    if bytes.len() > MAX_SELECTION {
+        return Err("Menu selection too large".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|err| format!("Invalid menu selection: {err}"))
+}
+
+// A private pipe keeps join passwords out of process arguments. Serialize
+// before spawning so a failed or oversized selection leaves no child waiting.
+fn handoff(root: &Path, selection: &Launch) -> Result<(), String> {
+    let bytes = serde_json::to_vec(selection).map_err(|err| format!("Prepare session: {err}"))?;
+    if bytes.len() > MAX_SELECTION {
+        return Err("Menu selection too large".into());
+    }
+    let mut child = Command::new(env::current_exe().map_err(|err| err.to_string())?)
+        .args(["--session", "--asset-root"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("Start session: {err}"))?;
+    child
+        .stdin
+        .take()
+        .expect("piped session input")
+        .write_all(&bytes)
+        .map_err(|err| format!("Send session: {err}"))
+}
+
+// Only the original standalone flags select solo Zombies. New server
+// options and misspelled flags must reach the command-line parser.
 fn legacy(args: &[OsString]) -> bool {
     !args.is_empty()
-        && !args.iter().any(|arg| {
-            matches!(
-                arg.to_str(),
-                Some(
-                    "--menu"
-                        | "--session"
-                        | "--mp"
-                        | "--host"
-                        | "--dedicated"
-                        | "--join"
-                        | "--headless"
-                        | "--mode"
-                        | "--bots"
-                        | "--public"
-                )
-            )
+        && args.chunks(2).all(|pair| {
+            pair[0] == "--asset-root"
+                || pair[0] == "--map"
+                    && !pair
+                        .get(1)
+                        .is_some_and(|value| value.as_encoded_bytes().starts_with(b"mp_"))
         })
-        && !args
-            .windows(2)
-            .any(|pair| pair[0] == "--map" && pair[1].to_string_lossy().starts_with("mp_"))
 }
 
 fn campaign() -> Option<PathBuf> {
@@ -127,17 +157,8 @@ fn campaign() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn asset_root() -> Result<PathBuf, String> {
-    env::current_exe()
-        .map_err(|err| err.to_string())?
-        .ancestors()
-        .skip(1)
-        .map(|parent| parent.join("assets"))
-        .find(|path| path.is_dir())
-        .ok_or("Place the assets directory beside the executable or its profile directory".into())
-}
-
 struct Options {
+    session: bool,
     root: PathBuf,
     headless: bool,
     selection: Launch,
@@ -152,7 +173,9 @@ impl Options {
         let mut connect = None;
         let mut headless = false;
         let mut public = false;
-        let mut zombies = false;
+        let mut survival = false;
+        let mut menu = false;
+        let mut multiplayer = false;
         let mut map = None;
         let mut bots = None;
         let mut capacity = None;
@@ -162,43 +185,39 @@ impl Options {
         let mut team_count = None;
         let mut hardcore = false;
         let mut args = args.into_iter().peekable();
+        let session = args.next_if(|arg| arg == "--session").is_some();
         while let Some(arg) = args.next() {
             let flag = arg.to_str().ok_or("Invalid argument")?;
-            if flag == "--asset-root" {
-                root = Some(PathBuf::from(
-                    args.next().ok_or("--asset-root needs a path")?,
-                ));
-                continue;
-            }
-            if flag == "--dedicated" {
-                headless = true;
-                host = true;
-                match args.peek().and_then(|arg| arg.to_str()) {
-                    Some("zombies") => {
-                        args.next();
-                        zombies = true;
-                    }
-                    Some("mp") => {
-                        args.next();
-                    }
-                    _ => {}
-                }
-                continue;
-            }
             let mut value = || {
-                args.next()
-                    .and_then(|i| i.into_string().ok())
-                    .ok_or_else(|| format!("{flag} needs a value"))
+                argument(flag, &mut args)?
+                    .into_string()
+                    .map_err(|_| format!("Invalid value for {flag}"))
             };
             match flag {
-                "--menu" | "--session" => {}
-                "--mp" => match_selected = true,
+                "--asset-root" => {
+                    root = Some(asset_directory(&mut args)?);
+                    continue;
+                }
+                "--menu" if !session => {
+                    menu = true;
+                    continue;
+                }
+                "--dedicated" => {
+                    host = true;
+                    headless = true;
+                    if args.next_if(|arg| arg == "mp").is_some() {
+                        multiplayer = true;
+                    } else if args.next_if(|arg| arg == "zombies").is_some() {
+                        survival = true;
+                    }
+                }
+                "--mp" => multiplayer = true,
                 "--headless" => headless = true,
                 "--host" => host = true,
                 "--public" => public = true,
                 "--map" => map = Some(value()?),
                 "--mode" => {
-                    match_selected = true;
+                    multiplayer = true;
                     config.mode = Mode::parse(&value()?).ok_or("Unknown match mode")?;
                 }
                 "--bots" => bots = Some(value()?.parse::<u8>().map_err(|_| "Invalid bot count")?),
@@ -224,6 +243,10 @@ impl Options {
                 "--hardcore" => hardcore = true,
                 _ => return Err(format!("Unknown game option {flag}")),
             }
+            match_selected = true;
+        }
+        if (menu || session) && match_selected {
+            return Err("Cannot combine --menu or --session with another launch mode".into());
         }
         if host && connect.is_some() {
             return Err("Cannot join a game while hosting".into());
@@ -232,19 +255,14 @@ impl Options {
             return Err("Use --host or --dedicated to configure a server".into());
         }
         let root = match root {
-            Some(path) => std::path::absolute(path).map_err(|err| err.to_string())?,
-            None => asset_root()?,
+            Some(path) => path,
+            None => installed_assets(Path::is_dir)?,
         };
-        let is_match = match_selected
-            || host
-            || headless
-            || connect.is_some()
-            || map.is_some()
-            || bots.is_some();
-        if !is_match {
+        if !match_selected {
             return Ok(Self {
                 root,
                 headless,
+                session,
                 selection: Launch::Menu,
             });
         }
@@ -252,18 +270,18 @@ impl Options {
         if host || connect.is_some() {
             config.password = env::var("ORIGINS_MATCH_PASSWORD").unwrap_or_default();
         }
-        if let Some(name) = map {
-            if let Some(id) = MapId::parse(&name) {
-                zombies = true;
-                config.map = id.key().to_owned();
-            } else {
-                if zombies {
-                    return Err("Choose a Zombies map for the survival server".into());
-                }
-                config.map = name;
-            }
-        } else if zombies {
-            config.map = MapId::default().key().to_owned();
+        let map_id = map.as_deref().and_then(MapId::parse);
+        if multiplayer && (survival || map_id.is_some()) {
+            return Err("Choose a multiplayer map for this match".into());
+        }
+        if survival && map.is_some() && map_id.is_none() {
+            return Err("Choose a Zombies map for the survival server".into());
+        }
+        let zombies = survival || map_id.is_some();
+        if zombies {
+            config.map = map_id.unwrap_or_default().key().to_owned();
+        } else if let Some(name) = map {
+            config.map = name;
         }
         config.settings = config.mode.defaults();
         if let Some(limit) = score_limit {
@@ -304,6 +322,7 @@ impl Options {
         Ok(Self {
             root,
             headless,
+            session,
             selection: Launch::Multiplayer(config),
         })
     }
@@ -315,18 +334,7 @@ fn prepare(root: &Path, launch: Launch, headless: bool) -> Result<App, String> {
         Launch::Disconnected(reason) => return Ok(menu_app(root, Some(reason))),
         Launch::Zombies(map) => {
             let id = MapId::parse(&map).ok_or("Unknown Zombies map")?;
-            if !id.root(root).join("world.json").is_file() {
-                return Err(format!("Export {} before starting a match", id.title()));
-            }
-            let mut app = crate::app(
-                [
-                    "--asset-root".into(),
-                    root.as_os_str().to_owned(),
-                    "--map".into(),
-                    id.key().into(),
-                ]
-                .into_iter(),
-            );
+            let mut app = crate::solo_app(LaunchOptions::resolve(root.to_owned(), Some(id))?)?;
             app.insert_resource(AssetRoot(root.to_owned())).add_systems(
                 OnEnter(crate::GameState::MainMenu),
                 |mut next: MessageWriter<Launch>| {
@@ -447,50 +455,21 @@ fn menu_app(root: &Path, failure: Option<String>) -> App {
 
 fn window(root: &Path, level: &Path, title: &str) -> App {
     let mut app = App::new();
-    let mut settings = WgpuSettings {
-        backends: Some(bevy::render::settings::Backends::VULKAN),
-        ..default()
-    };
-    let plugins = crate::configure_renderer(&mut app, &mut settings, DefaultPlugins.build());
-    let primary = Window {
-        title: title.to_owned(),
-        mode: bevy::window::WindowMode::BorderlessFullscreen(
-            bevy::window::MonitorSelection::Primary,
-        ),
-        present_mode: bevy::window::PresentMode::AutoVsync,
-        decorations: false,
-        resolution: bevy::window::WindowResolution::new(1920, 1080),
-        ..default()
-    };
+    let primary = crate::window::primary(title);
     #[cfg(feature = "dev-tools")]
     let primary = super::validation::background(primary);
     app.register_asset_source(
         "library",
         AssetSourceBuilder::platform_default(&root.to_string_lossy(), None),
     )
-    .insert_resource(bevy::winit::WinitSettings::game())
-    .insert_resource(crate::run_log::RunLog::open().expect("Create the game run log"))
-    .add_plugins(
-        plugins
-            .set(bevy::log::LogPlugin {
-                custom_layer: crate::run_log::layer,
-                ..default()
-            })
-            .set(AssetPlugin {
-                file_path: level.to_string_lossy().into_owned(),
-                ..default()
-            })
-            .set(bevy::render::RenderPlugin {
-                render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(
-                    settings,
-                )),
-                ..default()
-            })
-            .set(WindowPlugin {
-                primary_window: Some(primary),
-                ..default()
-            }),
+    .insert_resource(crate::run_log::RunLog::open().expect("Create the game run log"));
+    crate::window::install(
+        &mut app,
+        DefaultPlugins.build(),
+        primary,
+        level.to_string_lossy().into_owned(),
     );
+
     app
 }
 
@@ -507,6 +486,48 @@ mod tests {
     }
 
     #[test]
+    fn background_failure_returns_to_the_menu_only_for_menu_sessions() {
+        let mut app = App::new();
+        app.add_message::<Launch>();
+        let world = app.world_mut();
+        let fail = || crate::assets::LoadFailure("truncated world.json".into());
+        world.commands().queue(fail());
+        world.flush();
+        assert!(
+            world
+                .resource_mut::<Messages<AppExit>>()
+                .drain()
+                .next()
+                .unwrap()
+                .is_error()
+        );
+        assert!(world.resource::<Messages<Launch>>().is_empty());
+
+        world.insert_resource(MenuSession);
+        world.commands().queue(fail());
+        world.flush();
+        assert!(world.resource::<Messages<AppExit>>().is_empty());
+        assert!(
+            matches!(world.resource_mut::<Messages<Launch>>().drain().next(),
+            Some(Launch::Disconnected(reason)) if reason == "truncated world.json")
+        );
+    }
+
+    #[test]
+    fn launch_pipe_preserves_failures_and_rejects_truncation_and_oversize() {
+        let reason = "Missing map data at C:\\games\\测试";
+        let mut data = serde_json::to_vec(&Launch::Disconnected(reason.into())).unwrap();
+        assert!(
+            matches!(read_session(data.as_slice()), Ok(Launch::Disconnected(s)) if s == reason)
+        );
+        assert!(read_session(&data[..data.len() - 1]).is_err());
+        data.resize(MAX_SELECTION, b' ');
+        assert!(read_session(data.as_slice()).is_ok());
+        data.push(b'!');
+        assert!(matches!(read_session(data.as_slice()), Err(e) if e == "Menu selection too large"));
+    }
+
+    #[test]
     fn existing_map_launches_keep_the_zombies_path() {
         assert!(!legacy(&[]));
         for map in MapId::ALL {
@@ -518,6 +539,31 @@ mod tests {
         assert!(legacy(&args("--asset-root here")));
         assert!(!legacy(&args("--map mp_hijacked")));
         assert!(!legacy(&args("--dedicated zombies --map origins")));
+    }
+
+    #[test]
+    fn malformed_options_never_fall_through_to_a_window_or_an_unrequested_server() {
+        for input in [
+            "--unknown",
+            "--capacity 4",
+            "--bind 127.0.0.1:0",
+            "--menu --mp",
+            "--session --map origins",
+            "--dedicated mp --map origins",
+            "--mp --dedicated zombies",
+            "--asset-root --map origins",
+        ] {
+            assert!(!legacy(&args(input)), "{input}");
+            assert!(parse(input).is_err(), "{input}");
+        }
+        let launch = Options::parse(args("--session --asset-root .")).unwrap();
+        assert!(launch.session && launch.root.is_absolute());
+        let launch = parse("--time-limit 120 --hardcore").unwrap();
+        let Launch::Multiplayer(config) = launch.selection else {
+            panic!()
+        };
+        assert!(config.settings.hardcore);
+        assert_eq!(config.settings.time_limit, 120);
     }
 
     #[test]

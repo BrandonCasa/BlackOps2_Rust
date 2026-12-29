@@ -77,26 +77,35 @@ impl WorldFogDefinition {
         )
     }
 
-    pub(crate) fn validate(&self) {
-        assert!(
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        require_export!(
             !self.world_fog_volumes.is_empty(),
             "Missing authored world fog volumes"
         );
         for volume in &self.world_fog_volumes {
-            validate_planes(volume.control, &self.world_fog_volume_planes);
+            require_export!(
+                plane_range(volume.control).end <= self.world_fog_volume_planes.len(),
+                "Invalid fog plane slice"
+            );
         }
         for volume in &self.world_fog_modifier_volumes {
-            validate_planes(volume.control, &self.world_fog_modifier_volume_planes);
+            require_export!(
+                plane_range(volume.control).end <= self.world_fog_modifier_volume_planes.len(),
+                "Invalid fog modifier slice"
+            );
         }
         for volume in &self.exposure_volumes {
-            validate_planes(volume.control, &self.exposure_volume_planes);
-            assert!(volume.exposure.is_finite(), "Invalid source exposure");
-            assert_eq!(
-                (volume.feather_range, volume.feather_adjust),
-                (0., 0.),
+            require_export!(
+                plane_range(volume.control).end <= self.exposure_volume_planes.len()
+                    && volume.exposure.is_finite(),
+                "Invalid source exposure volume"
+            );
+            require_export!(
+                (volume.feather_range, volume.feather_adjust) == (0., 0.),
                 "Unsupported feathered exposure volume"
             );
         }
+        Ok(())
     }
 
     fn exposure(&self, eye: Vec3) -> f32 {
@@ -125,19 +134,14 @@ impl WorldFogDefinition {
     }
 }
 
-fn validate_planes(control: u32, planes: &[[f32; 4]]) {
+fn plane_range(control: u32) -> std::ops::Range<usize> {
     let first = (control >> 16) as usize;
     let count = ((control >> 8) & 255) as usize + 1;
-    assert!(
-        first + count <= planes.len(),
-        "Invalid native fog plane slice"
-    );
+    first..first + count
 }
 
 fn contains(control: u32, planes: &[[f32; 4]], eye: Vec3) -> bool {
-    let first = (control >> 16) as usize;
-    let count = ((control >> 8) & 255) as usize + 1;
-    planes[first..first + count]
+    planes[plane_range(control)]
         .iter()
         .all(|p| p[0] * eye.x + p[1] * eye.y + p[2] * eye.z + p[3] <= 0.)
 }

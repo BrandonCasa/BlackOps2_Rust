@@ -14,7 +14,7 @@ pub struct GameDefinition {
     #[serde(skip)]
     pub map: crate::maps::MapId,
     #[serde(skip)]
-    pub(crate) sites: Vec<crate::maps::Site>,
+    pub(crate) sites: std::sync::Arc<crate::maps::Sites>,
     #[serde(skip)]
     pub(crate) walk_surfaces: std::collections::BTreeMap<u32, Vec<(usize, zones::Brush)>>,
     #[serde(skip)]
@@ -23,12 +23,11 @@ pub struct GameDefinition {
     #[serde(skip)]
     pub(crate) stations: Option<crate::stations::StationLayout>,
     #[serde(skip)]
-    pub scene_animations:
-        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<String>>>,
-    #[serde(skip)]
-    pub scene_models: std::collections::BTreeMap<String, String>,
+    pub(crate) scene_models: std::collections::BTreeMap<String, actors::SceneModel>,
     #[serde(skip)]
     pub tank_collision: Option<avian3d::prelude::Collider>,
+    #[serde(skip)]
+    pub(crate) robot_paths: Option<Box<crate::robots::WarningPaths>>,
     #[serde(skip)]
     pub(crate) leg_pieces: Option<[EnemyGibPiece; 2]>,
     pub scene: String,
@@ -66,7 +65,7 @@ pub struct GameDefinition {
     pub access: crate::access::AccessDefinition,
     #[serde(default)]
     pub audio: crate::audio::AudioDefinition,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_tuning")]
     pub tuning: Tuning,
 }
 
@@ -146,48 +145,97 @@ impl Default for Tuning {
     }
 }
 
+fn read_tuning<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Tuning, D::Error> {
+    use serde::de::Error;
+    let tuning = Tuning::deserialize(input)?;
+    let m = &tuning.mobility;
+    for (name, value) in [
+        ("walk_speed", tuning.walk_speed),
+        ("gravity", tuning.gravity),
+        ("dive_slide", m.dive_slide),
+    ] {
+        if !value.is_finite() || value <= 0. {
+            return Err(D::Error::custom(format!("{name} must be positive")));
+        }
+    }
+    if m.fall_fatal <= m.fall_minimum || m.dive_fall_fatal <= m.dive_fall_minimum {
+        return Err(D::Error::custom(
+            "Fatal fall height must exceed the damage threshold",
+        ));
+    }
+    m.stance.validate().map_err(D::Error::custom)?;
+    Ok(tuning)
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_motion_profiles_fail_before_spawning_a_player() {
+    use serde_json::json;
+    assert!(read_tuning(json!({})).is_ok());
+    for profile in [
+        json!({"gravity":0}),
+        json!({"walk_speed":0}),
+        json!({"mobility":{"dive_slide":0}}),
+        json!({"mobility":{"fall_minimum":10,"fall_fatal":10}}),
+    ] {
+        assert!(read_tuning(profile).is_err());
+    }
+}
+
+pub(crate) fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|error| format!("Read {}: {error}", path.display()))
+}
+
+pub(crate) fn try_read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let bytes = read_bytes(path)?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("Decode {}: {error}", path.display()))
+}
+
+#[cfg(test)]
 pub(crate) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> T {
-    let bytes =
-        std::fs::read(path).unwrap_or_else(|error| panic!("Read {}: {error}", path.display()));
-    serde_json::from_slice(&bytes)
-        .unwrap_or_else(|error| panic!("Decode {}: {error}", path.display()))
+    try_read(path).unwrap_or_else(|error| panic!("{error}"))
 }
 
 impl GameDefinition {
-    fn load_level(root: &Path) -> Self {
-        let mut definition: Self = read(&root.join("game.json"));
-        definition.map = crate::maps::MapId::at(root);
+    /// Some(None) is an exported bind pose with no animated channels.
+    pub(crate) fn scene_clip(&self, scene: &str, name: &str) -> Option<Option<&str>> {
+        let scene = scene.split('#').next()?;
+        Some(self.scene_models.get(scene)?.clips.get(name)?.as_deref())
+    }
+
+    fn load_level(root: &Path, with_visuals: bool) -> Result<Self, String> {
+        let mut definition: Self = try_read(&root.join("game.json"))?;
+        definition.map = crate::maps::MapId::try_at(root)?;
         match (&definition.entity_metadata, &definition.brush_hulls) {
             (Some(entities), Some(hulls)) => {
-                let bytes = |name: &str| {
-                    std::fs::read(root.join(name))
-                        .unwrap_or_else(|error| panic!("Read {name}: {error}"))
-                };
-                let entities = bytes(entities);
-                let hulls = bytes(hulls);
-                let collision = bytes(&definition.collision_metadata);
-                zones::bind(&mut definition, &entities, &collision, &hulls)
-                    .unwrap_or_else(|error| panic!("Zone bindings: {error}"));
+                let entities: zones::Metadata = try_read(&root.join(entities))?;
+                if with_visuals && definition.map == crate::maps::MapId::Origins {
+                    definition.robot_paths =
+                        Some(Box::new(crate::robots::warning_paths(&entities.entities)?));
+                }
+                let hulls = read_bytes(&root.join(hulls))?;
+                let collision = read_bytes(&root.join(&definition.collision_metadata))?;
+                zones::bind(&mut definition, entities, &collision, &hulls)
+                    .map_err(|error| format!("Zone bindings: {error}"))?;
             }
             (None, None) => {}
-            _ => panic!("Zone binding requires both entity_metadata and brush_hulls"),
+            _ => return Err("Zone binding requires both entity_metadata and brush_hulls".into()),
         }
-        definition
+        Ok(definition)
     }
 
-    fn bind_navigation(&mut self, root: &Path) {
+    fn bind_navigation(&mut self, root: &Path) -> Result<(), String> {
         if let Some(path) = &self.navigation_metadata {
-            let bytes = std::fs::read(root.join(path))
-                .unwrap_or_else(|error| panic!("Read {path}: {error}"));
-            navigation::bind(self, &bytes)
-                .unwrap_or_else(|error| panic!("Navigation graph: {error}"));
+            let bytes = read_bytes(&root.join(path))?;
+            navigation::bind(self, &bytes).map_err(|error| format!("Navigation graph: {error}"))?;
         }
+        Ok(())
     }
 
-    pub(crate) fn load_headless_survival(root: &Path, host: bool) -> Self {
-        let mut definition = Self::load_level(root);
+    pub(crate) fn load_headless_survival(root: &Path, host: bool) -> Result<Self, String> {
+        let mut definition = Self::load_level(root, false)?;
         if host {
-            definition.bind_navigation(root);
+            definition.bind_navigation(root)?;
             // Native links are gated by the actor's traversal aliases. Co-op
             // uses the same walker routes as solo, without rendering the cast.
             if definition
@@ -200,59 +248,33 @@ impl GameDefinition {
                 struct Actors {
                     enemies: Vec<EnemyDefinition>,
                 }
-                let actors: Actors = read(&root.join("enemies.json"));
+                let actors: Actors = try_read(&root.join("enemies.json"))?;
                 definition.content.enemies = actors.enemies;
             }
         }
         definition.content.weapons = weapons::survival(&definition, root)
-            .unwrap_or_else(|error| panic!("Weapon bindings: {error}"));
-        definition
+            .map_err(|error| format!("Weapon bindings: {error}"))?;
+        Ok(definition)
     }
 
     pub fn load_from_root(root: &Path) -> Self {
-        let mut definition = Self::load_level(root);
+        Self::try_load_from_root(root).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub(crate) fn try_load_from_root(root: &Path) -> Result<Self, String> {
+        let mut definition = Self::load_level(root, true)?;
         if definition.map == crate::maps::MapId::Origins {
-            crate::tank::bind_collision(&mut definition, root);
+            definition.tank_collision = Some(crate::maps::MoverShapes::tank(root)?);
         } else {
-            definition.stations = Some(read(&root.join("stations.json")));
-            definition.mover_shapes = crate::maps::MoverShapes::load(root);
+            definition.stations = Some(try_read(&root.join("stations.json"))?);
+            definition.mover_shapes = crate::maps::MoverShapes::load(root)?;
         }
-        crate::perks::bind_machines(&mut definition, root);
-        audio::bind(&mut definition, root);
+        crate::perks::bind_machines(&mut definition, root)?;
+        audio::bind(&mut definition, root).map_err(|error| format!("Audio bindings: {error}"))?;
         weapons::bind(&mut definition, root)
-            .unwrap_or_else(|error| panic!("Weapon bindings: {error}"));
-        actors::bind(&mut definition, root)
-            .unwrap_or_else(|error| panic!("Actor bindings: {error}"));
-        definition.bind_navigation(root);
-        #[derive(Deserialize)]
-        struct Scene {
-            scene: String,
-            model: String,
-            tracks: Vec<Clip>,
-        }
-        #[derive(Deserialize)]
-        struct Clip {
-            name: String,
-            animation_path: Option<String>,
-        }
-        let scenes: Vec<Scene> = read(&root.join("source-model-clips.json"));
-        definition.scene_models = scenes
-            .iter()
-            .map(|scene| (scene.scene.clone(), scene.model.clone()))
-            .collect();
-        definition.scene_animations = scenes
-            .into_iter()
-            .map(|scene| {
-                (
-                    scene.scene,
-                    scene
-                        .tracks
-                        .into_iter()
-                        .map(|clip| (clip.name, clip.animation_path))
-                        .collect(),
-                )
-            })
-            .collect();
+            .map_err(|error| format!("Weapon bindings: {error}"))?;
+        actors::bind(&mut definition, root).map_err(|error| format!("Actor bindings: {error}"))?;
+        definition.bind_navigation(root)?;
         let mut scenes =
             std::collections::HashMap::with_capacity(definition.content.presentations.len());
         for presentation in &definition.content.presentations {
@@ -273,13 +295,13 @@ impl GameDefinition {
                 .unwrap()
                 .to_ascii_lowercase();
             if let Some(Some(path)) = definition
-                .scene_animations
+                .scene_models
                 .get(scene)
-                .and_then(|clips| clips.get(&name))
+                .and_then(|model| model.clips.get(&name))
             {
                 animation.path.clone_from(path);
             }
         }
-        definition
+        Ok(definition)
     }
 }

@@ -1,4 +1,5 @@
 use crate::animation::{BlendGraphHandle, BlendNodeIndex};
+use crate::assets::ModelLoad::RenderOnly;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -245,19 +246,13 @@ fn spawn_viewmodels(
             {
                 continue;
             }
-            let Some(weapon) = definition.content.weapons.iter().find(|w| w.id == id) else {
+            let Some(weapon) = definition.content.weapon(&id) else {
                 continue;
             };
             let Some(scene) = weapon
                 .presentation
                 .as_ref()
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
+                .and_then(|id| definition.content.presentation(id))
                 .and_then(|p| p.scene.as_ref())
             else {
                 continue;
@@ -283,43 +278,23 @@ fn spawn_viewmodels(
                 .then(|| {
                     definition
                         .content
-                        .weapons
-                        .iter()
-                        .find(|w| w.id.0 == "weapon.knife_zm")
+                        .weapon_named("weapon.knife_zm")
                         .and_then(|w| w.presentation.as_ref())
-                        .and_then(|id| {
-                            definition
-                                .content
-                                .presentations
-                                .iter()
-                                .find(|p| p.id == *id)
-                        })
+                        .and_then(|id| definition.content.presentation(id))
                         .and_then(|p| p.scene.as_deref())
                 })
                 .flatten();
             let ads_scene = weapon
                 .ads_presentation
                 .as_ref()
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
+                .and_then(|id| definition.content.presentation(id))
                 .and_then(|p| p.scene.as_deref());
             let left_scene = weapon
                 .dual_weapon
                 .as_ref()
-                .and_then(|id| definition.content.weapons.iter().find(|w| w.id == *id))
+                .and_then(|id| definition.content.weapon(id))
                 .and_then(|w| w.presentation.as_ref())
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
+                .and_then(|id| definition.content.presentation(id))
                 .and_then(|p| p.scene.as_deref());
             let source_ads = weapon.model_parts.iter().any(|part| part.ads);
             let scenes = [
@@ -346,25 +321,10 @@ fn spawn_viewmodels(
                 let Some(scene) = scene else {
                     continue;
                 };
-                let source = server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                        settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                    })
-                    .load(scene.split('#').next().unwrap_or(scene).to_owned());
+                let source = RenderOnly.source(&server, scene);
                 let rig = commands
                     .spawn((
-                        WorldAssetRoot(
-                            server
-                                .load_builder()
-                                .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                    settings.load_animations = false;
-                                    settings.load_materials =
-                                        bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                                })
-                                .load(scene.to_owned()),
-                        ),
+                        RenderOnly.root(&server, scene),
                         Rig {
                             owner,
                             weapon: weapon.id.clone(),
@@ -508,9 +468,7 @@ fn attach_weapon_parts(
         };
         let weapon = definition
             .content
-            .weapons
-            .iter()
-            .find(|w| w.id == rig.weapon)
+            .weapon(&rig.weapon)
             .expect("Weapon piece owner");
         let part = &weapon.model_parts[index];
         if part.tag == "tag_crystal" && weapon.id.0.starts_with("weapon.staff_") {
@@ -564,17 +522,7 @@ fn hidden_part(weapon: &WeaponDefinition, attachment: &str, root: Option<&str>) 
 
 #[test]
 fn iron_sights_hide_the_separate_scope_but_keep_the_magazine() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let catalog: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let dsr = catalog
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
-        .unwrap();
+    let dsr = crate::test_support::weapon("weapon.dsr50_upgraded_zm");
     assert!(hidden_part(dsr, "is", Some("tag_scope")));
     assert!(!hidden_part(dsr, "is", Some("tag_clip")));
     for attachment in ["defaultattachment", "vzoom", "silencer"] {
@@ -600,12 +548,7 @@ fn attachment_visuals(
         let Ok(inventory) = inventories.get(rig.owner) else {
             continue;
         };
-        let Some(weapon) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == rig.weapon)
-        else {
+        let Some(weapon) = definition.content.weapon(&rig.weapon) else {
             continue;
         };
         let selected = if inventory
@@ -687,26 +630,11 @@ fn attachment_visuals(
             ));
             if let Some(a) = attachment
                 && let Some(scene) = id
-                    .and_then(|id| {
-                        definition
-                            .content
-                            .presentations
-                            .iter()
-                            .find(|p| p.id == *id)
-                    })
+                    .and_then(|id| definition.content.presentation(id))
                     .and_then(|p| p.scene.as_ref())
             {
                 holder.insert((
-                    WorldAssetRoot(
-                        server
-                            .load_builder()
-                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                settings.load_animations = false;
-                                settings.load_materials =
-                                    bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                            })
-                            .load(scene.clone()),
-                    ),
+                    RenderOnly.root(&server, scene),
                     Transform::from_translation(Vec3::new(a.offset[0], a.offset[2], -a.offset[1]))
                         .with_rotation(Quat::from_euler(
                             EulerRot::YXZ,
@@ -956,7 +884,7 @@ fn camera_pose(
         .as_ref()
         .map(|s| &s.weapon)
         .or_else(|| inventory.active().map(|w| &w.definition));
-    let weapon = visible.and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
+    let weapon = visible.and_then(|id| definition.content.weapon(id));
     let ads = if selected.is_some() {
         0.
     } else {
@@ -1033,17 +961,7 @@ fn sight_nodes(
 
 #[test]
 fn sight_changes_use_a_complete_pose_pair_or_the_base_pair() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let catalog: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let mut dsr = catalog
-        .weapons
-        .into_iter()
-        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
-        .unwrap();
+    let mut dsr = crate::test_support::weapon("weapon.dsr50_upgraded_zm").clone();
     dsr.animation_actions
         .insert(WeaponAnimation::AdsEnter, ContentId("base.up".into()));
     dsr.animation_actions
@@ -1135,19 +1053,14 @@ fn movement_weapon<'a>(
 
 #[test]
 fn both_dual_arms_share_movement_but_the_left_gun_keeps_its_own_tracks() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = crate::test_support::weapons();
     for id in ["weapon.fivesevendw_zm", "weapon.fivesevendw_upgraded_zm"] {
         let right = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let left = weapons
             .iter()
             .find(|w| Some(&w.id) == right.dual_weapon.as_ref())
             .unwrap();
-        let arms = movement_weapon(true, &right.id, left, &weapons);
+        let arms = movement_weapon(true, &right.id, left, weapons);
         for phase in [
             WeaponAnimation::SprintLoop,
             WeaponAnimation::ProneEnter,
@@ -1162,7 +1075,7 @@ fn both_dual_arms_share_movement_but_the_left_gun_keeps_its_own_tracks() {
                 right.animation_actions[&phase]
             );
         }
-        let gun = movement_weapon(false, &right.id, left, &weapons);
+        let gun = movement_weapon(false, &right.id, left, weapons);
         assert_eq!(gun.id, left.id);
         assert_ne!(
             gun.animation_actions[&WeaponAnimation::Fire],
@@ -1191,12 +1104,7 @@ fn source_index(
 
 #[test]
 fn weapon_clip_hint_follows_action_changes_and_catalog_reordering() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        animations: Vec<AnimationDefinition>,
-    }
-    let Catalog { mut animations } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut animations = crate::test_support::ARSENAL.animations.clone();
     let a = animations[0].id.clone();
     let b = animations[1].id.clone();
     let hint = source_index(&animations, &a, None);
@@ -1298,13 +1206,7 @@ fn melee_hides_gun(left: bool, melee: Option<&WeaponDefinition>) -> bool {
 
 #[test]
 fn knife_frees_the_left_hand_and_punch_frees_both_hands() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let find = |id: &str| weapons.iter().find(|weapon| weapon.id.0 == id).unwrap();
+    use crate::test_support::weapon as find;
     let knife = Some(find("weapon.knife_zm"));
     assert!(!melee_hides_gun(false, knife));
     assert!(melee_hides_gun(true, knife));
@@ -1354,12 +1256,10 @@ fn animate(
             rig.playback = None;
             continue;
         }
-        if let Some(mut inputs) = cues {
-            let charge = inventory.charge_level as f32;
-            if inputs.script_vectors[1][1] != charge {
-                inputs.script_vectors[1][1] = charge;
-                inputs.script_available |= 1 << 1;
-            }
+        if let Some(inputs) = cues {
+            inputs
+                .map_unchanged(|cue| &mut cue.vectors[1].y)
+                .set_if_neq(inventory.charge_level as f32);
         }
         let Some(weapon) = rig.hand_weapon(&definition) else {
             continue;

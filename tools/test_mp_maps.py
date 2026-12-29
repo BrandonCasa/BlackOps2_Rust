@@ -109,9 +109,23 @@ class MultiplayerMap(unittest.TestCase):
             {"mesh": 0, "extras": {"group": "soup"}},
             {"mesh": 0, "extras": {"group": "clip", "contents": "0x10000", "entity": 0}},
         ], "meshes": [{"primitives": [primitive]}]}
-        values = [[(1., 0., 0.), (0., 1., 0.), (0., 0., 1.)], [0, 1, 2, 2, 1, 0], [2, 2, 2]]
-        reader = SimpleNamespace(read_glb=lambda path: (doc, b""),
-                                 read_accessor=lambda doc, binary, index: values[index])
+        # Interleaved position/surface buffer and uint16 faces. Include both
+        # a buffer view offset and a per-attribute offset.
+        points = [(1., 0., 0.), (0., 1., 0.), (0., 0., 1.)]
+        glb = bytearray(b"pad!")
+        for point in points:
+            glb.extend(struct.pack("<3fB3x", *point, 2))
+        glb.extend(struct.pack("<6H", 0, 1, 2, 2, 1, 0))
+        doc["bufferViews"] = [
+            dict(byteOffset=4, byteLength=48, byteStride=16),
+            dict(byteOffset=52, byteLength=12),
+        ]
+        doc["accessors"] = [
+            dict(bufferView=0, type="VEC3", componentType=5126, count=3),
+            dict(bufferView=1, type="SCALAR", componentType=5123, count=6),
+            dict(bufferView=0, type="SCALAR", componentType=5121, count=3, byteOffset=12),
+        ]
+        reader = SimpleNamespace(read_glb=lambda path: (doc, glb))
         collision = SimpleNamespace(ENGINE_SURFACES=["default", "unused", "brick"],
                                     SURFACE_TYPES_BY_GAME={"t6": ["default", "brick"]},
                                     SURFACE_TYPE_SHIFT=20)
@@ -126,6 +140,11 @@ class MultiplayerMap(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<III", binary, 8), (1, 3, 2))
             self.assertEqual(struct.unpack_from("<III", binary, 80), (65536, 3, 2))
             self.assertEqual(len(binary), 152)
+            self.assertEqual(binary[20:56], b"".join(struct.pack("<3f", *p) for p in points))
+            self.assertEqual(struct.unpack_from("<6I", binary, 56), (0, 1, 2, 2, 1, 0))
+            for length in range(len(binary)):
+                with self.subTest(prefix=length), self.assertRaises(ValueError):
+                    check_collision(binary[:length], modes)
             self.assertEqual(check_collision(binary, modes), 4)
             with self.assertRaisesRegex(ValueError, "Invalid collision size"):
                 check_collision(binary[:-1], modes)
@@ -133,3 +152,14 @@ class MultiplayerMap(unittest.TestCase):
                 check_collision(binary[:-4] + struct.pack("<I", 3), modes)
             with self.assertRaisesRegex(ValueError, "Wrong collision header"):
                 check_collision(binary, {"2": ["dem"]})
+            glb[16] = 0
+            with self.assertRaisesRegex(ValueError, "Mixed surface"):
+                write_collision(None, path, [])
+            for i in [16, 32, 48]:
+                glb[i] = 1
+            with self.assertRaisesRegex(ValueError, "Unknown collision surface"):
+                write_collision(None, path, [])
+            glb.pop()
+            with self.assertRaisesRegex(ValueError, "Invalid collision accessor"):
+                write_collision(None, path, [])
+            self.assertEqual(path.read_bytes(), binary)

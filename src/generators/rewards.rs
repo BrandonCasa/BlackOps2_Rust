@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -134,17 +135,12 @@ impl BoxGlowRamp {
         }
         self.sample_wait -= dt;
         if self.sample_wait <= 0. {
-            inputs.luminous_channel = Some((1, 0));
-            inputs.script_vectors[1] = [
-                if self.fading_in {
-                    1. - self.timer
-                } else {
-                    self.timer
-                },
-                0.,
-                0.,
-                0.,
-            ];
+            let intensity = if self.fading_in {
+                1. - self.timer
+            } else {
+                self.timer
+            };
+            inputs.vectors[1] = Vec4::X * intensity;
             self.sample_wait = 0.11;
             return self.timer < 1.;
         }
@@ -160,7 +156,7 @@ fn challenge_box_glow_ramps_finish_on_exact_shader_endpoints() {
         let mut finished = false;
         for _ in 0..120 {
             let active = ramp.tick(1. / 60., &mut inputs);
-            let intensity = inputs.script_vectors[1][0];
+            let intensity = inputs.vectors[1].x;
             assert!((0.0..=1.0).contains(&intensity));
             if !active {
                 assert_eq!(intensity, endpoint);
@@ -240,9 +236,7 @@ fn setup(
             .presentation
             .and_then(|id| {
                 game.content
-                    .presentations
-                    .iter()
-                    .find(|p| p.id.0 == id)
+                    .presentation_named(id)
                     .and_then(|p| p.scene.as_ref())
             })
             .or_else(|| crate::assets::native_scene(&game, "p6_zm_tm_challenge_box"));
@@ -251,26 +245,14 @@ fn setup(
                 SessionEntity,
                 Chest {
                     kind,
-                    source: server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.split('#').next().unwrap_or(scene).to_owned()),
+                    source: RetainMaterials.source(&server, scene),
                     origin_tag: None,
                     glow: None,
                     sound: None,
                     glow_ramps: Vec::new(),
                 },
                 crate::presentation::cues::CueParameters::default(),
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
+                RetainMaterials.root(&server, scene),
                 Transform::from_translation(position)
                     .with_rotation(Quat::from_rotation_y(reward.yaw)),
             ));
@@ -339,7 +321,7 @@ fn tick(
                         .find(|p| p.id == *id)
                         .and_then(|p| p.presentation.as_ref())
                 })
-                .and_then(|id| game.content.presentations.iter().find(|p| p.id == *id))
+                .and_then(|id| game.content.presentation(id))
                 .and_then(|p| p.scene.as_ref())
                 .or_else(|| {
                     (kind == RewardKind::Church)
@@ -353,14 +335,7 @@ fn tick(
                     .spawn((
                         SessionEntity,
                         Reward { kind },
-                        WorldAssetRoot(
-                            server
-                                .load_builder()
-                                .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                    settings.load_animations = false;
-                                })
-                                .load(scene.clone()),
-                        ),
+                        RetainMaterials.root(&server, scene),
                         Transform::from_translation(Vec3::from_array(profile.position))
                             .with_rotation(Quat::from_rotation_y(
                                 profile.yaw + std::f32::consts::PI,
@@ -427,9 +402,7 @@ fn tick(
                 && chest.glow.is_none()
                 && let Some(origin) = chest.origin_tag
             {
-                inputs.luminous_channel = Some((1, 0));
-                inputs.script_vectors[1] = [0.; 4];
-                inputs.script_available |= 1 << 1;
+                inputs.vectors[1] = Vec4::ZERO;
                 chest.glow_ramps.push(BoxGlowRamp::new(true));
                 chest.glow = Some(crate::native_fx::attach(
                     &mut commands,
@@ -444,9 +417,7 @@ fn tick(
                 ));
             } else if !glowing {
                 if let Some(glow) = chest.glow.take() {
-                    inputs.luminous_channel = Some((1, 0));
-                    inputs.script_vectors[1] = [0.; 4];
-                    inputs.script_available |= 1 << 1;
+                    inputs.vectors[1] = Vec4::ZERO;
                     chest.glow_ramps.push(BoxGlowRamp::new(false));
                     commands.entity(glow).try_despawn();
                 }
@@ -478,9 +449,7 @@ fn tick(
     }
 }
 fn select_interaction(
-    search: Res<crate::interactions::InteractionSearch>,
-    game: Res<GameDefinition>,
-    spatial: SpatialQuery,
+    triggers: crate::interactions::TriggerSearch,
     rewards: Res<CaptureRewards>,
     players: Query<(
         Entity,
@@ -493,13 +462,6 @@ fn select_interaction(
         &crate::weapons::WeaponInventory,
         &crate::equipment::GrenadeInventory,
         &crate::equipment::TacticalInventory,
-    )>,
-    triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
     )>,
 ) {
     let Ok((owner, _, pose, health, mode, reservation, drinking, weapons, grenades, tactical)) =
@@ -520,8 +482,9 @@ fn select_interaction(
     {
         return;
     }
+    let search = &triggers.search;
     for kind in KINDS {
-        let Some(profile) = profile(&game, kind) else {
+        let Some(profile) = profile(&triggers.game, kind) else {
             continue;
         };
         let rewards = match kind {
@@ -543,32 +506,16 @@ fn select_interaction(
         }
         let eye = search.eye;
         let score = if let Some(id) = profile.source_trigger {
-            let Some((e, _, shape, pose, state)) =
-                triggers.iter().find(|(_, t, _, _, _)| t.0 == id)
-            else {
-                continue;
-            };
-            crate::environment::support::use_candidate(
-                e,
-                shape,
-                pose,
-                state,
-                &spatial,
-                [owner],
-                mode.0,
-                eye,
-                search.forward,
-                crate::environment::support::UseAim::Center,
-                game.tuning.use_radius,
-            )
+            triggers.center(id, mode.0).map(|(_, score)| score)
         } else {
             let point = church_use_point(eye);
             let delta = point - eye;
             let distance = delta.length();
             (mode.0 == 0
-                && distance <= game.tuning.use_radius
+                && distance <= triggers.game.tuning.use_radius
                 && Dir3::new(delta).is_ok_and(|direction| {
-                    spatial
+                    triggers
+                        .spatial
                         .cast_ray(
                             eye,
                             direction,
@@ -661,9 +608,8 @@ fn church_use_point(eye: Vec3) -> Vec3 {
 fn first_capture_has_a_usable_double_points_chest() {
     use crate::environment::triggers::{TriggerActor, TriggerState};
 
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let reward = profile(&game, RewardKind::Initial).unwrap();
+    let game = &*crate::test_support::GAME;
+    let reward = profile(game, RewardKind::Initial).unwrap();
     let powerup = game
         .content
         .powerups

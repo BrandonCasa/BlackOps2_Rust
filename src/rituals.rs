@@ -112,9 +112,7 @@ impl SoulBoxGlow {
             let (_, active) = self.pending.remove(0);
             if self.active != active {
                 self.active = active;
-                inputs.luminous_channel = Some((1, 0));
-                inputs.script_vectors[1] = [0.; 4];
-                inputs.script_available |= 1 << 1;
+                inputs.vectors[1] = Vec4::ZERO;
                 self.ramps.push(crate::generators::BoxGlowRamp::new(active));
                 changed.push(active);
             }
@@ -163,7 +161,10 @@ impl Plugin for RitualPlugin {
                     in_state(GameState::StartingSession).or_else(in_state(GameState::Playing)),
                 ),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 claim
@@ -293,15 +294,11 @@ pub(crate) fn collect_soul(
             .filter(|(_, state)| state.enabled)
             .map(|(volume, _)| volume)
             .any(|volume| {
-                game.environment
-                    .triggers
-                    .iter()
-                    .find(|t| t.id == volume.0)
-                    .is_some_and(|t| {
-                        t.source
-                            .get("targetname")
-                            .is_some_and(|name| name.as_str() == *target)
-                    })
+                game.environment.trigger(&volume.0).is_some_and(|t| {
+                    t.source
+                        .get("targetname")
+                        .is_some_and(|name| name.as_str() == *target)
+                })
             });
         if !inside {
             continue;
@@ -372,7 +369,7 @@ pub(crate) fn claim(
             &Transform,
             &Vitality,
             &mut WeaponInventory,
-            &crate::solo_revive::PerkInventory,
+            &crate::perks::PerkInventory,
             &mut IronFists,
             Has<crate::perks::PerkDrinking>,
             Has<crate::actions::HandReservation>,
@@ -486,9 +483,7 @@ fn claiming_a_reward_cannot_interrupt_a_station_animation() {
 
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-        .insert_resource(crate::origins::read::<GameDefinition>(
-            std::path::Path::new("gameplay/origins/game.json"),
-        ))
+        .insert_resource(crate::test_support::GAME.clone())
         .init_resource::<Session>()
         .init_resource::<crate::input::ControlSettings>()
         .init_resource::<InteractionFocus>()
@@ -504,16 +499,7 @@ fn claiming_a_reward_cannot_interrupt_a_station_animation() {
     world.resource_mut::<GameInput>().use_held = true;
     let owner = world
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 2.,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.,
-            },
+            crate::test_support::standing_player(2., 1.),
             Transform::IDENTITY,
             Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
             WeaponInventory::default(),

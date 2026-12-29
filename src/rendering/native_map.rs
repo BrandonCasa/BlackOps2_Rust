@@ -1,12 +1,5 @@
 //! Bindings shared by map-local BSP and model programs.
-use bevy::{
-    mesh::VertexBufferLayout,
-    prelude::*,
-    render::render_resource::{
-        binding_types::{sampler, texture_2d, texture_cube, uniform_buffer},
-        *,
-    },
-};
+use bevy::{mesh::VertexBufferLayout, prelude::*, render::render_resource::*};
 use serde::Deserialize;
 use std::sync::OnceLock;
 
@@ -14,14 +7,7 @@ use std::sync::OnceLock;
 pub(super) struct Program {
     pub layout: Layout,
     pub textures: Vec<String>,
-    pub constants: Vec<Vec<Constant>>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Constant {
-    pub name: String,
-    pub offset: usize,
-    pub width: usize,
+    pub constants: Vec<Vec<super::material::ConstantBinding>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -114,23 +100,16 @@ impl Layout {
         let cube = self.probe || self.material_cube;
         let index = usize::from(planar) * 2 + usize::from(cube);
         LAYOUTS[index].get_or_init(|| {
-            let mut entries = Vec::new();
-            let filterable = TextureSampleType::Float { filterable: true };
-            let textures = u32::from(planar);
-            for i in 0..textures + u32::from(cube) {
-                let image = if i == textures {
-                    texture_cube(filterable)
-                } else {
-                    texture_2d(filterable)
-                };
-                entries.push(image.build(i * 2, ShaderStages::FRAGMENT));
-                entries.push(
-                    sampler(SamplerBindingType::Filtering).build(i * 2 + 1, ShaderStages::FRAGMENT),
-                );
-            }
-            entries
-                .push(uniform_buffer::<Constants>(false).build(24, ShaderStages::VERTEX_FRAGMENT));
-            BindGroupLayoutDescriptor::new("map source material", &entries)
+            let end = u32::from(planar) * 2;
+            super::material_group::material_layout(
+                "map source material",
+                (0..end).step_by(2),
+                cube.then_some(end),
+                [super::material_group::uniform::<Constants>(
+                    24,
+                    ShaderStages::VERTEX_FRAGMENT,
+                )],
+            )
         })
     }
 }
@@ -145,7 +124,7 @@ pub(super) struct Constants {
 pub struct MapMaterial {
     pub(super) layout: Layout,
     pub(super) shader: Handle<Shader>,
-    pub(super) textures: Vec<(Handle<Image>, SamplerDescriptor<'static>)>,
+    pub(super) textures: Vec<super::material::MaterialTexture>,
     pub(super) constants: Constants,
     pub(super) resolved_slot: Option<usize>,
 }
@@ -153,11 +132,11 @@ pub struct MapMaterial {
 impl MapMaterial {
     pub(super) fn bindings<const N: usize>(
         &self,
-    ) -> [Option<(u32, &Handle<Image>, &SamplerDescriptor<'static>)>; N] {
+    ) -> [Option<(u32, &super::material::MaterialTexture)>; N] {
         std::array::from_fn(|index| {
             self.textures
                 .get(index)
-                .map(|(image, sampler)| (index as u32 * 2, image, sampler))
+                .map(|texture| (index as u32 * 2, texture))
         })
     }
 }
@@ -215,7 +194,7 @@ mod tests {
         };
         let slots = map.bindings::<3>();
         for (i, expected) in handles.iter().enumerate() {
-            let (binding, image, _) = slots[i].unwrap();
+            let (binding, (image, _)) = slots[i].unwrap();
             assert_eq!(binding, (2 * i) as u32);
             assert_eq!(image, expected);
         }

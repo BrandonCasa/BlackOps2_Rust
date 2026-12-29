@@ -42,9 +42,7 @@ impl Sleepers {
     fn next(&mut self, session: &mut Session) -> usize {
         if self.index == 0 {
             self.order = [0, 1, 2, 3, 4, 5, 6];
-            for i in (1..7).rev() {
-                self.order.swap(i, session.random() as usize % (i + 1));
-            }
+            session.shuffle(&mut self.order);
         }
         let n = self.order[self.index];
         self.index = (self.index + 1) % self.order.len();
@@ -161,12 +159,6 @@ fn stun(
     }
 }
 
-fn eyes(cue: &mut CueParameters, awake: bool) {
-    cue.luminous_channel = Some((2, 1));
-    cue.script_vectors[2] = [0., if awake { 3. } else { 0.25 }, 0., 0.];
-    cue.script_available |= 1 << 2;
-}
-
 fn listen(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -241,13 +233,13 @@ fn listen(
         zombie.stunned = zombie.stunned.max(dt);
         zombie.elapsed += dt;
         sleep.age += dt;
-        eyes(&mut cue, false);
+        CueParameters::eyes(cue.reborrow(), false);
         if let Some(remaining) = sleep.ending.as_mut() {
             *remaining -= dt;
             if *remaining <= 0. {
                 zombie.tank_animation = None;
                 zombie.elapsed = 0.;
-                eyes(&mut cue, true);
+                CueParameters::eyes(cue, true);
                 commands.entity(id).remove::<Asleep>();
                 sleepers.woken += 1;
             }
@@ -291,9 +283,7 @@ fn listen(
         zombie.elapsed = 0.;
         sleep.ending = Some(
             game.content
-                .enemies
-                .iter()
-                .find(|e| e.id == zombie.definition)
+                .enemy(&zombie.definition)
                 .and_then(|e| zombie.animation_clip(e, &game))
                 .map_or(0., |c| c.seconds),
         );

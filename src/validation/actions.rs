@@ -1,4 +1,4 @@
-use super::{Command, Controller, Phase, Request, executed, fail, pause};
+use super::{Command, Controller, Phase, Request, fail, pause};
 use crate::{GameState, gameplay::Session, player::Player, weapons::WeaponInventory};
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -31,7 +31,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             require_playing(state)?;
             let game = world.resource::<crate::assets::GameDefinition>();
             if game.map != crate::maps::MapId::Origins
-                && let Some(weapon) = game.content.weapons.iter().find(|w| w.id.0 == *active)
+                && let Some(weapon) = game.content.weapon_named(active)
                 && (weapon.tactical() || weapon.melee_upgrade())
             {
                 if secondary.is_some() || attachment.is_some() {
@@ -163,7 +163,6 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                 let mut c = world.resource_mut::<Controller>();
                 c.paused = false;
                 c.step = Some(key);
-                c.step_frame = true;
             }
             world
                 .resource_mut::<NextState<GameState>>()
@@ -213,21 +212,9 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             super::cancel_opportunities(world);
             let mut c = world.resource_mut::<Controller>();
             c.aborted = true;
-            c.step = None;
-            c.step_frame = false;
+            c.clear_pending(Some(key), Phase::Cancelled, None);
             c.suspended = None;
-            c.controls.clear();
-            c.queue.clear();
-            c.active = None;
-            c.completed.clear();
             c.label = "ABORTED: scene retained for inspection".into();
-            for receipt in c
-                .receipts
-                .values_mut()
-                .filter(|r| r.phase == Phase::Accepted && r.request.id != request.id)
-            {
-                receipt.phase = Phase::Cancelled;
-            }
             Ok(true)
         }
         Command::Finish => {
@@ -284,7 +271,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                         let mut access = world.resource_mut::<crate::access::ZoneAccess>();
                         let mut activated = Vec::new();
                         for connection in connections {
-                            if access.unlock(&game, &connection).is_ok() {
+                            if access.unlock(&game, &connection) {
                                 for link in game
                                     .access
                                     .flag_links
@@ -321,7 +308,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             let session = world.resource::<Session>();
             let quest = world.resource::<crate::quests::MainQuest>();
             let robots = world.resource::<crate::robots::Robots>();
-            let triple = session.round % 4 == 0 && robots.triple_round != session.round
+            let triple = session.round.is_multiple_of(4) && robots.triple_round != session.round
                 || quest.enabled && quest.stage == crate::quests::QuestStage::BreakSeal;
             let nml = world
                 .resource::<crate::access::ZoneAccess>()
@@ -364,25 +351,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             Ok(true)
         }
         Command::Capture { name } => {
-            let path = world
-                .resource::<Controller>()
-                .report
-                .join(format!("{name}.png"));
-            if path.exists() {
-                return Err("Capture path already exists".into());
-            }
-            use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-            let save_path = path.clone();
-            world.spawn(Screenshot::primary_window()).observe(save_to_disk(save_path)).observe(
-                move |event:On<ScreenshotCaptured>,mut commands:Commands| {
-                    let size=event.image.size(); let path=path.clone();
-                    commands.queue(move |world:&mut World| {
-                        if let Some(receipt)=world.resource_mut::<Controller>().receipts.get_mut(&key) {
-                            receipt.after=serde_json::json!({"capture":path,"width":size.x,"height":size.y});
-                        }
-                        executed(world,key);
-                    });
-                });
+            super::capture::request(world, key, name)?;
             Ok(false)
         }
         Command::Quit => {
@@ -438,31 +407,14 @@ fn loadout(
 
 #[test]
 fn loadout_is_atomic_and_uses_the_playable_weapon_and_attachment() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let mut game: crate::assets::GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let catalog: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    game.content.weapons = catalog.weapons;
+    let game = crate::test_support::armed_game();
 
     let mut world = World::new();
     world.insert_resource(State::new(GameState::Playing));
     world.insert_resource(game);
     let owner = world
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 1.8,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.6,
-            },
+            crate::test_support::standing_player(1.8, 1.6),
             WeaponInventory::default(),
         ))
         .id();
@@ -728,14 +680,9 @@ pub(super) fn look_delta(world: &mut World, target: Vec3) -> Vec2 {
     let dp = pitch - view_pitch;
     let game = world.resource::<crate::assets::GameDefinition>();
     let settings = world.resource::<crate::input::ControlSettings>();
-    let hip = game.tuning.mouse_sensitivity * settings.sensitivity;
-    let ads = game.tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
-    let sensitivity = hip + (ads - hip) * inventory.ads;
     let maximum = std::f32::consts::FRAC_PI_2 / 60.;
-    Vec2::new(
-        -dy.clamp(-maximum, maximum) / sensitivity,
-        -dp.clamp(-maximum, maximum) / sensitivity * if settings.invert_mouse_y { -1. } else { 1. },
-    )
+    let delta = Vec2::new(dy, dp).clamp(Vec2::splat(-maximum), Vec2::splat(maximum));
+    -delta / settings.mouse_scale(&game.tuning, inventory.ads)
 }
 
 pub(super) fn protect_player(

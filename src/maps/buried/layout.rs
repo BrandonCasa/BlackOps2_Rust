@@ -65,9 +65,7 @@ impl Scenes {
             _ => format!("{base}_anim"),
         };
         let clip = native_scene(game, model)
-            .and_then(|path| game.scene_animations.get(path))
-            .and_then(|tracks| tracks.get(&clip))
-            .and_then(Option::as_ref)
+            .and_then(|path| game.scene_clip(path, &clip).flatten())
             .map(|_| clip);
         let entity = site.spawn(commands, game, server);
         // WorldInstanceReady binds each animated mesh exactly once. Delayed
@@ -262,7 +260,7 @@ fn setup(
     mut session: ResMut<Session>,
 ) {
     *scenes = Scenes::default();
-    for site in sites(&game, "fxanim_dlc3") {
+    for site in game.sites.named("fxanim_dlc3") {
         scenes.bind(&mut commands, &game, &server, site);
     }
     *layout = Layout {
@@ -278,7 +276,9 @@ fn setup(
         fountain: Fountain {
             health: 1000,
             water: Some(Volume::new(game.site("maze_fountain_water_trigger"))),
-            exits: sites(&game, "fountain_transport_end_location")
+            exits: game
+                .sites
+                .named("fountain_transport_end_location")
                 .map(|s| s.pose)
                 .collect(),
             ..default()
@@ -286,9 +286,11 @@ fn setup(
         ..default()
     };
     crate::economy::source_shuffle(&mut layout.maze.order, &mut session);
-    for (index, site) in sites(&game, "hole_breakthrough").enumerate() {
+    for (index, site) in game.sites.named("hole_breakthrough").enumerate() {
         let target = site.get("target");
-        let boards = sites(&game, target)
+        let boards = game
+            .sites
+            .named(target)
             .find(|s| s.get("script_noteworthy") != "clip")
             .expect("tunnel boards");
         commands.spawn((
@@ -309,7 +311,7 @@ fn setup(
         .mover_shapes
         .collider("p6_zm_bu_hedge_gate", |_| true)
         .expect("maze hedge collision");
-    for gate in sites(&game, "maze_blocker") {
+    for gate in game.sites.named("maze_blocker") {
         let number = gate
             .get("script_noteworthy")
             .trim_start_matches("blocker_")
@@ -334,10 +336,14 @@ fn setup(
         .filter(|s| s.get("script_noteworthy") == "zombie_sliding_bookcase")
     {
         let name = trigger.get("target");
-        let model = sites(&game, name)
+        let model = game
+            .sites
+            .named(name)
             .find(|s| s.class() == "script_model")
             .unwrap();
-        let wall = sites(&game, name)
+        let wall = game
+            .sites
+            .named(name)
             .find(|s| s.class() == "script_brushmodel")
             .unwrap();
         let original = Volume::new(wall);
@@ -354,7 +360,7 @@ fn setup(
                     trigger: Volume::new(trigger),
                     openings: 0,
                     closed: wall.pose.translation,
-                    delta: vector(trigger, "script_vector"),
+                    delta: trigger.script_offset(),
                     opening: false,
                     moving: None,
                     check: 0.,
@@ -473,9 +479,7 @@ fn wobble(
             shelf.to = if shelf.reset {
                 shelf.reference
             } else {
-                let mut delta = |width: f32| {
-                    ((session.random() as f32 / u32::MAX as f32 - 0.5) * width).to_radians()
-                };
+                let mut delta = |width: f32| ((session.fraction() - 0.5) * width).to_radians();
                 let pitch = delta(5.);
                 let yaw = delta(1.);
                 let roll = delta(1.);

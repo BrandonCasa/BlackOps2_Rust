@@ -23,12 +23,23 @@ pub const WEAPONS: [&str; 4] = [
     "weapon.staff_air_zm",
     "weapon.staff_lightning_zm",
 ];
+pub(crate) const UPGRADED: [&str; 4] = [
+    "weapon.staff_fire_upgraded_zm",
+    "weapon.staff_water_upgraded_zm",
+    "weapon.staff_air_upgraded_zm",
+    "weapon.staff_lightning_upgraded_zm",
+];
 pub(crate) const RECIPES: [&str; 4] = [
     "elemental_staff_fire",
     "elemental_staff_water",
     "elemental_staff_air",
     "elemental_staff_lightning",
 ];
+
+/// Portal, scoreboard and fist pickup order is Fire, Wind, Lightning, Ice.
+/// Each entry indexes the upgrade stations (Fire, Ice, Wind, Lightning).
+pub(crate) const CHAMBER_ORDER: [usize; 4] = [0, 2, 3, 1];
+
 fn reveal_glow(index: usize) -> String {
     let family = ["fire", "ice", "air", "elec"][index];
     format!("maps/zombie_tomb/fx_tomb_elem_reveal_{family}_glow")
@@ -59,8 +70,10 @@ pub(crate) fn part_glow(commands: &mut Commands, entity: Entity, id: &str) {
     };
     if matches!(
         (recipe, piece),
-        ("elemental_staff_water", "upper_staff" | "middle_staff" | "lower_staff")
-            | ("elemental_staff_fire", "middle_staff" | "lower_staff")
+        (
+            "elemental_staff_water",
+            "upper_staff" | "middle_staff" | "lower_staff"
+        ) | ("elemental_staff_fire", "middle_staff" | "lower_staff")
     ) {
         commands.entity(entity).insert(LoosePart);
     }
@@ -134,12 +147,7 @@ impl StaffUpgrades {
 
     pub(crate) fn weapon(&self, index: usize) -> &'static str {
         if self.charged[index] {
-            [
-                "weapon.staff_fire_upgraded_zm",
-                "weapon.staff_water_upgraded_zm",
-                "weapon.staff_air_upgraded_zm",
-                "weapon.staff_lightning_upgraded_zm",
-            ][index]
+            UPGRADED[index]
         } else {
             WEAPONS[index]
         }
@@ -258,7 +266,10 @@ impl Plugin for StaffUpgradePlugin {
                     .after(progress)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 interact
@@ -418,12 +429,7 @@ fn attach_staff_parts(
         return;
     };
     let id = state.weapon(staff.0);
-    let definition = game
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == id)
-        .expect("staff definition");
+    let definition = game.content.weapon_named(id).expect("staff definition");
     for (tag, model) in &definition.world_parts {
         let socket = children
             .iter_descendants(event.entity)
@@ -879,14 +885,14 @@ fn progress(
             state.reload_ready[index] = true;
         }
     }
-    for index in 0..4 {
+    for (index, element) in ELEMENTS.into_iter().enumerate() {
         state.pickup_delay[index] = (state.pickup_delay[index] - dt).max(0.);
         if state.readiness[index] > 0. {
             state.readiness[index] = (state.readiness[index] - dt).max(0.);
             if state.readiness[index] == 0. {
                 state.charged[index] = true;
                 state.pickup_delay[index] = 0.65;
-                quest.upgraded.insert(ELEMENTS[index]);
+                quest.upgraded.insert(element);
                 if let Some((entity, _, _)) = targets
                     .iter()
                     .find(|(_, t, _)| matches!(t,Target::Charger(i) if *i==index))
@@ -921,7 +927,9 @@ fn select_interaction(
                 Target::Charger(i) => {
                     !state.unlocked[*i]
                         || !state.inserted[*i]
-                            && !inventory.active().is_some_and(|w| w.definition.0 == state.weapon(*i))
+                            && !inventory
+                                .active()
+                                .is_some_and(|w| w.definition.0 == state.weapon(*i))
                 }
             };
             search.offer(entity, score, fallback);
@@ -950,9 +958,7 @@ pub(crate) fn interact(
     if !input.use_held {
         state.latched = false;
     }
-    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
-        players.single_mut()
-    else {
+    let Ok((_, _, _, health, mut inventory, drinking, reservation)) = players.single_mut() else {
         return;
     };
     if health.state() != LifeState::Standing {
@@ -1010,7 +1016,7 @@ pub(crate) fn interact(
             }
             if state.inserted[*index] {
                 let id = state.weapon(*index);
-                let Some(definition) = game.content.weapons.iter().find(|w| w.id.0 == id) else {
+                let Some(definition) = game.content.weapon_named(id) else {
                     return;
                 };
                 if inventory.exchange_staff(definition).is_err() {
@@ -1036,20 +1042,14 @@ pub(crate) fn interact(
                 }
                 let snapshot = game
                     .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id.0 == expected)
+                    .weapon_named(expected)
                     .and_then(|w| inventory.ammo_snapshot(w));
                 if inventory.deposit_active().is_err() {
                     return;
                 }
                 state.deposit(*index, snapshot, collector.map(|c| c.into_inner()));
                 if inventory.active().is_none()
-                    && let Some(fists) = game
-                        .content
-                        .weapons
-                        .iter()
-                        .find(|w| w.id.0 == "weapon.zombie_fists_zm")
+                    && let Some(fists) = game.content.weapon_named("weapon.zombie_fists_zm")
                 {
                     let _ = inventory.grant(fists);
                 }
@@ -1067,12 +1067,7 @@ pub(crate) fn interact(
 
 #[test]
 fn a_full_upgraded_staff_needs_no_soul_to_retrieve() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = crate::test_support::weapons();
     let mut state = StaffUpgrades::default();
     state.charged[0] = true;
     let staff = weapons.iter().find(|w| w.id.0 == state.weapon(0)).unwrap();

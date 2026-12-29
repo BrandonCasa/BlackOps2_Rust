@@ -92,15 +92,7 @@ fn spawn_geometry(world: &mut World, bytes: &[u8], game: &GameDefinition) -> Res
 }
 
 pub(super) fn initial_access(game: &GameDefinition) -> ZoneAccess {
-    let mut access = ZoneAccess::default();
-    access.open.extend(
-        game.content
-            .zone_connections
-            .iter()
-            .filter(|c| c.initially_open)
-            .map(|c| c.id.clone()),
-    );
-    access.refresh(&game.content);
+    let mut access = ZoneAccess::initial(&game.content);
     access.active.clone_from(&access.reachable);
     access
 }
@@ -109,29 +101,12 @@ pub(super) fn door_bodies(
     game: &GameDefinition,
     access: &ZoneAccess,
 ) -> Vec<(DoorBlocker, RigidBody, Collider, Transform)> {
-    let mut bodies = Vec::new();
-    for door in &game.access.doors {
-        if access.opened(&door.connection) {
-            continue;
-        }
-        for volume in &door.blocks {
-            let points: Vec<_> = volume
-                .vertices
-                .iter()
-                .copied()
-                .map(Vec3::from_array)
-                .collect();
-            if let Some(shape) = Collider::convex_hull(&points) {
-                bodies.push((
-                    DoorBlocker(door.connection.clone()),
-                    RigidBody::Static,
-                    shape,
-                    Transform::from_translation(Vec3::from_array(volume.position)),
-                ));
-            }
-        }
-    }
-    bodies
+    game.access
+        .doors
+        .iter()
+        .filter(|door| !access.opened(&door.connection))
+        .flat_map(|door| door.blockers())
+        .collect()
 }
 
 #[test]
@@ -175,9 +150,9 @@ fn dedicated_collision_uses_the_static_surfaces_of_the_embedded_glb() {
     }
     .to_vec()
     .unwrap();
-    let game = crate::origins::read(Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let mut world = World::new();
-    spawn_geometry(&mut world, &bytes, &game).unwrap();
+    spawn_geometry(&mut world, &bytes, game).unwrap();
     let mut surfaces = world.query::<(&WorldContents, &SurfaceFlags, &WorldTerrain, &Collider)>();
     let (contents, flags, _, collider) = surfaces.single(&world).unwrap();
     assert_eq!(contents.0, 1);

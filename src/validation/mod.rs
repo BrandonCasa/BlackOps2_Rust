@@ -1,8 +1,11 @@
 mod actions;
+mod capture;
 pub(crate) mod cinematic;
 mod probe;
 mod protocol;
 mod state;
+#[cfg(test)]
+mod tests;
 use crate::{GameState, gameplay::Session, session::SessionId};
 use bevy::{
     prelude::*,
@@ -15,6 +18,8 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+
+type CommandKey = (u64, u64); // Session and request ID.
 
 #[derive(Resource)]
 pub(crate) struct Controller {
@@ -31,12 +36,12 @@ pub(crate) struct Controller {
     controls: VecDeque<Request>,
     queue: VecDeque<Request>,
     active: Option<(Request, u32)>,
-    completed: Vec<(u64, u64)>,
-    receipts: BTreeMap<(u64, u64), Receipt>,
+    completed: Vec<CommandKey>,
+    receipts: BTreeMap<CommandKey, Receipt>,
     tick: u64,
     simulation_seconds: f64,
-    step: Option<(u64, u64)>,
-    step_frame: bool,
+    start: Option<CommandKey>,
+    step: Option<CommandKey>,
     suspended: Option<crate::input::SuspendedActions>,
     god: bool,
     label: String,
@@ -62,8 +67,8 @@ impl Controller {
             receipts: default(),
             tick: 0,
             simulation_seconds: 0.,
+            start: None,
             step: None,
-            step_frame: false,
             suspended: None,
             god: false,
             label: "Waiting for runner".into(),
@@ -86,8 +91,23 @@ impl Controller {
             && now.duration_since(self.heartbeat) >= Duration::from_secs(5)
     }
     pub(crate) fn stepping(&self) -> bool {
-        self.step_frame
+        self.step.is_some()
     }
+    fn clear_pending(&mut self, keep: Option<CommandKey>, phase: Phase, reason: Option<&str>) {
+        self.queue.clear();
+        self.active = None;
+        self.completed.clear();
+        self.controls.clear();
+        self.step = None;
+        self.start = self.start.filter(|key| Some(*key) == keep);
+        for (&key, receipt) in &mut self.receipts {
+            if receipt.phase == Phase::Accepted && Some(key) != keep {
+                receipt.phase = phase;
+                receipt.error = reason.map(str::to_owned);
+            }
+        }
+    }
+
     pub(crate) fn request_pause_toggle(&mut self) {
         if let Some(session) = self.session
             && self.failure.is_none()
@@ -116,16 +136,6 @@ impl Controller {
             });
         }
     }
-}
-
-#[test]
-fn late_movie_controls_are_ignored_after_the_runner_releases_input() {
-    let mut controller = Controller::new(0, default(), 1, 1);
-    controller.request_pause_toggle();
-    assert!(controller.controls.is_empty());
-    controller.session = Some(5);
-    controller.request_pause_toggle();
-    assert_eq!(controller.controls[0].session, 5);
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -208,32 +218,6 @@ fn configure_background_window(world: &mut World) {
     window.visible = false;
 }
 
-#[test]
-fn background_validation_keeps_a_render_target_without_activating_it() {
-    let mut world = World::new();
-    let primary = world
-        .spawn((
-            bevy::window::PrimaryWindow,
-            Window {
-                mode: bevy::window::WindowMode::BorderlessFullscreen(
-                    bevy::window::MonitorSelection::Primary,
-                ),
-                focused: true,
-                visible: true,
-                resolution: bevy::window::WindowResolution::new(1920, 1080),
-                ..default()
-            },
-        ))
-        .id();
-    let other = world.spawn(Window::default()).id();
-    configure_background_window(&mut world);
-    let window = world.get::<Window>(primary).unwrap();
-    assert_eq!(window.mode, bevy::window::WindowMode::Windowed);
-    assert!(!window.focused && !window.visible);
-    assert_eq!(window.physical_size(), UVec2::new(1920, 1080));
-    assert!(world.get::<Window>(other).unwrap().visible);
-}
-
 // Keep the 60 Hz fixed tick, the authored action timers and the current
 // overstep intact. Only the ratio between virtual and real time changes.
 fn set_speed(world: &mut World, requested: Option<u32>) {
@@ -291,7 +275,7 @@ pub(crate) fn physical_look(controller: Option<Res<Controller>>) -> bool {
     !controller.as_ref().is_some_and(|c| c.owns_input())
 }
 fn scripted_look(controller: Res<Controller>) -> bool {
-    controller.owns_input() && (!controller.paused || controller.step_frame)
+    controller.owns_input() && (!controller.paused || controller.stepping())
 }
 
 pub(crate) fn initialize(world: &mut World, session: &mut Session) {
@@ -301,36 +285,8 @@ pub(crate) fn initialize(world: &mut World, session: &mut Session) {
         return;
     };
     let previous = c.session;
-    let start = c
-        .controls
-        .iter()
-        .chain(c.queue.iter())
-        .find(|r| matches!(r.action, Command::Start))
-        .map(|r| (r.session, r.id));
-    let start = start.or_else(|| {
-        c.receipts
-            .iter()
-            .rev()
-            .find(|(_, r)| r.phase == Phase::Accepted && matches!(r.request.action, Command::Start))
-            .map(|(key, _)| *key)
-    });
-    for receipt in c
-        .receipts
-        .values_mut()
-        .filter(|r| r.phase == Phase::Accepted)
-    {
-        if !matches!(receipt.request.action, Command::Start) {
-            receipt.phase = Phase::Cancelled;
-            receipt.error = Some("Session changed".into());
-        }
-    }
-    c.queue.clear();
-    c.active = None;
-    c.completed.clear();
-    c.controls.clear();
-    c.step = None;
-    c.step_frame = false;
-    c.suspended = None;
+    let start = c.start;
+    c.clear_pending(start, Phase::Cancelled, Some("Session changed"));
     c.session = Some(id);
     c.tick = 0;
     c.simulation_seconds = 0.;
@@ -347,39 +303,6 @@ pub(crate) fn initialize(world: &mut World, session: &mut Session) {
         receipt.resulting_session = Some(id);
     }
     info!("Validator session {previous:?} -> {id}, seed {}", c.seed);
-}
-
-#[test]
-fn completed_inputs_survive_cancel_and_session_changes() {
-    let mut world = World::new();
-    world.insert_resource(State::new(GameState::Playing));
-    world.insert_resource(SessionId(1));
-    let mut controller = Controller::new(0, default(), 1, 1);
-    controller.session = Some(1);
-    world.insert_resource(controller);
-    for id in 1..=2 {
-        remote_command(
-            In(Some(json!({
-                "session":1, "id":id, "action":{"op":"input", "ticks":1}
-            }))),
-            &mut world,
-        )
-        .unwrap();
-    }
-    world.resource_mut::<Controller>().queue.pop_front();
-    executed(&mut world, (1, 1));
-    let cancel = Request {
-        session: 1,
-        id: 3,
-        action: Command::Cancel { command: 1 },
-        label: default(),
-    };
-    assert!(actions::execute(&mut world, &cancel).unwrap());
-    world.insert_resource(SessionId(2));
-    initialize(&mut world, &mut Session::default());
-    let receipts = &world.resource::<Controller>().receipts;
-    assert_eq!(receipts[&(1, 1)].phase, Phase::Executed);
-    assert_eq!(receipts[&(1, 2)].phase, Phase::Cancelled);
 }
 
 fn error(message: impl Into<String>) -> BrpError {
@@ -430,33 +353,37 @@ fn remote_heartbeat(In(params): In<Option<Value>>, world: &mut World) -> BrpResu
 fn remote_command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     let request: Request = serde_json::from_value(params.ok_or_else(|| error("Missing command"))?)
         .map_err(|e| error(e.to_string()))?;
-    submit(world, request).map_err(error)
+    validate_request(world, &request).map_err(error)?;
+    Ok(world.resource_mut::<Controller>().accept(request))
 }
 
-fn submit(world: &mut World, request: Request) -> Result<Value, String> {
-    if let Some(receipt) = validate_request(world, &request)? {
-        return Ok(receipt);
+impl Controller {
+    /// The runner can retry after losing a response. Return the original
+    /// receipt without scheduling the same action twice.
+    fn accept(&mut self, request: Request) -> Value {
+        let key = (request.session, request.id);
+        let receipt = self.receipts.entry(key).or_insert_with(|| {
+            if matches!(request.action, Command::Start) {
+                self.start = Some(key);
+            }
+            let queue = if matches!(request.action, Command::Input { .. }) {
+                &mut self.queue
+            } else {
+                &mut self.controls
+            };
+            queue.push_back(request.clone());
+            Receipt {
+                request,
+                phase: Phase::Accepted,
+                accepted_tick: self.tick,
+                executed_tick: None,
+                resulting_session: None,
+                error: None,
+                after: Value::Null,
+            }
+        });
+        serde_json::to_value(receipt).unwrap()
     }
-    let key = (request.session, request.id);
-    let c = world.resource::<Controller>();
-    let receipt = Receipt {
-        request: request.clone(),
-        phase: Phase::Accepted,
-        accepted_tick: c.tick,
-        executed_tick: None,
-        resulting_session: None,
-        error: None,
-        after: Value::Null,
-    };
-    let result = serde_json::to_value(&receipt).unwrap();
-    let mut c = world.resource_mut::<Controller>();
-    c.receipts.insert(key, receipt);
-    if matches!(request.action, Command::Input { .. }) {
-        c.queue.push_back(request);
-    } else {
-        c.controls.push_back(request);
-    }
-    Ok(result)
 }
 
 fn remote_input_batch(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
@@ -475,35 +402,44 @@ fn remote_input_batch(In(params): In<Option<Value>>, world: &mut World) -> BrpRe
         }
         validate_request(world, request).map_err(error)?;
     }
-    requests
-        .into_iter()
-        .map(|request| submit(world, request))
-        .collect::<Result<Vec<_>, _>>()
-        .map(Value::Array)
-        .map_err(error)
+    // Commit only after all inputs pass, with no second validation pass.
+    let mut controller = world.resource_mut::<Controller>();
+    Ok(Value::Array(
+        requests.into_iter().map(|r| controller.accept(r)).collect(),
+    ))
 }
 
-fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, String> {
+fn validate_request(world: &World, request: &Request) -> Result<(), String> {
     let key = (request.session, request.id);
     if request.id == 0 {
         return Err("Command ID zero is reserved for local controls".into());
     }
-    if let Some(receipt) = world.resource::<Controller>().receipts.get(&key) {
-        if serde_json::to_value(&receipt.request).unwrap()
-            != serde_json::to_value(&request).unwrap()
-        {
+    let c = world.resource::<Controller>();
+    if let Some(receipt) = c.receipts.get(&key) {
+        if receipt.request != *request {
             return Err("Command ID reused with different arguments".into());
         }
-        return Ok(Some(serde_json::to_value(receipt).unwrap()));
+        return Ok(());
     }
     if world.resource::<SessionId>().0 != request.session {
         return Err("Stale command session".into());
     }
     request.action.validate()?;
-    if !world.resource::<Controller>().owns_input()
+    // Finish releases input before Last would acknowledge a start or step.
+    // Queueing more gameplay after it would also strand those receipts.
+    if c.controls
+        .iter()
+        .any(|r| matches!(r.action, Command::Finish))
+        && !matches!(request.action, Command::Quit | Command::Abort)
+    {
+        return Err("A checkpoint is finishing".into());
+    }
+    if !c.owns_input()
         && matches!(
             request.action,
             Command::Input { .. }
+                | Command::Step
+                | Command::Finish
                 | Command::Speed { .. }
                 | Command::StartAt { .. }
                 | Command::Loadout { .. }
@@ -517,7 +453,22 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
     {
         return Err("Start a validator session before submitting gameplay actions".into());
     }
-    let c = world.resource::<Controller>();
+    // Start and step have one completion slot each. Bevy can capture a
+    // window only once per frame and silently drops duplicate requests.
+    let busy = match request.action {
+        Command::Start => c.start.is_some(),
+        Command::Finish => c.start.is_some() || c.stepping() || !c.controls.is_empty(),
+        Command::Step => {
+            c.stepping() || c.controls.iter().any(|r| matches!(r.action, Command::Step))
+        }
+        Command::Capture { .. } => c.receipts.values().rev().any(|r| {
+            r.phase == Phase::Accepted && matches!(r.request.action, Command::Capture { .. })
+        }),
+        _ => false,
+    };
+    if busy {
+        return Err("Another command is already in progress".into());
+    }
     if (c.failure.is_some() || c.aborted)
         && !matches!(
             request.action,
@@ -526,20 +477,7 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
     {
         return Err("Run has failed or was aborted".into());
     }
-    Ok(None)
-}
-
-#[test]
-fn slow_load_does_not_use_up_the_gameplay_heartbeat_timeout() {
-    let mut controller = Controller::new(0, PathBuf::new(), 1, 1);
-    controller.session = Some(1);
-    let initial = controller.heartbeat;
-    let ready = initial + Duration::from_secs(15);
-    assert!(!controller.runner_expired(GameState::Loading, initial + Duration::from_secs(6)));
-    assert!(!controller.runner_expired(GameState::StartingSession, ready));
-    assert!(!controller.runner_expired(GameState::Playing, ready + Duration::from_secs(4)));
-    assert!(controller.runner_expired(GameState::Playing, ready + Duration::from_secs(5)));
-    assert!(controller.runner_expired(GameState::Paused, ready + Duration::from_secs(5)));
+    Ok(())
 }
 
 fn control(world: &mut World) {
@@ -547,7 +485,10 @@ fn control(world: &mut World) {
         return;
     }
     let state = *world.resource::<State<GameState>>().get();
-    if world.resource_mut::<Controller>().runner_expired(state, Instant::now()) {
+    if world
+        .resource_mut::<Controller>()
+        .runner_expired(state, Instant::now())
+    {
         fail(world, "Runner heartbeat expired".into());
     }
     while let Some(request) = world.resource_mut::<Controller>().controls.pop_front() {
@@ -583,7 +524,7 @@ fn control(world: &mut World) {
 }
 
 fn step_time(world: &mut World) {
-    if !world.resource::<Controller>().step_frame {
+    if !world.resource::<Controller>().stepping() {
         return;
     }
     let duration = world.resource::<Time<Fixed>>().timestep();
@@ -611,7 +552,7 @@ fn focus(world: &mut World) {
 fn tick_input(world: &mut World) {
     let mut arrival_expired = false;
     world.resource_scope(|world, mut c: Mut<Controller>| {
-        if !c.owns_input() || c.paused && !c.step_frame {
+        if !c.owns_input() || c.paused && !c.stepping() {
             return;
         }
         c.tick += 1;
@@ -764,68 +705,49 @@ fn finish_frame(world: &mut World) {
     if !owns_input(world) {
         return;
     }
-    let state = *world.resource::<State<GameState>>().get();
-    if state == GameState::Playing
-        && (!world.resource::<Controller>().paused || world.resource::<Controller>().step_frame)
+    let playing = *world.resource::<State<GameState>>().get() == GameState::Playing;
+    let mut controller = world.resource_mut::<Controller>();
+    let c = &mut *controller;
+    // Acknowledge inputs after PostUpdate physics, including inputs that
+    // finished on earlier fixed ticks in this frame.
+    if playing
+        && (!c.paused || c.stepping())
+        && let Some((request, _)) = c.active.take_if(|(_, remaining)| *remaining == 0)
     {
-        // Input acknowledgments must follow PostUpdate physics.
-        let completed = world
-            .resource::<Controller>()
-            .active
-            .as_ref()
-            .filter(|(_, n)| *n == 0)
-            .map(|(r, _)| (r.session, r.id));
-        if let Some(key) = completed {
-            world.resource_mut::<Controller>().active = None;
-            executed(world, key);
+        c.completed.push((request.session, request.id));
+    }
+    if playing
+        && let Some(key) = c.start
+        && c.receipts[&key].resulting_session.is_some()
+    {
+        c.start = None;
+        c.completed.push(key);
+    }
+    for key in c.completed.drain(..) {
+        if let Some(receipt) = c.receipts.get_mut(&key) {
+            receipt.execute(c.tick);
         }
     }
-    let completed = std::mem::take(&mut world.resource_mut::<Controller>().completed);
-    for key in completed {
-        executed(world, key);
-    }
-    let starts: Vec<_> = world
-        .resource::<Controller>()
-        .receipts
-        .iter()
-        .filter(|(_, r)| {
-            r.phase == Phase::Accepted
-                && r.resulting_session.is_some()
-                && matches!(r.request.action, Command::Start)
-                && state == GameState::Playing
-        })
-        .map(|(key, _)| *key)
-        .collect();
-    for key in starts {
-        executed(world, key);
-    }
-    if world.resource::<Controller>().step_frame {
-        let key = world.resource_mut::<Controller>().step.take();
-        world.resource_mut::<Controller>().step_frame = false;
+    if let Some(key) = c.step.take() {
         pause(world);
-        if let Some(key) = key {
-            executed(world, key);
-        }
+        executed(world, key);
     }
 }
 
-fn executed(world: &mut World, key: (u64, u64)) {
+fn executed(world: &mut World, key: CommandKey) {
     let mut c = world.resource_mut::<Controller>();
     let tick = c.tick;
     if let Some(receipt) = c.receipts.get_mut(&key) {
-        if receipt.phase != Phase::Accepted {
-            return;
-        }
-        receipt.phase = Phase::Executed;
-        receipt.executed_tick = Some(tick);
+        receipt.execute(tick);
     }
 }
 fn reject(world: &mut World, request: &Request, reason: String) {
-    if let Some(receipt) = world
-        .resource_mut::<Controller>()
-        .receipts
-        .get_mut(&(request.session, request.id))
-    {
+    let key = (request.session, request.id);
+    let mut c = world.resource_mut::<Controller>();
+    if c.start == Some(key) {
+        c.start = None;
+    }
+    if let Some(receipt) = c.receipts.get_mut(&key) {
         receipt.phase = Phase::Rejected;
         receipt.error = Some(reason);
     }
@@ -874,20 +796,7 @@ pub(crate) fn fail(world: &mut World, reason: String) {
         let mut c = world.resource_mut::<Controller>();
         c.failure = Some(reason.clone());
         c.label = format!("FAILED: {reason}");
-        c.controls.clear();
-        c.queue.clear();
-        c.active = None;
-        c.completed.clear();
-        c.step = None;
-        c.step_frame = false;
-        for r in c
-            .receipts
-            .values_mut()
-            .filter(|r| r.phase == Phase::Accepted)
-        {
-            r.phase = Phase::Failed;
-            r.error = Some(reason.clone());
-        }
+        c.clear_pending(None, Phase::Failed, Some(&reason));
     }
     let snapshot = state::snapshot(world);
     let path = world

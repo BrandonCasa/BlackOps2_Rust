@@ -7,9 +7,10 @@ use crate::{
     life::{LifeState, ReviveRestoration, SelfReviveToken, Vitality},
     movement::Mobility,
     native_fx,
+    perks::PerkInventory,
     player_health::Recovery,
     presentation::cues::CueParameters,
-    solo_revive::{PerkInventory, PlayerDowned},
+    solo_revive::PlayerDowned,
     weapons::WeaponInventory,
 };
 use avian3d::prelude::SpatialQuery;
@@ -116,12 +117,7 @@ fn begin(
         if let Some(grenade) = &mut tactical.0 {
             grenade.cancel();
         }
-        let frag = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-            .unwrap();
+        let frag = game.content.weapon_named("weapon.frag_grenade_zm").unwrap();
         let mut grenades = GrenadeInventory::new(frag.id.clone(), frag.throwable.as_ref().unwrap());
         grenades.count = 2;
         perks.owned.retain(|perk| perk.0 != "perk.whos_who");
@@ -160,31 +156,31 @@ fn touches(site: &Site, point: Vec3) -> bool {
 }
 
 fn inside(game: &GameDefinition, name: &str, point: Vec3) -> bool {
-    game.sites
-        .iter()
-        .any(|s| s.named(name) && touches(s, point))
+    game.sites.named(name).any(|s| touches(s, point))
 }
 
 fn elevator(game: &GameDefinition, point: Vec3) -> bool {
-    game.sites.iter().any(|s| {
-        matches!(
-            s.get("targetname"),
-            "elevator_1b"
-                | "elevator_1c"
-                | "elevator_1d"
-                | "elevator_3a"
-                | "elevator_3b"
-                | "elevator_3c"
-                | "elevator_3d"
-        ) && touches(s, point)
-    })
+    [
+        "elevator_1b",
+        "elevator_1c",
+        "elevator_1d",
+        "elevator_3a",
+        "elevator_3b",
+        "elevator_3c",
+        "elevator_3d",
+    ]
+    .into_iter()
+    .any(|name| inside(game, name, point))
 }
 
 fn next_node(game: &GameDefinition, name: &str, index: &mut usize) -> Vec3 {
-    let nodes: Vec<_> = game.sites.iter().filter(|s| s.named(name)).collect();
-    let point = nodes[*index].pose.translation;
-    *index = (*index + 1) % nodes.len();
-    point
+    let mut nodes = game.sites.named(name);
+    let count = nodes.len();
+    let node = nodes
+        .nth(*index)
+        .unwrap_or_else(|| panic!("Die Rise missing respawn node {name} at {index}"));
+    *index = (*index + 1) % count;
+    node.pose.translation
 }
 
 fn positions(
@@ -269,9 +265,7 @@ fn positions(
                 &Transform::from_translation(center),
                 access,
                 volumes,
-            ) || !spatial
-                .shape_intersections(&shape, center, Quat::IDENTITY, &filter)
-                .is_empty()
+            ) || !crate::environment::is_clear(spatial, &shape, center, Quat::IDENTITY, &filter)
             {
                 continue;
             }
@@ -354,9 +348,7 @@ fn respawn(
             let mut site = UseSite::new("revive yourself");
             site.seconds = 3.;
             site.offset = Vec3::Y * 20. * INCH;
-            let mut cue = CueParameters::default();
-            cue.script_vectors[3][0] = 1.;
-            cue.script_available = 1 << 3;
+            let cue = CueParameters::single(3, Vec4::X);
             commands
                 .entity(actor)
                 .insert((site, animation, cue, Name::new("Who's Who")));
@@ -370,20 +362,11 @@ fn respawn(
         native_fx::whos_who(&mut commands, feet, true);
         let maximum = game.player_health.maximum;
         health
-            .complete_self_revive(
-                entity,
-                transition.token,
-                ReviveRestoration::new(maximum, maximum).unwrap(),
-            )
+            .complete_self_revive(entity, transition.token, ReviveRestoration::full(maximum))
             .expect("Who's Who began this down");
         *recovery = Recovery::default();
         recovery.immunity = 1.;
-        let pistol = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.m1911_zm")
-            .unwrap();
+        let pistol = game.content.weapon_named("weapon.m1911_zm").unwrap();
         weapons.grant(pistol).expect("fresh M1911");
         weapons.equip_new(pistol);
         session.points = saved.score;
@@ -498,14 +481,7 @@ fn recover(
             &mut mobility,
             feet,
         );
-        let maximum = game
-            .content
-            .perks
-            .iter()
-            .filter(|p| perks.owned.contains(&p.id))
-            .filter_map(|p| p.maximum_health)
-            .max()
-            .unwrap_or(game.player_health.maximum);
+        let maximum = perks.maximum_health(&game);
         health.set_human_maximum(maximum).unwrap();
         health.regenerate(maximum).unwrap();
         *recovery = Recovery::default();

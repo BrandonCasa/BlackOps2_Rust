@@ -43,7 +43,7 @@ pub(super) fn spawn(
     doors: &[ColliderAabb; 2],
 ) -> [Entity; 2] {
     let mut emitters = Vec::with_capacity(doors.len());
-    for site in &game.sites {
+    for site in game.sites.iter() {
         let control = match site.get("targetname") {
             "bus_door_trigger" => Control::Door,
             "bus_ladder_trigger" => Control::Upgrade(Recipe::Ladder),

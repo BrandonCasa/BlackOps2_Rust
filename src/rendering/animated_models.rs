@@ -161,24 +161,21 @@ impl AnimatedModel {
         }
         for lod in &self.definition.lods {
             for surface in &lod.surfaces {
-                if !surface.vertex_byte_offset.is_multiple_of(32)
-                    || surface.vertex_byte_offset + u64::from(surface.vertex_count) * 32
-                        > self.vertices.len() as u64
-                    || u64::from(surface.first_index) * 2 + u64::from(surface.tri_count) * 6
-                        > self.indices.len() as u64
-                    || surface.blend_byte_offset + surface.blend_byte_length
-                        > self.blends.len() as u64
+                if !super::geometry::packed_surface(
+                    &self.vertices,
+                    &self.indices,
+                    surface.vertex_byte_offset,
+                    surface.vertex_count,
+                    surface.first_index,
+                    surface.tri_count,
+                ) || surface
+                    .blend_byte_offset
+                    .saturating_add(surface.blend_byte_length)
+                    > self.blends.len() as u64
                 {
-                    return Err(invalid("native animated surface exceeds its source buffer"));
-                }
-                if super::hybrid::enabled() {
-                    let start = surface.first_index as usize * 2;
-                    let end = start + surface.tri_count as usize * 6;
-                    if self.indices[start..end].chunks_exact(2).any(|bytes| {
-                        u32::from(u16::from_le_bytes([bytes[0], bytes[1]])) >= surface.vertex_count
-                    }) {
-                        return Err(invalid("native animated indices must be surface-local"));
-                    }
+                    return Err(invalid(
+                        "invalid native animated surface or non-local indices",
+                    ));
                 }
                 if surface.tension_byte_length != 0 {
                     return Err(invalid(
@@ -679,6 +676,7 @@ pub(crate) fn native_model_for_scene(
                 .scene_models
                 .get(path.as_ref())
                 .unwrap_or_else(|| panic!("Missing original model binding for {path}"))
+                .model
                 .as_str(),
             0,
         )

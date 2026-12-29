@@ -25,7 +25,7 @@ use bevy_pbr::{
     MaterialPlugin, MeshMaterial3d, StandardMaterial,
 };
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::path::Path;
 
 #[derive(Deserialize)]
 struct Placement {
@@ -38,24 +38,17 @@ struct Placement {
 
 #[derive(Resource)]
 struct Scene {
-    task: bevy::tasks::Task<WorldGraphics>,
+    task: bevy::tasks::Task<Result<WorldGraphics, String>>,
     environment: EnvironmentDefinition,
     props: Vec<Placement>,
-}
-
-fn install_controls(app: &mut App, path: Option<std::path::PathBuf>) {
-    let (controls, store) = settings::SettingsStore::load(path);
-    if let Some(error) = &store.error {
-        warn!("{error}");
-    }
-    app.insert_resource(controls).insert_resource(store);
 }
 
 #[test]
 fn graphical_defaults_preserve_the_saved_mouse_controls() {
     use crate::input::ControlSettings;
 
-    let path = std::env::temp_dir().join(format!("origins-match-{}.json", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     let saved = ControlSettings {
         sensitivity: 1.37,
         invert_mouse_y: true,
@@ -63,8 +56,7 @@ fn graphical_defaults_preserve_the_saved_mouse_controls() {
     };
     settings::write(&path, &saved).unwrap();
     let mut app = App::new();
-    install_controls(&mut app, Some(path.clone()));
-    std::fs::remove_file(path).unwrap();
+    settings::install(&mut app, Some(path));
     app.init_resource::<ControlSettings>();
     assert!(app.world().resource::<settings::SettingsStore>().loaded);
     assert_eq!(app.world().resource::<ControlSettings>(), &saved);
@@ -83,7 +75,7 @@ fn load(
     let zone = zone.to_owned();
     let task = bevy::tasks::IoTaskPool::get()
         .spawn(async move { WorldGraphics::load(&root, &file, &zone) });
-    install_controls(app, settings::local_path());
+    settings::install(app, settings::local_path());
     app.insert_resource(Scene {
         task,
         environment,
@@ -97,13 +89,14 @@ fn load(
         Update,
         (
             spawn.run_if(resource_exists::<Scene>),
+            crate::assets::asset_failures.run_if(not(resource_exists::<LevelReady>)),
             reveal.run_if(not(resource_exists::<LevelReady>)),
         )
             .chain(),
     );
 }
 
-pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) -> Result<(), String> {
+pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) {
     if game.map == crate::maps::MapId::Origins {
         app.init_resource::<Weather>();
     }
@@ -115,16 +108,13 @@ pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) -> Res
         game.environment.clone(),
         vec![],
     );
-    Ok(())
 }
 
 pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String> {
     let root = config.level_root();
     let zone = &config.map;
-    let read =
-        |file: &str| fs::read(root.join(file)).map_err(|err| format!("Read {zone}/{file}: {err}"));
-    let mut environment: EnvironmentDefinition = serde_json::from_slice(&read("environment.json")?)
-        .map_err(|err| format!("Invalid brush export for {zone}: {err}"))?;
+    let mut environment: EnvironmentDefinition =
+        crate::origins::try_read(&root.join("environment.json"))?;
     for brush in &mut environment.brush_entities {
         if let Some(modes) = brush.source.get("script_gameobjectname")
             && !modes.split_whitespace().any(|id| id == config.mode.id())
@@ -136,18 +126,11 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
             });
         }
     }
-    let mut props: Vec<Placement> = serde_json::from_slice(&read("props.json")?)
-        .map_err(|err| format!("Invalid props for {zone}: {err}"))?;
+    let mut props: Vec<Placement> = crate::origins::try_read(&root.join("props.json"))?;
     props.retain(|prop| {
         prop.modes.is_empty() || prop.modes.iter().any(|mode| mode == config.mode.id())
     });
-    let source = fs::read_to_string(root.join("vision").join(format!("{zone}.vision")))
-        .map_err(|err| format!("Read {zone} vision: {err}"))?;
-    let vision = native_vision::multiplayer(
-        app.world().resource::<AssetServer>(),
-        &source,
-        format!("images/{zone}_lut_win.ktx2"),
-    )?;
+    let vision = native_vision::multiplayer(app.world().resource::<AssetServer>(), &root, zone)?;
     bevy::asset::embedded_asset!(app, "gear.wesl");
     bevy::asset::embedded_asset!(app, "effect.wesl");
     app.add_plugins((
@@ -179,7 +162,14 @@ fn spawn(mut commands: Commands, mut scene: ResMut<Scene>, mut assets: WorldAsse
     let Some(graphics) = bevy::tasks::futures::check_ready(&mut scene.task) else {
         return;
     };
-    assets.spawn(&mut commands, graphics, &scene.environment);
+    commands.remove_resource::<Scene>();
+    let graphics = match graphics {
+        Ok(graphics) => graphics,
+        Err(reason) => return commands.queue(crate::assets::LoadFailure(reason)),
+    };
+    if let Err(reason) = assets.spawn(&mut commands, graphics, &scene.environment) {
+        return commands.queue(crate::assets::LoadFailure(reason));
+    }
     for prop in scene.props.drain(..) {
         commands.spawn((
             Name::new(prop.model.clone()),
@@ -196,7 +186,6 @@ fn spawn(mut commands: Commands, mut scene: ResMut<Scene>, mut assets: WorldAsse
             },
         ));
     }
-    commands.remove_resource::<Scene>();
 }
 
 fn reveal(

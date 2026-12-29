@@ -1,10 +1,11 @@
 """Bind authored map props and append source XModel triangles to the MP physics scene."""
-from array import array
-from collections import defaultdict
 import json
 import struct
+from array import array
+from collections import defaultdict
 
 from map_gameplay import INCH, at, rotation, save, xyz
+from mp_collision import write_group
 from native_model_inputs import collision_triangles
 
 
@@ -165,9 +166,7 @@ def export(assets, walks, props, static):
                 if modes := props[owner]["modes"]:
                     game["collision_modes"][index] = modes
             game["collision_surface_flags"][index] = flags
-            output.write(struct.pack("<III", contents, len(vertices)//3, len(indices)//3))
-            vertices.tofile(output)
-            indices.tofile(output)
+            write_group(output, contents, vertices, indices)
     save(assets / "props.json", props)
     save(assets / "match.json", game)
     print(f"Bound {len(static)} static colliders and {len(props)} independent props", flush=True)

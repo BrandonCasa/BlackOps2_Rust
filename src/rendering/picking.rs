@@ -102,13 +102,15 @@ fn triangles(
     let mut indices = Vec::new();
     let mut remap = HashMap::new();
     for (base, first, count) in ranges {
-        let start = first as usize * 2;
-        let end = start + count as usize * 2;
-        for pair in geometry.indices[start..end].chunks_exact(2) {
-            // Both vertex formats start with three floats. Indices are local
-            // to each material surface and BSP vertices can follow padding.
-            let index = u16::from_le_bytes([pair[0], pair[1]]) as usize;
-            let offset = base as usize + index * geometry.vertex_stride as usize;
+        for offset in super::geometry::triangle_offsets(
+            &geometry.indices,
+            first as usize,
+            count as usize,
+            base as usize,
+            geometry.vertex_stride as usize,
+        )
+        .flatten()
+        {
             let mapped = remap.entry(offset).or_insert_with(|| {
                 let point = Vec3::from_array(std::array::from_fn(|axis| {
                     let byte = offset + axis * 4;

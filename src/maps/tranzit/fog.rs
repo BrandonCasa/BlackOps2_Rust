@@ -114,7 +114,7 @@ pub(super) struct Fog {
 }
 
 fn setup(mut commands: Commands, game: Res<GameDefinition>) {
-    for source in game.sites.iter().filter(|s| s.named("screecher_escape")) {
+    for source in game.sites.named("screecher_escape") {
         let index = AREAS
             .iter()
             .position(|&s| s == source.get("script_noteworthy"))
@@ -558,7 +558,7 @@ fn spawn(
         return;
     }
     if !fog.outside {
-        let mut points: Vec<_> = fog.spawns.iter().copied().collect();
+        let mut points: Vec<_> = fog.spawns.to_vec();
         points.sort_unstable_by(|a, b| {
             a.distance_squared(point)
                 .total_cmp(&b.distance_squared(point))
@@ -998,11 +998,7 @@ fn denizens(
                         Rumble::explosion(
                             &mut commands,
                             body.translation,
-                            [
-                                0.4 + 0.1 * session.random() as f32 / u32::MAX as f32,
-                                0.25,
-                                250. * INCH,
-                            ],
+                            [0.4 + 0.1 * session.fraction(), 0.25, 250. * INCH],
                         );
                         audio::emit(
                             &mut commands,

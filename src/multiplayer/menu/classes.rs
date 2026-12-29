@@ -286,7 +286,7 @@ impl Slot {
     }
 }
 
-fn gun(class: &Loadout, primary: bool) -> Option<&Gun> {
+pub(super) fn gun(class: &Loadout, primary: bool) -> Option<&Gun> {
     if primary {
         class.primary.as_ref()
     } else {

@@ -1,6 +1,6 @@
 use crate::{
     assets::GameDefinition, gameplay::SessionEntity, interactions::Usable, maps::MapId,
-    origins::PerkId, player::Player, solo_revive::PerkInventory,
+    origins::PerkId, perks::PerkInventory, player::Player,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -24,7 +24,10 @@ impl MachineModel {
     }
 }
 
-pub(crate) fn bind_machines(game: &mut GameDefinition, root: &std::path::Path) {
+pub(crate) fn bind_machines(
+    game: &mut GameDefinition,
+    root: &std::path::Path,
+) -> Result<(), String> {
     for perk in &mut game.content.perks {
         let Some(presentation) = &perk.presentation else {
             continue;
@@ -32,7 +35,7 @@ pub(crate) fn bind_machines(game: &mut GameDefinition, root: &std::path::Path) {
         let (_, name) = presentation
             .0
             .split_once('.')
-            .expect("perk presentation name");
+            .ok_or_else(|| format!("Invalid perk presentation {}", presentation.0))?;
         if perk.off_presentation.is_none() {
             perk.off_presentation = Some(match name.strip_suffix("_on") {
                 Some(off) => crate::origins::ContentId(format!("actor.{off}")),
@@ -41,11 +44,12 @@ pub(crate) fn bind_machines(game: &mut GameDefinition, root: &std::path::Path) {
         }
         perk.machine_shape = if perk.collision.is_empty() {
             let path = root.join(format!("model_export/{name}.native_model"));
-            Some(crate::origins::read::<MachineModel>(&path).collider())
+            Some(crate::origins::try_read::<MachineModel>(&path)?.collider())
         } else {
             crate::environment::brushes::compound(&perk.collision, &[])
         };
     }
+    Ok(())
 }
 
 fn light(map: MapId, perk: &PerkId) -> Option<&'static str> {
@@ -153,15 +157,15 @@ pub(super) fn update(
         ),
         With<Player>,
     >,
+    ids: Res<crate::environment::triggers::TriggerEntities>,
     mut triggers: Query<
+        &mut crate::environment::triggers::TriggerState,
         (
-            Entity,
-            &crate::environment::triggers::MapTrigger,
-            &Collider,
-            &Transform,
-            &mut crate::environment::triggers::TriggerState,
+            With<crate::environment::triggers::MapTrigger>,
+            With<Collider>,
+            With<Transform>,
+            Without<Player>,
         ),
-        Without<Player>,
     >,
 ) {
     let Some((owner, player_pose, player_shape, health, inventory, client_mode)) =
@@ -170,12 +174,7 @@ pub(super) fn update(
         return;
     };
     for (entity, usable, pose, shape, bounds, moving, mut machine) in &mut machines {
-        let Some(perk) = game
-            .content
-            .perks
-            .iter()
-            .find(|perk| perk.id == machine.perk)
-        else {
+        let Some(perk) = game.content.perk(&machine.perk) else {
             continue;
         };
         if !machine.paths_disconnected {
@@ -204,12 +203,11 @@ pub(super) fn update(
         {
             machine.expiry = Some(0.);
             commands.entity(entity).remove::<Usable>();
-            if let Some(id) = usable.and_then(|u| u.source.source_trigger.as_ref()) {
-                for (_, native, _, _, mut state) in &mut triggers {
-                    if native.0 == *id {
-                        state.enabled = false;
-                    }
-                }
+            if let Some(id) = usable.and_then(|u| u.source.source_trigger.as_deref())
+                && let Some(trigger) = ids.get(id)
+                && let Ok(mut state) = triggers.get_mut(trigger)
+            {
+                state.enabled = false;
             }
         }
         let exhausted = machine.expiry.is_some();
@@ -229,12 +227,7 @@ pub(super) fn update(
                 perk.off_presentation.as_ref()
             };
             if let Some(scene) = presentation
-                .and_then(|id| {
-                    game.content
-                        .presentations
-                        .iter()
-                        .find(|presentation| presentation.id == *id)
-                })
+                .and_then(|id| game.content.presentation(id))
                 .and_then(|presentation| presentation.scene.as_ref())
             {
                 machine.visual = Some(
@@ -363,26 +356,19 @@ pub(super) fn update(
         if machine.bump_clock <= 0.
             && let Some(bump) = &perk.bump_trigger
         {
-            let inside = triggers
-                .iter()
-                .find(|(_, native, _, _, _)| native.0 == *bump)
-                .is_some_and(|(trigger, _, _, _, state)| {
-                    let actor = crate::environment::triggers::TriggerActor {
-                        contact_mask: 0x200000,
-                        ..default()
-                    };
-                    state.accepts_actor(&actor, Some(client_mode.0))
-                        && spatial
-                            .shape_intersections(
-                                player_shape,
-                                player_pose.translation,
-                                player_pose.rotation,
-                                &SpatialQueryFilter::from_mask(
-                                    crate::environment::triggers::TRIGGER_LAYER,
-                                ),
-                            )
-                            .contains(&trigger)
-                });
+            let inside = ids.get(bump).is_some_and(|trigger| {
+                triggers
+                    .get(trigger)
+                    .is_ok_and(|state| state.accepts_use(client_mode.0))
+                    && crate::environment::any_overlap(
+                        &spatial,
+                        player_shape,
+                        player_pose.translation,
+                        player_pose.rotation,
+                        &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
+                        |hit| hit == trigger,
+                    )
+            });
             if inside && !machine.bump_inside {
                 crate::audio::emit(
                     &mut commands,

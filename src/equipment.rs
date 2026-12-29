@@ -262,23 +262,9 @@ impl GrenadeInventory {
     }
 }
 
-#[cfg(test)]
-fn test_weapons() -> Vec<crate::origins::WeaponDefinition> {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    weapons
-}
-
 #[test]
 fn releasing_a_cooked_frag_keeps_elapsed_fuse_and_throw_velocity() {
-    let frag = test_weapons()
-        .into_iter()
-        .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-        .unwrap();
+    let frag = crate::test_support::weapon("weapon.frag_grenade_zm");
     let tuning = frag.throwable.as_ref().unwrap();
     let mut slot = GrenadeInventory::new(frag.id.clone(), tuning);
     slot.state = ThrowState::Cooking {
@@ -304,11 +290,9 @@ fn releasing_a_cooked_frag_keeps_elapsed_fuse_and_throw_velocity() {
 
 #[test]
 fn frag_inherits_only_motion_along_the_throw_and_keeps_rolling_between_ticks() {
-    let mut frag = test_weapons()
-        .into_iter()
-        .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-        .unwrap()
+    let mut frag = crate::test_support::weapon("weapon.frag_grenade_zm")
         .throwable
+        .clone()
         .unwrap();
     frag.relative_up_speed = 120. * 0.0254;
     frag.up_speed = 0.;
@@ -335,11 +319,9 @@ fn frag_inherits_only_motion_along_the_throw_and_keeps_rolling_between_ticks() {
 
 #[test]
 fn tactical_throws_keep_their_world_up_boost_without_side_drift() {
-    let mut monkey = test_weapons()
-        .into_iter()
-        .find(|w| w.id.0 == "weapon.cymbal_monkey_zm")
-        .unwrap()
+    let mut monkey = crate::test_support::weapon("weapon.cymbal_monkey_zm")
         .throwable
+        .clone()
         .unwrap();
     monkey.up_speed = 100. * 0.0254;
     let launch = native_launch_velocity(&monkey, Quat::IDENTITY, Vec3::X * 4.);
@@ -348,7 +330,7 @@ fn tactical_throws_keep_their_world_up_boost_without_side_drift() {
 
 #[test]
 fn frag_cooks_off_on_the_last_fuse_tick_and_monkey_priming_ends_on_time() {
-    let weapons = test_weapons();
+    let weapons = crate::test_support::weapons();
     let dt = 1. / 60.;
     for (id, prime_ticks) in [
         ("weapon.frag_grenade_zm", 33),
@@ -466,9 +448,7 @@ impl Grenade {
             return None;
         }
         game.content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == self.definition)?
+            .weapon(&self.definition)?
             .throwable
             .as_ref()
             .filter(|t| t.slot == ThrowableSlot::Lethal)
@@ -513,9 +493,7 @@ fn damage_view_kick(
     }
     let [scale, min, max] = game
         .content
-        .weapons
-        .iter()
-        .find(|weapon| weapon.id.0 == "weapon.frag_grenade_zm")
+        .weapon_named("weapon.frag_grenade_zm")
         .and_then(|weapon| weapon.throwable.as_ref())
         .and_then(|profile| profile.native_launch.as_ref())
         .map_or([0.175, 0.5, 90.], |native| native.view_kick);
@@ -557,12 +535,7 @@ pub(crate) fn dig_grenade(
     position: Vec3,
     velocity: Vec3,
 ) {
-    let Some(weapon) = game
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-    else {
+    let Some(weapon) = game.content.weapon_named("weapon.frag_grenade_zm") else {
         return;
     };
     let Some(tuning) = weapon.throwable.as_ref() else {
@@ -595,7 +568,7 @@ pub(crate) fn dig_grenade(
     if let Some(scene) = weapon
         .pickup
         .as_ref()
-        .and_then(|id| game.content.presentations.iter().find(|p| p.id == *id))
+        .and_then(|id| game.content.presentation(id))
         .and_then(|p| p.scene.as_ref())
     {
         entity.insert(WorldAssetRoot(server.load(scene.clone())));
@@ -690,30 +663,38 @@ fn explosion_surface(
 
 #[derive(Resource, Default)]
 pub struct EquipmentEvidence {
-    pub retired_blasts: u32,
-    pub round_awards: u32,
-    pub primed: u32,
-    pub thrown: u32,
-    pub cooked_off: u32,
-    pub bounces: u32,
-    pub rolling_ticks: u32,
+    // Throw variation uses the global priming order across both slots.
+    primed: u32,
     pub duds: u32,
-    pub detonations: u32,
-    pub obstructed: u32,
-    pub self_impacts: u32,
-    pub enemy_impacts: u32,
-    pub surface_attachments: u32,
-    pub actor_attachments: u32,
-    pub attached_motion: f32,
-    pub events: Vec<serde_json::Value>,
+    pub last: Option<serde_json::Value>,
 }
 impl EquipmentEvidence {
-    fn record(&mut self, event: serde_json::Value) {
-        if self.events.len() < 128 {
-            self.events.push(event);
+    fn record(&mut self, event: impl FnOnce() -> serde_json::Value) {
+        if cfg!(feature = "dev-tools") {
+            self.last = Some(event());
         }
     }
 }
+
+#[test]
+fn equipment_reports_the_latest_event_only_when_inspection_is_enabled() {
+    let mut stats = EquipmentEvidence::default();
+    let mut calls = 0;
+    for i in 0..300 {
+        stats.record(|| {
+            calls += 1;
+            i.into()
+        });
+    }
+    if cfg!(feature = "dev-tools") {
+        assert_eq!(calls, 300);
+        assert_eq!(stats.last, Some(299.into()));
+    } else {
+        assert_eq!(calls, 0);
+        assert!(stats.last.is_none());
+    }
+}
+
 pub struct EquipmentPlugin;
 impl Plugin for EquipmentPlugin {
     fn build(&self, app: &mut App) {
@@ -726,7 +707,10 @@ impl Plugin for EquipmentPlugin {
         );
         app.add_systems(
             OnEnter(crate::GameState::StartingSession),
-            crate::session::reset::<EquipmentEvidence>
+            (
+                crate::session::reset::<EquipmentEvidence>,
+                crate::session::reset::<crate::mines::MineEvidence>,
+            )
                 .in_set(crate::session::SessionSetup::Prepare),
         );
         crate::mines::install(app);
@@ -779,9 +763,7 @@ fn replenish(
         for mut inventory in &mut players {
             let Some(profile) = definition
                 .content
-                .weapons
-                .iter()
-                .find(|w| w.id == inventory.definition)
+                .weapon(&inventory.definition)
                 .and_then(|w| w.throwable.as_ref())
             else {
                 continue;
@@ -794,11 +776,10 @@ fn replenish(
                 .count
                 .saturating_add(profile.round_award)
                 .min(profile.capacity);
-            evidence.round_awards += 1;
-            evidence.record(
+            evidence.record(|| {
                 serde_json::json!({"event":"round_award","round":event.round,
-                "weapon":inventory.definition.0,"before":before,"after":inventory.count}),
-            );
+                "weapon":inventory.definition.0,"before":before,"after":inventory.count})
+            });
         }
     }
 }
@@ -888,12 +869,7 @@ pub(crate) fn throw_input(
             };
             let pressed = held && !inventory.held;
             inventory.held = held;
-            let Some(weapon) = definition
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id == inventory.definition)
-            else {
+            let Some(weapon) = definition.content.weapon(&inventory.definition) else {
                 continue;
             };
             let Some(tuning) = &weapon.throwable else {
@@ -905,10 +881,10 @@ pub(crate) fn throw_input(
                 state if !standing => {
                     let fuse = state.interrupted_fuse(tuning);
                     if !matches!(state, ThrowState::Ready) {
-                        evidence.record(
+                        evidence.record(|| {
                             serde_json::json!({"event":"interrupted","weapon":weapon.id.0,
-                            "state":format!("{state:?}"),"fuse":fuse}),
-                        );
+                            "state":format!("{state:?}"),"fuse":fuse})
+                        });
                     }
                     inventory.state = ThrowState::Ready;
                     launch = fuse.map(|fuse| (fuse, false, true));
@@ -926,15 +902,14 @@ pub(crate) fn throw_input(
                     launch = inventory
                         .advance(held, tuning, dt)
                         .map(|(fuse, cooked)| (fuse, cooked, false));
-                    if launch.is_some_and(|(_, cooked, _)| cooked) {
-                        evidence.cooked_off += 1;
-                    }
                     if matches!(previous, ThrowState::Cooking { .. })
                         && matches!(inventory.state, ThrowState::Releasing { .. })
                     {
-                        evidence.record(serde_json::json!({"event":"release_started",
+                        evidence.record(|| {
+                            serde_json::json!({"event":"release_started",
                             "weapon":weapon.id.0,"release_delay":tuning.release_delay,
-                            "throw_seconds":tuning.throw_seconds}));
+                            "throw_seconds":tuning.throw_seconds})
+                        });
                     }
                     if matches!(previous, ThrowState::Recovery { .. })
                         && matches!(inventory.state, ThrowState::Ready)
@@ -1015,13 +990,7 @@ pub(crate) fn throw_input(
                 if let Some(scene) = weapon
                     .pickup
                     .as_ref()
-                    .and_then(|id| {
-                        definition
-                            .content
-                            .presentations
-                            .iter()
-                            .find(|p| p.id == *id)
-                    })
+                    .and_then(|id| definition.content.presentation(id))
                     .and_then(|p| p.scene.as_ref())
                 {
                     commands.entity(entity).with_children(|parent| {
@@ -1051,8 +1020,7 @@ pub(crate) fn throw_input(
                         },
                     }
                 };
-                evidence.thrown += u32::from(!cooked && !dropped);
-                evidence.record(serde_json::json!({"event":"launch","weapon":weapon.id.0,"cooked":cooked,"dropped":dropped,"fuse":fuse,"release_delay":tuning.release_delay,"position":position.to_array(),"velocity":velocity.to_array(),"count":inventory.count}));
+                evidence.record(|| serde_json::json!({"event":"launch","weapon":weapon.id.0,"cooked":cooked,"dropped":dropped,"fuse":fuse,"release_delay":tuning.release_delay,"position":position.to_array(),"velocity":velocity.to_array(),"count":inventory.count}));
             }
         }
     }
@@ -1179,22 +1147,23 @@ fn native_contact(
     }
     let speed = next.length();
     let resting = (speed < 1. * 0.0254 || normal.y > 0.7) && speed < native.rest_speed;
-    if !native.preserve_rotation && (resting || (!rolling && next.dot(normal) > 25. * 0.0254)) {
-        if normal.y > 0.1 {
-            let (sin, cos) = grenade.angles.y.sin_cos();
-            let pitch = ((normal.x * cos - normal.z * sin) / normal.y).atan();
-            if resting {
-                grenade.angles.x = pitch
-                    + if grenade.angles.x.sin().atan2(grenade.angles.x.cos()).abs()
-                        > std::f32::consts::FRAC_PI_2
-                    {
-                        std::f32::consts::PI
-                    } else {
-                        0.
-                    };
-                if native.rotation_mode != 0 {
-                    grenade.angles.z = std::f32::consts::FRAC_PI_2;
-                }
+    if !native.preserve_rotation
+        && (resting || (!rolling && next.dot(normal) > 25. * 0.0254))
+        && normal.y > 0.1
+    {
+        let (sin, cos) = grenade.angles.y.sin_cos();
+        let pitch = ((normal.x * cos - normal.z * sin) / normal.y).atan();
+        if resting {
+            grenade.angles.x = pitch
+                + if grenade.angles.x.sin().atan2(grenade.angles.x.cos()).abs()
+                    > std::f32::consts::FRAC_PI_2
+                {
+                    std::f32::consts::PI
+                } else {
+                    0.
+                };
+            if native.rotation_mode != 0 {
+                grenade.angles.z = std::f32::consts::FRAC_PI_2;
             }
         }
     }
@@ -1307,14 +1276,7 @@ fn grenade_trace(
 #[test]
 fn rolling_frag_clears_the_floor_but_catches_the_freight_lip() {
     use bevy::ecs::system::RunSystemOnce;
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     app.world_mut().spawn((
         RigidBody::Static,
@@ -1386,7 +1348,6 @@ pub(crate) fn flight(
     effects: Res<crate::native_fx::Catalog>,
     query: SpatialQuery,
     mut blasts: ResMut<BlastQueue>,
-    mut lures: ResMut<crate::lures::LureEvidence>,
     mut evidence: ResMut<EquipmentEvidence>,
 ) {
     if grenades.is_empty() {
@@ -1396,12 +1357,7 @@ pub(crate) fn flight(
         .iter()
         .any(|(_, start, pose, _)| start.before_move(pose).is_some());
     for (entity, mut grenade, mut transform) in &mut grenades {
-        let Some(weapon) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == grenade.definition)
-        else {
+        let Some(weapon) = definition.content.weapon(&grenade.definition) else {
             continue;
         };
         let Some(tuning) = weapon.throwable.as_ref() else {
@@ -1424,7 +1380,6 @@ pub(crate) fn flight(
                     global.compute_transform()
                 };
                 let next = pose.compute_affine().transform_point3(offset);
-                evidence.attached_motion += transform.translation.distance(next);
                 transform.translation = next;
                 transform.rotation = pose.rotation * rotation;
             } else {
@@ -1541,9 +1496,7 @@ pub(crate) fn flight(
                         } else {
                             GrenadeMotion::Resting
                         };
-                        evidence.actor_attachments += u32::from(actor);
-                        evidence.surface_attachments += u32::from(!actor);
-                        evidence.record(serde_json::json!({"event":"attach","target":hit_entity.to_bits(),"actor":actor,"position":transform.translation.to_array()}));
+                        evidence.record(|| serde_json::json!({"event":"attach","target":hit_entity.to_bits(),"actor":actor,"position":transform.translation.to_array()}));
                     } else {
                         let surface_index = surface
                             .and_then(|(_, flags)| flags)
@@ -1634,10 +1587,8 @@ pub(crate) fn flight(
                         };
                         grenade.contacts += 1;
                         bounced = !rolling || !was_rolling;
-                        evidence.bounces += u32::from(!rolling);
-                        evidence.rolling_ticks += u32::from(rolling);
-                        if bounced || resting || grenade.contacts % 16 == 0 {
-                            evidence.record(serde_json::json!({"event":if bounced {"bounce"} else {"roll"},"entity":entity.to_bits(),
+                        if bounced || resting || grenade.contacts.is_multiple_of(16) {
+                            evidence.record(|| serde_json::json!({"event":if bounced {"bounce"} else {"roll"},"entity":entity.to_bits(),
                                 "audible":audible,"dud":dud,"flight_seconds":grenade.elapsed,
                                 "motion":if resting {"resting"} else if rolling {"rolling"} else {"bouncing"},
                                 "normal":normal.to_array(),"surface":surface_index,
@@ -1664,8 +1615,10 @@ pub(crate) fn flight(
                 grenade.lure_active = false;
                 grenade.remaining = 3.;
                 evidence.duds += 1;
-                evidence.record(serde_json::json!({"event":"dud","entity":entity.to_bits(),
-                    "position":transform.translation.to_array(),"flight_seconds":grenade.elapsed}));
+                evidence.record(|| {
+                    serde_json::json!({"event":"dud","entity":entity.to_bits(),
+                    "position":transform.translation.to_array(),"flight_seconds":grenade.elapsed})
+                });
             } else {
                 grenade.next_safety_check = Some(grenade.elapsed + 0.25);
             }
@@ -1689,8 +1642,6 @@ pub(crate) fn flight(
         {
             grenade.lure_active = true;
             grenade.remaining = tuning.fuse_seconds;
-            lures.activated += 1;
-            lures.record(serde_json::json!({"event":"activate","bomb":entity.to_bits(),"flight_seconds":grenade.elapsed,"fuse":grenade.remaining,"position":transform.translation.to_array()}));
         }
         if grenade.remaining > 0. {
             continue;
@@ -1701,11 +1652,6 @@ pub(crate) fn flight(
             commands.entity(entity).despawn();
             continue;
         }
-        if weapon.lure.is_some() {
-            lures.detonation += 1;
-            lures.record(serde_json::json!({"event":"detonate","bomb":entity.to_bits(),"elapsed":grenade.elapsed,"position":transform.translation.to_array()}));
-        }
-        evidence.detonations += 1;
         let center = transform.translation;
         let mechanics = &weapon.mechanics;
         let attached = matches!(mechanics.projectile_stickiness, 1 | 2) && grenade.settled();
@@ -1745,7 +1691,7 @@ pub(crate) fn flight(
             player_damage: None,
             source: None,
         });
-        evidence.record(serde_json::json!({"event":"detonate","position":center.to_array(),"flight_seconds":grenade.elapsed}));
+        evidence.record(|| serde_json::json!({"event":"detonate","position":center.to_array(),"flight_seconds":grenade.elapsed}));
         commands.entity(entity).despawn();
     }
 }
@@ -1794,7 +1740,6 @@ pub(crate) fn resolve_blasts(
 ) {
     for blast in queue.0.drain(..) {
         if blast.session != *session {
-            evidence.retired_blasts += 1;
             continue;
         }
         let center = blast.center;
@@ -1805,12 +1750,7 @@ pub(crate) fn resolve_blasts(
                 radius: 420. * crate::assets::SOURCE_UNIT_METERS,
             });
         }
-        if let Some(weapon) = game
-            .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == blast.definition)
-        {
+        if let Some(weapon) = game.content.weapon(&blast.definition) {
             crate::actions::Rumble::explosion(
                 &mut commands,
                 center,
@@ -1919,9 +1859,7 @@ pub(crate) fn resolve_blasts(
                 .max(1.) as u32;
             let native_mod = game
                 .content
-                .weapons
-                .iter()
-                .find(|weapon| weapon.id == blast.definition)
+                .weapon(&blast.definition)
                 .map(|weapon| if weapon.throwable.is_some() { 4 } else { 6 })
                 .or(Some(15));
             environment_hits.write(crate::environment::support::EnvironmentalHit {
@@ -1956,8 +1894,7 @@ pub(crate) fn resolve_blasts(
             if blast_blocked(&query, center, delta, blast.owner, target, |entity| {
                 targets.contains(entity)
             }) {
-                evidence.obstructed += 1;
-                evidence.record(serde_json::json!({"event":"obstructed","target":target.to_bits(),"center":center.to_array(),"position":pose.translation.to_array()}));
+                evidence.record(|| serde_json::json!({"event":"obstructed","target":target.to_bits(),"center":center.to_array(),"position":pose.translation.to_array()}));
                 continue;
             }
             if let Some((forward, cosine)) = blast.direction
@@ -1984,19 +1921,14 @@ pub(crate) fn resolve_blasts(
                             | crate::damage::ImpactSource::Projectile(_)
                     )
                 });
-            let damage = if weapon_damage
-                && let Some(weapon) = game
-                    .content
-                    .weapons
-                    .iter()
-                    .find(|weapon| weapon.id == blast.definition)
-            {
-                (raw_damage as f64 * weapon.mechanics.hit_multipliers[0] as f64)
-                    .trunc()
-                    .max(1.) as u32
-            } else {
-                raw_damage.round() as u32
-            };
+            let damage =
+                if weapon_damage && let Some(weapon) = game.content.weapon(&blast.definition) {
+                    (raw_damage as f64 * weapon.mechanics.hit_multipliers[0] as f64)
+                        .trunc()
+                        .max(1.) as u32
+                } else {
+                    raw_damage.round() as u32
+                };
             impacts.0.push(crate::damage::Impact {
                 point: Some(center),
                 attacker: blast.owner,
@@ -2008,12 +1940,7 @@ pub(crate) fn resolve_blasts(
                 region: HitRegion::None,
                 amount: damage,
             });
-            if player {
-                evidence.self_impacts += 1;
-            } else {
-                evidence.enemy_impacts += 1;
-            }
-            evidence.record(serde_json::json!({"event":"blast_impact","target":target.to_bits(),"self":player,"distance":distance,"damage":damage}));
+            evidence.record(|| serde_json::json!({"event":"blast_impact","target":target.to_bits(),"self":player,"distance":distance,"damage":damage}));
         }
     }
 }

@@ -1,24 +1,21 @@
+use super::uniform_group::{Bindings, Group};
 use super::{
     animated_models::{AnimatedModel, AnimatedModelInstance},
     frame::{NATIVE_DEPTH_FORMAT, NativeRenderView},
+    material::MaterialTexture,
     native::{NativeWorldScene, NativeWorldState},
     native_model::{ModelGeometry, NativeModelSurface},
     skinning::{PreparedAnimatedModel, PreparedSkin},
 };
 use bevy::{
-    asset::{embedded_asset, load_embedded_asset},
     core_pipeline::schedule::Core3d,
     ecs::system::{SystemParamItem, lifetimeless::SRes},
-    mesh::VertexBufferLayout,
     platform::collections::HashMap,
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         render_asset::{PrepareAssetError, RenderAsset, RenderAssetPlugin, RenderAssets},
-        render_resource::{
-            binding_types::{sampler, texture_2d, uniform_buffer},
-            *,
-        },
+        render_resource::{binding_types::uniform_buffer, *},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         sync_world::RenderEntity,
         texture::GpuImage,
@@ -111,7 +108,7 @@ pub(crate) enum SonarProgram {
 pub(crate) struct SonarMaterial {
     pub program: SonarProgram,
     pub constant: Vec4,
-    pub textures: Vec<(Handle<Image>, SamplerDescriptor<'static>)>,
+    pub textures: Option<Box<[MaterialTexture; 3]>>,
     pub state: NativeWorldState,
 }
 impl SonarMaterial {
@@ -124,7 +121,7 @@ impl SonarMaterial {
                 0.20000000298023224,
                 1.,
             ),
-            textures: Vec::new(),
+            textures: None,
             state: thermal_state(),
         }
     }
@@ -132,7 +129,7 @@ impl SonarMaterial {
         Self {
             program: SonarProgram::Overlay,
             constant: Vec4::new(0.009999999776482582, 0., 0., 0.),
-            textures: Vec::new(),
+            textures: None,
             state: NativeWorldState {
                 blend: Some(BlendState {
                     color: BlendComponent {
@@ -229,41 +226,21 @@ impl RenderAsset for PreparedSonarMaterial {
         (device, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
         _: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<SonarMaterial>> {
-        let Some(gpu): Option<Vec<_>> = source
-            .textures
-            .iter()
-            .map(|(image, _)| images.get(image.id()))
-            .collect()
-        else {
-            return Err(PrepareAssetError::RetryNextUpdate(source));
-        };
-        let samplers: Vec<_> = source
-            .textures
-            .iter()
-            .map(|(_, desc)| device.create_sampler(desc))
-            .collect();
-        let mut bindings = Vec::new();
-        for (index, (image, sampler)) in gpu.iter().zip(&samplers).enumerate() {
-            assert!(
-                !super::is_srgb(image.texture_descriptor.format),
-                "MMS thermal source textures require original UNORM samples"
-            );
-            bindings.push(BindGroupEntry {
-                binding: (index * 2) as u32,
-                resource: BindingResource::TextureView(&image.texture_view),
-            });
-            bindings.push(BindGroupEntry {
-                binding: (index * 2 + 1) as u32,
-                resource: BindingResource::Sampler(sampler),
-            });
-        }
-        let group = (!bindings.is_empty()).then(|| {
-            device.create_bind_group(
+        let group = if let Some(textures) = &source.textures {
+            let Some(group) = super::material_group::create(
                 "T6 MMS authored thermal inputs",
+                device,
                 &cache.get_bind_group_layout(&pipeline.textures),
-                &bindings,
-            )
-        });
+                images,
+                [0, 2, 4].into_iter().zip(textures.iter()),
+                |_| {},
+            ) else {
+                return Err(PrepareAssetError::RetryNextUpdate(source));
+            };
+            Some(group)
+        } else {
+            None
+        };
         Ok(Self {
             program: source.program,
             constant: source.constant,
@@ -296,20 +273,8 @@ impl SonarPipeline {
                 uniform_buffer::<SonarDraw>(true),
             ),
         );
-        let textures = BindGroupLayoutDescriptor::new(
-            "MMS thermal source maps",
-            &BindGroupLayoutEntries::sequential(
-                ShaderStages::FRAGMENT,
-                (
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                    sampler(SamplerBindingType::Filtering),
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                    sampler(SamplerBindingType::Filtering),
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                    sampler(SamplerBindingType::Filtering),
-                ),
-            ),
-        );
+        let textures =
+            super::material_group::material_layout("MMS thermal source maps", [0, 2, 4], None, []);
         Self {
             shader,
             scene,
@@ -326,6 +291,7 @@ pub(crate) struct SonarKey {
 impl SpecializedRenderPipeline for SonarPipeline {
     type Key = SonarKey;
     fn specialize(&self, key: SonarKey) -> RenderPipelineDescriptor {
+        use super::vertex::*;
         let (vertex, fragment) = match key.program {
             SonarProgram::Overlay => ("overlay_vertex", "overlay"),
             SonarProgram::Thermal => ("vertex", "thermal"),
@@ -345,27 +311,7 @@ impl SpecializedRenderPipeline for SonarPipeline {
             vertex: VertexState {
                 shader: self.shader.clone(),
                 entry_point: Some(vertex.into()),
-                buffers: vec![VertexBufferLayout {
-                    array_stride: 32,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: vec![
-                        VertexAttribute {
-                            format: VertexFormat::Float32x4,
-                            offset: 0,
-                            shader_location: 0,
-                        },
-                        VertexAttribute {
-                            format: VertexFormat::Float16x2,
-                            offset: 20,
-                            shader_location: 2,
-                        },
-                        VertexAttribute {
-                            format: VertexFormat::Unorm10_10_10_2,
-                            offset: 24,
-                            shader_location: 3,
-                        },
-                    ],
-                }],
+                buffers: vec![buffer(32, vec![POSITION, UV, NORMAL])],
                 ..default()
             },
             fragment: Some(FragmentState {
@@ -378,19 +324,7 @@ impl SpecializedRenderPipeline for SonarPipeline {
                 })],
                 ..default()
             }),
-            primitive: PrimitiveState {
-                cull_mode: key.state.cull_mode,
-                front_face: key.state.front_face,
-                ..default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: NATIVE_DEPTH_FORMAT,
-                depth_write_enabled: Some(key.state.depth_write),
-                depth_compare: Some(key.state.depth_compare),
-                bias: key.state.depth_bias(),
-                stencil: default(),
-            }),
-            ..default()
+            ..key.state.raster_pipeline(1)
         }
     }
 }
@@ -419,7 +353,7 @@ pub(crate) struct PreparedSonarView {
     scene_group: BindGroup,
     draws: Vec<PreparedDraw>,
     draw_uniforms: DynamicUniformBuffer<SonarDraw>,
-    draw_group: Option<(BufferId, BindGroup)>,
+    draw_group: Group,
 }
 
 pub(crate) struct NativeSonarPlugin;
@@ -431,11 +365,12 @@ impl Plugin for NativeSonarPlugin {
         app.init_asset::<SonarMaterial>()
             .init_resource::<Contacts>()
             .add_plugins(RenderAssetPlugin::<PreparedSonarMaterial>::default())
-            .add_systems(Startup, load_sources)
+            .add_systems(Startup, load_sources.pipe(crate::assets::install_loaded))
             .add_systems(
                 PostUpdate,
                 (attach_actors, update_contacts)
                     .chain()
+                    .run_if(resource_exists::<SonarAttachmentSources>)
                     .after(TransformSystems::Propagate)
                     .before(super::animated_models::AnimatedModelSystems::SelectLods),
             )
@@ -443,8 +378,7 @@ impl Plugin for NativeSonarPlugin {
                 PostUpdate,
                 bind_surfaces.after(super::animated_models::AnimatedModelSystems::BindDraws),
             );
-        embedded_asset!(app, "native_sonar.wesl");
-        let pipeline = SonarPipeline::new(load_embedded_asset!(app, "native_sonar.wesl"));
+        let pipeline = SonarPipeline::new(shader_entry!(app, "native_sonar.wesl"));
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -467,18 +401,28 @@ impl Plugin for NativeSonarPlugin {
             );
     }
 }
-fn load_sources(mut commands: Commands, options: Res<crate::assets::LaunchOptions>) {
+fn load_sources(
+    options: Res<crate::assets::LaunchOptions>,
+) -> Result<SonarAttachmentSources, String> {
     let sources: SonarAttachmentSources =
-        crate::origins::read(&options.asset_root.join("source-attachments.json"));
+        crate::origins::try_read(&options.asset_root.join("source-attachments.json"))?;
     let mms = sources
         .0
         .get("mms")
-        .expect("Export original MMS attachment");
-    assert!(
-        mms.mms_weapon && mms.mms_in_scope && mms.mms_max_dist > 0. && mms.mms_aspect > 0.,
-        "Original MMS attachment fields required"
+        .ok_or("Export original MMS attachment")?;
+    require_export!(
+        mms.mms_weapon && mms.mms_in_scope && mms.mms_aspect > 0.,
+        "Invalid MMS attachment"
     );
-    commands.insert_resource(sources);
+    for (name, attachment) in &sources.0 {
+        if attachment.mms_weapon {
+            require_export!(
+                attachment.mms_max_dist > 0. && attachment.mms_fov == 0.,
+                "Invalid MMS range or unsupported projection for {name}"
+            );
+        }
+    }
+    Ok(sources)
 }
 fn attach_actors(
     mut commands: Commands,
@@ -535,14 +479,6 @@ fn update_contacts(
             }
             continue;
         };
-        assert!(
-            attachment.mms_max_dist.is_finite() && attachment.mms_max_dist > 0.,
-            "Original MMS attachment mmsMaxDist required"
-        );
-        assert_eq!(
-            attachment.mms_fov, 0.,
-            "Port original nonzero MMS projection before binding this attachment"
-        );
         let view = NativeSonarView {
             viewport: Vec4::new(0.25, 0.25, 0.5, 0.5),
             thermal: true,
@@ -642,7 +578,7 @@ fn extract_sonar(
     request.views.clear();
     request.draws.clear();
     for (render, view, camera) in &views {
-        request.views.insert(render.into(), *view);
+        request.views.insert(render, *view);
         let to_eye = Mat4::from_translation(
             -super::world::source_frame()
                 .inverse()
@@ -674,9 +610,9 @@ fn extract_sonar(
             };
             let world = to_eye * transform.to_matrix();
             request.draws.push(ExtractedDraw {
-                view: render.into(),
+                view: render,
                 model: model.id(),
-                instance: render_instance.into(),
+                instance: render_instance,
                 lod: *lod,
                 surface: *index,
                 first_index: source.first_index,
@@ -857,21 +793,11 @@ fn prepare_draws(
     }
     if !prepared.draws.is_empty() {
         prepared.draw_uniforms.write_buffer(device, queue);
-        let buffer = prepared.draw_uniforms.buffer().unwrap().id();
-        if prepared
-            .draw_group
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != buffer)
-        {
-            prepared.draw_group = Some((
-                buffer,
-                device.create_bind_group(
-                    "MMS actor draws",
-                    &cache.get_bind_group_layout(&pipeline.draw),
-                    &BindGroupEntries::single(prepared.draw_uniforms.binding().unwrap()),
-                ),
-            ));
-        }
+        Bindings(device, cache).uniform(
+            &mut prepared.draw_group,
+            &pipeline.draw,
+            &prepared.draw_uniforms,
+        );
     }
 }
 fn render_sonar(

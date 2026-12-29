@@ -6,7 +6,6 @@ use super::{
     native_vision::NativeVision,
 };
 use bevy::{
-    asset::{embedded_asset, load_embedded_asset},
     camera::{CameraOutputMode, visibility::RenderLayers},
     core_pipeline::{
         Core2dSystems, FullscreenShader,
@@ -67,8 +66,7 @@ impl Plugin for NativeDisplayPlugin {
         app.init_resource::<NativeDisplaySettings>()
             .add_plugins(ExtractComponentPlugin::<GameUiCamera>::default())
             .add_systems(Startup, spawn_ui_camera);
-        embedded_asset!(app, "display.wesl");
-        let shader = load_embedded_asset!(app, "display.wesl");
+        let shader = shader_entry!(app, "display.wesl");
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

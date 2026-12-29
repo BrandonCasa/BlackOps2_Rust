@@ -48,8 +48,6 @@ struct Equipment {
 #[derive(Component)]
 struct Charge(u32);
 #[derive(Component)]
-pub(super) struct GeneratorSector(pub usize);
-#[derive(Component)]
 struct PromptProgress;
 #[derive(Component)]
 struct RobotFade;
@@ -421,9 +419,8 @@ fn update(
     game: Option<Res<GameDefinition>>,
     focus: Res<crate::interactions::InteractionFocus>,
     settings: Res<crate::input::ControlSettings>,
-    (subtitle, audio, buildables): (
+    (subtitle, buildables): (
         Res<crate::audio::Subtitle>,
-        Res<crate::audio::AudioSettings>,
         Res<crate::buildables::BuildableState>,
     ),
     raids: Res<crate::generators::GeneratorRaids>,
@@ -456,7 +453,7 @@ fn update(
         .target
         .as_ref()
         .filter(|_| raids.under_attack)
-        .and_then(|id| game.content.generators.iter().find(|g| g.id == *id))
+        .and_then(|id| game.content.generator(id))
         .map(|g| format!("Generator {} is under attack!", g.number))
         .unwrap_or_default();
     for (field, mut label) in &mut labels {
@@ -501,7 +498,7 @@ fn update(
                 prompt
             }
             Field::Subtitle => {
-                if audio.subtitles {
+                if settings.audio.subtitles {
                     subtitle.text.clone()
                 } else {
                     String::new()
@@ -647,13 +644,8 @@ fn needs_reload(
 #[test]
 fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
     use crate::weapons::{WeaponIntent, WeaponInventory};
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let find = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    let weapons = crate::test_support::weapons();
+    use crate::test_support::weapon as find;
     let launcher = find("weapon.gl_type95_zm");
     assert!(!needs_reload(
         &WeaponInventory::temporary(launcher, 1),
@@ -669,7 +661,7 @@ fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
                 secondary_pressed: true,
                 ..default()
             },
-            &weapons,
+            weapons,
         );
     }
     assert_eq!(inventory.active().unwrap().left_magazine, Some(2));
@@ -680,7 +672,7 @@ fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
             reload: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     assert!(!needs_reload(&inventory, dual));
 }
@@ -706,7 +698,7 @@ fn icons(
         (
             Entity,
             &crate::weapons::WeaponInventory,
-            &crate::solo_revive::PerkInventory,
+            &crate::perks::PerkInventory,
         ),
         With<Player>,
     >,
@@ -968,8 +960,7 @@ fn icons(
 
 #[test]
 fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .insert_resource(game)
@@ -986,18 +977,9 @@ fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
         .add_systems(Update, icons);
     let world = app.world_mut();
     world.spawn((
-        Player {
-            yaw: 0.,
-            pitch: 0.,
-            velocity: Vec3::ZERO,
-            height: 1.8,
-            grounded: true,
-            crouched: false,
-            prone: false,
-            eye_height: 1.6,
-        },
+        crate::test_support::standing_player(1.8, 1.6),
         crate::weapons::WeaponInventory::default(),
-        crate::solo_revive::PerkInventory::default(),
+        crate::perks::PerkInventory::default(),
     ));
     let perks = world.spawn(PerkRow).id();
     let ammo = world.spawn(Ammo).id();

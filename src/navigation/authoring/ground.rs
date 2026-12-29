@@ -34,15 +34,10 @@ impl Solid {
     }
 
     fn hull(volume: &VolumeDefinition) -> Result<Self, String> {
-        let vertices: Vec<_> = volume
-            .vertices
-            .iter()
-            .copied()
-            .map(Vec3::from_array)
-            .collect();
-        let shape = Collider::convex_hull(&vertices)
+        let shape = volume
+            .collider()
             .ok_or_else(|| format!("Invalid map volume {}", volume.id))?;
-        Ok(Self::new(shape, volume.position.into(), Quat::IDENTITY))
+        Ok(Self::new(shape, volume.position, Quat::IDENTITY))
     }
 }
 

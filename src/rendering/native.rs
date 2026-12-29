@@ -1,5 +1,7 @@
+use super::material::MaterialTexture;
+use super::uniform_group::{Bindings, Group};
 use bevy::{
-    asset::{RenderAssetUsages, UntypedAssetId, embedded_asset, load_embedded_asset},
+    asset::{RenderAssetUsages, UntypedAssetId},
     camera::visibility::{self, VisibilityClass},
     core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
     ecs::{
@@ -26,10 +28,7 @@ use bevy::{
             DrawFunctions, InputUniformIndex, PhaseItem, RenderCommand, RenderCommandResult,
             SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
-        render_resource::{
-            binding_types::{sampler, texture_2d, texture_cube, uniform_buffer},
-            *,
-        },
+        render_resource::{binding_types::uniform_buffer, *},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         sync_component::SyncComponent,
         sync_world::{MainEntity, MainEntityHashMap, RenderEntity},
@@ -148,7 +147,7 @@ pub struct NativeOmniLights {
 }
 
 /// Source camera matrices use rows.
-#[derive(Component, Clone, Copy, ShaderType, ExtractComponent)]
+#[derive(Component, Clone, Copy, Default, ShaderType, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub struct NativeWorldScene {
     pub view_projection_rows: [Vec4; 4],
@@ -186,65 +185,49 @@ pub struct NativeWorldObject {
 
 #[derive(Clone)]
 pub struct NativeWorldTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub lightmap_secondary: Handle<Image>,
-    pub lightmap_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
+    pub lightmap_secondary: MaterialTexture,
+    pub reflection_probe: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldLayerTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldSpecularLayerTextures {
     pub layer: NativeWorldLayerTextures,
-    pub specular_map: Handle<Image>,
-    pub specular_sampler: SamplerDescriptor<'static>,
+    pub specular_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldSpecularTextures {
     pub base: NativeWorldTextures,
-    pub specular_map: Handle<Image>,
-    pub specular_sampler: SamplerDescriptor<'static>,
+    pub specular_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldColorLayerTextures {
     pub base: NativeWorldTextures,
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldDiffuseTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub lightmap_secondary: Handle<Image>,
-    pub lightmap_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
+    pub lightmap_secondary: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldGeometricSpecularTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub specular_map: Handle<Image>,
-    pub specular_sampler: SamplerDescriptor<'static>,
-    pub lightmap_secondary: Handle<Image>,
-    pub lightmap_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub specular_map: MaterialTexture,
+    pub lightmap_secondary: MaterialTexture,
+    pub reflection_probe: MaterialTexture,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -262,11 +245,6 @@ pub enum NativeUnlitProgram {
     Add,
     DecalAdd,
     DecalMultiply,
-}
-
-#[derive(ShaderType)]
-struct NativeUnlitConstants {
-    scale_rgb: Vec4,
 }
 
 #[derive(Clone, Copy, ShaderType)]
@@ -293,40 +271,31 @@ pub enum NativeWorldMaterial {
     Map(Box<super::native_map::MapMaterial>),
     Ember {
         base: NativeWorldTextures,
-        super_map: Handle<Image>,
-        super_sampler: SamplerDescriptor<'static>,
-        ember_map: Handle<Image>,
-        ember_sampler: SamplerDescriptor<'static>,
+        super_map: MaterialTexture,
+        ember_map: MaterialTexture,
         constants: NativeEmberConstants,
     },
     Lava {
-        layers: [(Handle<Image>, SamplerDescriptor<'static>); 3],
+        layers: [MaterialTexture; 3],
         constants: NativeLavaConstants,
     },
     Wallbuy {
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
         constants: NativeWorldParallaxLayer,
     },
     Unlit {
         program: NativeUnlitProgram,
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
         scale_rgb: Option<Vec4>,
     },
     GeometricGloss {
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
-        lightmap_secondary: Handle<Image>,
-        lightmap_sampler: SamplerDescriptor<'static>,
-        reflection_probe: Handle<Image>,
-        reflection_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
+        lightmap_secondary: MaterialTexture,
+        reflection_probe: MaterialTexture,
     },
     GeometricDiffuse {
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
-        lightmap_secondary: Handle<Image>,
-        lightmap_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
+        lightmap_secondary: MaterialTexture,
     },
     Lightmapped(NativeWorldTextures),
     Diffuse(NativeWorldDiffuseTextures),
@@ -336,21 +305,18 @@ pub enum NativeWorldMaterial {
     },
     NormalSpecular {
         base: NativeWorldTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
     },
     RevealNormalSpecular {
         base: NativeWorldTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
         alpha_reveal_parms: Vec4,
     },
     GeometricSpecular(NativeWorldGeometricSpecularTextures),
     DiffuseColorMultiply {
         base: NativeWorldDiffuseTextures,
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
-        second_layer: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        color_map: MaterialTexture,
+        second_layer: Option<MaterialTexture>,
     },
     ColorMultiply(NativeWorldColorLayerTextures),
     ColorBlend(NativeWorldColorLayerTextures),
@@ -368,52 +334,44 @@ pub enum NativeWorldMaterial {
     SpecularLayered {
         base: NativeWorldTextures,
         layer: NativeWorldLayerTextures,
-        layer_specular_map: Handle<Image>,
-        layer_specular_sampler: SamplerDescriptor<'static>,
+        layer_specular_map: MaterialTexture,
     },
     RevealSpecularLayered {
         base: NativeWorldTextures,
         layer: NativeWorldLayerTextures,
-        layer_specular_map: Handle<Image>,
-        layer_specular_sampler: SamplerDescriptor<'static>,
+        layer_specular_map: MaterialTexture,
         alpha_reveal_parms1: Vec4,
     },
     DiffuseLayerMultiply {
         base: NativeWorldDiffuseTextures,
         layer1: NativeWorldLayerTextures,
-        color_map2: Handle<Image>,
-        color_sampler2: SamplerDescriptor<'static>,
+        color_map2: MaterialTexture,
         alpha_reveal_parms1: Option<Vec4>,
     },
     LayerAdd {
         base: NativeWorldTextures,
         layer1: NativeWorldLayerTextures,
-        color_map2: Handle<Image>,
-        color_sampler2: SamplerDescriptor<'static>,
+        color_map2: MaterialTexture,
     },
     RevealOverlay {
         additive: bool,
-        multiply3: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        multiply3: Option<MaterialTexture>,
         base: NativeWorldTextures,
         layer1: NativeWorldSpecularLayerTextures,
-        color_map2: Handle<Image>,
-        color_sampler2: SamplerDescriptor<'static>,
+        color_map2: MaterialTexture,
         alpha_reveal_parms1: Vec4,
     },
     ColorOverlays {
         base: NativeWorldTextures,
-        color_map1: Handle<Image>,
-        color_sampler1: SamplerDescriptor<'static>,
-        color_map2: Handle<Image>,
-        color_sampler2: SamplerDescriptor<'static>,
+        color_map1: MaterialTexture,
+        color_map2: MaterialTexture,
         add_multiply: bool,
     },
     ColorThreeLayer {
         base: NativeWorldTextures,
-        color_map1: Handle<Image>,
-        color_sampler1: SamplerDescriptor<'static>,
+        color_map1: MaterialTexture,
         layer2: NativeWorldLayerTextures,
-        specular2: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        specular2: Option<MaterialTexture>,
         alpha_reveal_parms2: Option<Vec4>,
     },
     ThreeLayerNormals {
@@ -479,41 +437,40 @@ pub enum NativeWorldMaterial {
     },
     GeometricLayered {
         base: NativeWorldGeometricSpecularTextures,
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
     },
 }
 
 impl NativeWorldMaterial {
     pub(crate) fn images(&self) -> impl Iterator<Item = &Handle<Image>> {
-        self.textures().map(|(_, image, _)| image)
+        self.textures().map(|(_, (image, _))| image)
     }
 
     pub(crate) fn auxiliary_stride(&self) -> Option<u64> {
         self.family().auxiliary_stride()
     }
 
-    fn textures(&self) -> impl Iterator<Item = (u32, &Handle<Image>, &SamplerDescriptor<'static>)> {
-        type Binding<'a> = (u32, &'a Handle<Image>, &'a SamplerDescriptor<'static>);
+    fn textures(&self) -> impl Iterator<Item = (u32, &MaterialTexture)> {
+        type Binding<'a> = (u32, &'a MaterialTexture);
         type Bindings<'a> = [Option<Binding<'a>>; 11];
         fn base_bindings(base: &NativeWorldTextures) -> Bindings<'_> {
             let mut out = [None; 11];
-            out[0] = Some((0, &base.color_map, &base.color_sampler));
-            out[1] = Some((2, &base.normal_map, &base.normal_sampler));
-            out[2] = Some((4, &base.lightmap_secondary, &base.lightmap_sampler));
-            out[3] = Some((6, &base.reflection_probe, &base.reflection_sampler));
+            out[0] = Some((0, &base.color_map));
+            out[1] = Some((2, &base.normal_map));
+            out[2] = Some((4, &base.lightmap_secondary));
+            out[3] = Some((6, &base.reflection_probe));
             out
         }
         fn diffuse_bindings(base: &NativeWorldDiffuseTextures) -> Bindings<'_> {
             let mut out = [None; 11];
-            out[0] = Some((0, &base.color_map, &base.color_sampler));
-            out[1] = Some((2, &base.normal_map, &base.normal_sampler));
-            out[2] = Some((4, &base.lightmap_secondary, &base.lightmap_sampler));
+            out[0] = Some((0, &base.color_map));
+            out[1] = Some((2, &base.normal_map));
+            out[2] = Some((4, &base.lightmap_secondary));
             out
         }
         fn specular_bindings(base: &NativeWorldSpecularTextures) -> Bindings<'_> {
             let mut out = base_bindings(&base.base);
-            out[10] = Some((22, &base.specular_map, &base.specular_sampler));
+            out[10] = Some((22, &base.specular_map));
             out
         }
         fn layer_bindings<'a>(
@@ -522,8 +479,8 @@ impl NativeWorldMaterial {
             binding: u32,
             layer: &'a NativeWorldLayerTextures,
         ) {
-            out[slot] = Some((binding, &layer.color_map, &layer.color_sampler));
-            out[slot + 1] = Some((binding + 2, &layer.normal_map, &layer.normal_sampler));
+            out[slot] = Some((binding, &layer.color_map));
+            out[slot + 1] = Some((binding + 2, &layer.normal_map));
         }
         fn specular_layer_bindings<'a>(
             out: &mut Bindings<'a>,
@@ -532,7 +489,7 @@ impl NativeWorldMaterial {
             layer: &'a NativeWorldSpecularLayerTextures,
         ) {
             layer_bindings(out, slot, binding, &layer.layer);
-            out[slot + 2] = Some((binding + 4, &layer.specular_map, &layer.specular_sampler));
+            out[slot + 2] = Some((binding + 4, &layer.specular_map));
         }
         let mut out = match self {
             Self::Map(material) => material.bindings(),
@@ -540,47 +497,33 @@ impl NativeWorldMaterial {
             Self::Lava { layers, .. } => {
                 let mut out = [None; 11];
                 for (slot, binding) in [0, 8, 10].into_iter().enumerate() {
-                    out[slot] = Some((binding, &layers[slot].0, &layers[slot].1));
+                    out[slot] = Some((binding, &layers[slot]));
                 }
                 out
             }
-            Self::Wallbuy {
-                color_map,
-                color_sampler,
-                ..
-            }
-            | Self::Unlit {
-                color_map,
-                color_sampler,
-                ..
-            } => {
+            Self::Wallbuy { color_map, .. } | Self::Unlit { color_map, .. } => {
                 let mut out = [None; 11];
-                out[0] = Some((0, color_map, color_sampler));
+                out[0] = Some((0, color_map));
                 out
             }
             Self::GeometricGloss {
                 color_map,
-                color_sampler,
                 lightmap_secondary,
-                lightmap_sampler,
                 reflection_probe,
-                reflection_sampler,
             } => {
                 let mut out = [None; 11];
-                out[0] = Some((0, color_map, color_sampler));
-                out[2] = Some((4, lightmap_secondary, lightmap_sampler));
-                out[3] = Some((6, reflection_probe, reflection_sampler));
+                out[0] = Some((0, color_map));
+                out[2] = Some((4, lightmap_secondary));
+                out[3] = Some((6, reflection_probe));
                 out
             }
             Self::GeometricDiffuse {
                 color_map,
-                color_sampler,
                 lightmap_secondary,
-                lightmap_sampler,
             } => {
                 let mut out = [None; 11];
-                out[0] = Some((0, color_map, color_sampler));
-                out[2] = Some((4, lightmap_secondary, lightmap_sampler));
+                out[0] = Some((0, color_map));
+                out[2] = Some((4, lightmap_secondary));
                 out
             }
             Self::Diffuse(base)
@@ -595,13 +538,13 @@ impl NativeWorldMaterial {
             | Self::BaseSpecularThreeLayerDoubleReveal { base, .. } => specular_bindings(base),
             Self::GeometricSpecular(base) | Self::GeometricLayered { base, .. } => {
                 let mut out = [None; 11];
-                out[0] = Some((0, &base.color_map, &base.color_sampler));
-                out[2] = Some((4, &base.lightmap_secondary, &base.lightmap_sampler));
-                out[3] = Some((6, &base.reflection_probe, &base.reflection_sampler));
+                out[0] = Some((0, &base.color_map));
+                out[2] = Some((4, &base.lightmap_secondary));
+                out[3] = Some((6, &base.reflection_probe));
                 if matches!(self, Self::GeometricSpecular(_)) {
-                    out[4] = Some((8, &base.specular_map, &base.specular_sampler));
+                    out[4] = Some((8, &base.specular_map));
                 } else {
-                    out[10] = Some((22, &base.specular_map, &base.specular_sampler));
+                    out[10] = Some((22, &base.specular_map));
                 }
                 out
             }
@@ -628,43 +571,26 @@ impl NativeWorldMaterial {
         match self {
             Self::Ember {
                 super_map,
-                super_sampler,
                 ember_map,
-                ember_sampler,
                 ..
             } => {
-                out[4] = Some((8, super_map, super_sampler));
-                out[5] = Some((10, ember_map, ember_sampler));
+                out[4] = Some((8, super_map));
+                out[5] = Some((10, ember_map));
             }
-            Self::NormalSpecular {
-                specular_map,
-                specular_sampler,
-                ..
-            }
-            | Self::RevealNormalSpecular {
-                specular_map,
-                specular_sampler,
-                ..
-            } => out[4] = Some((8, specular_map, specular_sampler)),
+            Self::NormalSpecular { specular_map, .. }
+            | Self::RevealNormalSpecular { specular_map, .. } => out[4] = Some((8, specular_map)),
             Self::ColorMultiply(layer) | Self::ColorBlend(layer) | Self::ColorAdd(layer) => {
-                out[4] = Some((8, &layer.color_map, &layer.color_sampler))
+                out[4] = Some((8, &layer.color_map))
             }
             Self::DiffuseColorMultiply {
                 color_map,
-                color_sampler,
                 second_layer,
                 ..
             } => {
-                out[4] = Some((8, color_map, color_sampler));
-                if let Some((image, sampler)) = second_layer {
-                    out[7] = Some((14, image, sampler));
-                }
+                out[4] = Some((8, color_map));
+                out[7] = second_layer.as_ref().map(|t| (14, t));
             }
-            Self::GeometricLayered {
-                color_map,
-                color_sampler,
-                ..
-            } => out[4] = Some((8, color_map, color_sampler)),
+            Self::GeometricLayered { color_map, .. } => out[4] = Some((8, color_map)),
             Self::Layered { layer, .. }
             | Self::RevealLayered { layer, .. }
             | Self::BaseSpecularLayered { layer, .. }
@@ -673,72 +599,56 @@ impl NativeWorldMaterial {
             Self::SpecularLayered {
                 layer,
                 layer_specular_map,
-                layer_specular_sampler,
                 ..
             }
             | Self::RevealSpecularLayered {
                 layer,
                 layer_specular_map,
-                layer_specular_sampler,
                 ..
             } => {
                 layer_bindings(&mut out, 4, 8, layer);
-                out[6] = Some((12, layer_specular_map, layer_specular_sampler));
+                out[6] = Some((12, layer_specular_map));
             }
             Self::BaseSpecularRevealLayered { layer, .. }
             | Self::NoBaseGlossRevealLayered { layer, .. } => {
                 specular_layer_bindings(&mut out, 4, 8, layer)
             }
             Self::LayerAdd {
-                layer1,
-                color_map2,
-                color_sampler2,
-                ..
+                layer1, color_map2, ..
             }
             | Self::DiffuseLayerMultiply {
-                layer1,
-                color_map2,
-                color_sampler2,
-                ..
+                layer1, color_map2, ..
             } => {
                 layer_bindings(&mut out, 4, 8, layer1);
-                out[7] = Some((14, color_map2, color_sampler2));
+                out[7] = Some((14, color_map2));
             }
             Self::RevealOverlay {
                 multiply3,
                 layer1,
                 color_map2,
-                color_sampler2,
                 ..
             } => {
                 specular_layer_bindings(&mut out, 4, 8, layer1);
-                out[7] = Some((14, color_map2, color_sampler2));
-                if let Some((image, sampler)) = multiply3 {
-                    out[8] = Some((26, image, sampler));
-                }
+                out[7] = Some((14, color_map2));
+                out[8] = multiply3.as_ref().map(|t| (26, t));
             }
             Self::ColorOverlays {
                 color_map1,
-                color_sampler1,
                 color_map2,
-                color_sampler2,
                 ..
             } => {
-                out[4] = Some((8, color_map1, color_sampler1));
-                out[7] = Some((14, color_map2, color_sampler2));
+                out[4] = Some((8, color_map1));
+                out[7] = Some((14, color_map2));
             }
             Self::ColorThreeLayer {
                 color_map1,
-                color_sampler1,
                 layer2,
                 specular2,
                 ..
             } => {
-                out[4] = Some((8, color_map1, color_sampler1));
+                out[4] = Some((8, color_map1));
                 layer_bindings(&mut out, 7, 14, layer2);
-                if let Some((image, sampler)) = specular2 {
-                    out[9] = Some((18, image, sampler));
-                }
+                out[9] = specular2.as_ref().map(|t| (18, t));
             }
             Self::ThreeLayerNormals { layer1, layer2, .. } => {
                 layer_bindings(&mut out, 4, 8, layer1);
@@ -770,6 +680,121 @@ impl NativeWorldMaterial {
             | Self::GeometricSpecular(_) => {}
         }
         out.into_iter().flatten()
+    }
+
+    fn uniforms(&self, out: &mut super::material_group::UniformWriter) {
+        use NativeWorldMaterial::*;
+        match self {
+            Map(material) => out.bind(24, &material.constants),
+            Ember { constants, .. } => out.bind(12, constants),
+            Lava { constants, .. } => out.bind(12, constants),
+            Wallbuy { constants, .. } => out.bind(3, constants),
+            Unlit {
+                scale_rgb: Some(scale),
+                ..
+            } => out.bind(2, scale),
+            RevealDiffuse {
+                alpha_reveal_parms: reveal,
+                ..
+            }
+            | RevealNormalSpecular {
+                alpha_reveal_parms: reveal,
+                ..
+            }
+            | DiffuseLayerMultiply {
+                alpha_reveal_parms1: Some(reveal),
+                ..
+            }
+            | RevealOverlay {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | RevealLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | RevealSpecularLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | BaseSpecularRevealLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | DiffuseRevealLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | NoBaseGlossRevealLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            } => {
+                out.bind(
+                    self.family()
+                        .reveal1_binding()
+                        .expect("source layer1 reveal binding"),
+                    reveal,
+                );
+            }
+            ThreeLayerReveal {
+                alpha_reveal_parms2,
+                ..
+            }
+            | ColorThreeLayer {
+                alpha_reveal_parms2: Some(alpha_reveal_parms2),
+                ..
+            }
+            | BaseSpecularThreeLayerReveal {
+                alpha_reveal_parms2,
+                ..
+            } => out.bind(20, alpha_reveal_parms2),
+            ThreeLayerRetainedSpecular {
+                alpha_reveal_parms1,
+                alpha_reveal_parms2,
+                ..
+            }
+            | ThreeLayerDoubleReveal {
+                alpha_reveal_parms1,
+                alpha_reveal_parms2,
+                ..
+            }
+            | BaseSpecularThreeLayerDoubleReveal {
+                alpha_reveal_parms1,
+                alpha_reveal_parms2,
+                ..
+            } => {
+                out.bind(21, &[*alpha_reveal_parms1, *alpha_reveal_parms2]);
+            }
+            Unlit {
+                scale_rgb: None, ..
+            }
+            | GeometricGloss { .. }
+            | GeometricDiffuse { .. }
+            | Lightmapped(_)
+            | Diffuse(_)
+            | NormalSpecular { .. }
+            | GeometricSpecular(_)
+            | DiffuseColorMultiply { .. }
+            | ColorMultiply(_)
+            | ColorBlend(_)
+            | ColorAdd(_)
+            | Layered { .. }
+            | SpecularLayered { .. }
+            | LayerAdd { .. }
+            | DiffuseLayerMultiply {
+                alpha_reveal_parms1: None,
+                ..
+            }
+            | ColorThreeLayer {
+                alpha_reveal_parms2: None,
+                ..
+            }
+            | ColorOverlays { .. }
+            | ThreeLayerNormals { .. }
+            | BaseSpecularLayered { .. }
+            | DiffuseLayered { .. }
+            | GeometricLayered { .. } => {}
+        }
     }
 
     fn family(&self) -> NativeWorldFamily {
@@ -932,52 +957,201 @@ enum NativeWorldFamily {
 }
 
 impl NativeWorldFamily {
+    /// Binding 6 is always a cube probe when present. These descriptors
+    /// contain no device handles and can be shared across render worlds.
+    fn material_layout(self) -> &'static BindGroupLayoutDescriptor {
+        use super::material_group::material_layout;
+        use NativeWorldFamily::*;
+        use std::sync::OnceLock;
+        const VARIANT: &str = "native world variant material";
+        const PROBE: Option<u32> = Some(6);
+        // One static per distinct layout. Unused variants never allocate.
+        macro_rules! layout {
+            ($label:expr,$textures:expr,$cube:expr) => {{
+                static LAYOUT: OnceLock<BindGroupLayoutDescriptor> = OnceLock::new();
+                LAYOUT.get_or_init(|| {
+                    material_layout($label, $textures, $cube, self.material_uniform())
+                })
+            }};
+        }
+        match self {
+            Map(layout) => layout.descriptor(),
+            Lightmapped => layout!("native world textures", [0, 2, 4], PROBE),
+            Diffuse => layout!("native diffuse world textures", [0, 2, 4], None),
+            NormalSpecular | ColorMultiply | ColorBlend | ColorAdd => {
+                layout!("native world with extra texture", [0, 2, 4, 8], PROBE)
+            }
+            GeometricSpecular => {
+                layout!("native geometric specular world textures", [0, 4, 8], PROBE)
+            }
+            LayerSelected | Layered => {
+                layout!("native layered world textures", [0, 2, 4, 8, 10], PROBE)
+            }
+            RevealLayered => layout!("native reveal world material", [0, 2, 4, 8, 10], PROBE),
+            RevealSpecularLayered => layout!(
+                "native reveal specular world material",
+                [0, 2, 4, 8, 10, 12],
+                PROBE
+            ),
+            ThreeLayerReveal => layout!(
+                "native three-layer reveal material",
+                [0, 2, 4, 8, 10, 14, 16, 18],
+                PROBE
+            ),
+            ThreeLayerDoubleReveal => layout!(
+                "native three-layer double reveal material",
+                [0, 2, 4, 8, 10, 12, 14, 16, 18],
+                PROBE
+            ),
+            Ember => layout!(VARIANT, [0, 2, 4, 8, 10], PROBE),
+            Lava => layout!(VARIANT, [0, 8, 10], None),
+            Wallbuy => layout!(VARIANT, [0], None),
+            UnlitReplace | UnlitAdd => layout!(VARIANT, [0], None),
+            UnlitDecalAdd | UnlitDecalMultiply => layout!(VARIANT, [0], None),
+            GeometricDiffuse => layout!(VARIANT, [0, 4], None),
+            GeometricGloss => layout!(VARIANT, [0, 4], PROBE),
+            GeometricLayered => layout!(VARIANT, [0, 4, 8, 22], PROBE),
+            RevealDiffuse => layout!(VARIANT, [0, 2, 4], None),
+            RevealNormalSpecular => layout!(VARIANT, [0, 2, 4, 8], PROBE),
+            DiffuseColorMultiply => layout!(VARIANT, [0, 2, 4, 8], None),
+            DiffuseDoubleMultiply => layout!(VARIANT, [0, 2, 4, 8, 14], None),
+            SpecularLayered => layout!(VARIANT, [0, 2, 4, 8, 10, 12], PROBE),
+            DiffuseLayered => layout!(VARIANT, [0, 2, 4, 8, 10], None),
+            DiffuseRevealLayered => layout!(VARIANT, [0, 2, 4, 8, 10], None),
+            NoBaseGlossRevealLayered => layout!(VARIANT, [0, 2, 4, 8, 10, 12], PROBE),
+            DiffuseLayerMultiply => layout!(VARIANT, [0, 2, 4, 8, 10, 14], None),
+            DiffuseRevealMultiply => layout!(VARIANT, [0, 2, 4, 8, 10, 14], None),
+            LayerAdd => layout!(VARIANT, [0, 2, 4, 8, 10, 14], PROBE),
+            FourLayerRevealAddMultiply => layout!(VARIANT, [0, 2, 4, 8, 10, 12, 14, 26], PROBE),
+            RevealMultiply | RevealAdd => layout!(VARIANT, [0, 2, 4, 8, 10, 12, 14], PROBE),
+            ColorDoubleBlend | ColorAddMultiply => layout!(VARIANT, [0, 2, 4, 8, 14], PROBE),
+            ColorThreeLayerReveal => layout!(VARIANT, [0, 2, 4, 8, 14, 16, 18], PROBE),
+            ColorThreeLayerSpecular => layout!(VARIANT, [0, 2, 4, 8, 14, 16, 18], PROBE),
+            ColorThreeLayerNormal => layout!(VARIANT, [0, 2, 4, 8, 14, 16], PROBE),
+            ThreeLayerNormals => layout!(VARIANT, [0, 2, 4, 8, 10, 14, 16], PROBE),
+            ThreeLayerRetainedSpecular => layout!(VARIANT, [0, 2, 4, 8, 10, 12, 14, 16], PROBE),
+            BaseSpecularLayered => layout!(VARIANT, [0, 2, 4, 8, 10, 22], PROBE),
+            BaseSpecularRevealLayered => layout!(VARIANT, [0, 2, 4, 8, 10, 12, 22], PROBE),
+            BaseSpecularThreeLayerReveal => {
+                layout!(VARIANT, [0, 2, 4, 8, 10, 14, 16, 18, 22], PROBE)
+            }
+            BaseSpecularThreeLayerDoubleReveal => {
+                layout!(VARIANT, [0, 2, 4, 8, 10, 12, 14, 16, 18, 22], PROBE)
+            }
+        }
+    }
+
+    fn material_uniform(self) -> Option<BindGroupLayoutEntry> {
+        use super::material_group::uniform;
+        use NativeWorldFamily::*;
+        let fragment = ShaderStages::FRAGMENT;
+        let shared = ShaderStages::VERTEX_FRAGMENT;
+        Some(match self {
+            Ember => uniform::<NativeEmberConstants>(12, shared),
+            Lava => uniform::<NativeLavaConstants>(12, fragment),
+            Wallbuy => uniform::<NativeWorldParallaxLayer>(3, shared),
+            UnlitAdd | UnlitReplace => uniform::<Vec4>(2, fragment),
+            ThreeLayerReveal | ColorThreeLayerReveal | BaseSpecularThreeLayerReveal => {
+                uniform::<Vec4>(20, fragment)
+            }
+            ThreeLayerRetainedSpecular
+            | ThreeLayerDoubleReveal
+            | BaseSpecularThreeLayerDoubleReveal => uniform::<[Vec4; 2]>(21, fragment),
+            _ => uniform::<Vec4>(self.reveal1_binding()?, fragment),
+        })
+    }
+
+    fn vertex_buffers(self, stride: u64) -> Vec<VertexBufferLayout> {
+        use super::vertex::*;
+        use NativeWorldFamily::*;
+        use VertexFormat::*;
+        let (uv, normal, tangent, lightmap) = match stride {
+            36 => (UV, NORMAL, TANGENT, attribute(5, 32, Unorm16x2)),
+            44 => (
+                attribute(2, 20, Float32x2),
+                attribute(3, 28, Unorm10_10_10_2),
+                attribute(4, 32, Unorm10_10_10_2),
+                attribute(5, 36, Float32x2),
+            ),
+            _ => panic!("Invalid original world vertex stride {stride}"),
+        };
+        let attributes = match self {
+            GeometricGloss | GeometricDiffuse | GeometricSpecular | GeometricLayered => {
+                vec![POSITION3, COLOR, uv, normal, lightmap]
+            }
+            UnlitReplace | UnlitAdd | UnlitDecalAdd | UnlitDecalMultiply => {
+                vec![POSITION3, COLOR, uv]
+            }
+            _ => vec![POSITION, COLOR, uv, normal, tangent, lightmap],
+        };
+        let mut buffers = vec![buffer(stride, attributes)];
+        if let Map(layout) = self {
+            buffers.extend(layout.auxiliary());
+        } else if let Some((bytes, attributes)) = self.auxiliary_stream() {
+            buffers.push(buffer(bytes, attributes.to_vec()));
+        }
+        buffers
+    }
+
     fn auxiliary_stride(self) -> Option<u64> {
         match self {
             Self::Map(layout) => layout.stride(),
-            Self::LayerAdd
-            | Self::DiffuseLayerMultiply
-            | Self::DiffuseRevealMultiply
-            | Self::RevealAdd
-            | Self::RevealMultiply
-            | Self::ColorThreeLayerNormal
-            | Self::ColorThreeLayerReveal
-            | Self::ColorThreeLayerSpecular => Some(12),
-            Self::DiffuseColorMultiply
-            | Self::ColorMultiply
-            | Self::ColorBlend
-            | Self::ColorAdd
-            | Self::GeometricLayered => Some(4),
-            Self::ColorDoubleBlend
-            | Self::ColorAddMultiply
-            | Self::DiffuseDoubleMultiply
-            | Self::LayerSelected
-            | Self::Layered
-            | Self::RevealLayered
-            | Self::SpecularLayered
-            | Self::RevealSpecularLayered
-            | Self::BaseSpecularLayered
-            | Self::BaseSpecularRevealLayered
-            | Self::DiffuseLayered
-            | Self::DiffuseRevealLayered
-            | Self::NoBaseGlossRevealLayered => Some(8),
-            Self::FourLayerRevealAddMultiply
-            | Self::ThreeLayerNormals
-            | Self::ThreeLayerReveal
-            | Self::ThreeLayerRetainedSpecular
-            | Self::ThreeLayerDoubleReveal
-            | Self::BaseSpecularThreeLayerReveal
-            | Self::BaseSpecularThreeLayerDoubleReveal => Some(16),
-            _ => None,
+            _ => self.auxiliary_stream().map(|(bytes, _)| bytes),
         }
+    }
+
+    // Authored streams are tightly packed. Use the same layout when checking
+    // the exported stride and when specializing the GPU pipeline.
+    fn auxiliary_stream(self) -> Option<(u64, &'static [VertexAttribute])> {
+        use super::vertex::attribute;
+        use NativeWorldFamily::*;
+        use VertexFormat::*;
+        const UV: VertexAttribute = attribute(6, 0, Float16x2);
+        const UV_PAIR: VertexAttribute = attribute(6, 0, Float16x4);
+        const THIRD_UV: VertexAttribute = attribute(7, 8, Float16x2);
+        const COLOR4: VertexAttribute = attribute(7, 4, Unorm8x4);
+        const COLOR8: VertexAttribute = attribute(7, 8, Unorm8x4);
+        const COLOR12: VertexAttribute = attribute(8, 12, Unorm8x4);
+        Some(match self {
+            DiffuseColorMultiply | ColorMultiply | ColorBlend | ColorAdd | GeometricLayered => {
+                (4, &[UV])
+            }
+            ColorDoubleBlend | ColorAddMultiply | DiffuseDoubleMultiply => (8, &[UV_PAIR]),
+            LayerSelected
+            | Layered
+            | RevealLayered
+            | SpecularLayered
+            | RevealSpecularLayered
+            | BaseSpecularLayered
+            | BaseSpecularRevealLayered
+            | DiffuseLayered
+            | DiffuseRevealLayered
+            | NoBaseGlossRevealLayered => (8, &[UV, COLOR4]),
+            LayerAdd
+            | DiffuseLayerMultiply
+            | DiffuseRevealMultiply
+            | RevealAdd
+            | RevealMultiply
+            | ColorThreeLayerNormal
+            | ColorThreeLayerReveal
+            | ColorThreeLayerSpecular => (12, &[UV_PAIR, COLOR8]),
+            FourLayerRevealAddMultiply => (16, &[UV_PAIR, THIRD_UV, COLOR12]),
+            ThreeLayerNormals
+            | ThreeLayerReveal
+            | ThreeLayerRetainedSpecular
+            | ThreeLayerDoubleReveal
+            | BaseSpecularThreeLayerReveal
+            | BaseSpecularThreeLayerDoubleReveal => (16, &[UV_PAIR, COLOR8, COLOR12]),
+            _ => return None,
+        })
     }
 
     fn reveal1_binding(self) -> Option<u32> {
         match self {
-            Self::FourLayerRevealAddMultiply => Some(24),
-            Self::DiffuseRevealMultiply => Some(24),
             Self::RevealLayered | Self::RevealSpecularLayered => Some(14),
-            Self::RevealAdd
+            Self::FourLayerRevealAddMultiply
+            | Self::DiffuseRevealMultiply
+            | Self::RevealAdd
             | Self::RevealMultiply
             | Self::BaseSpecularRevealLayered
             | Self::RevealNormalSpecular
@@ -989,20 +1163,56 @@ impl NativeWorldFamily {
     }
 }
 
-#[derive(ShaderType)]
-struct NativeWorldRevealMaterial {
-    alpha_reveal_parms1: Vec4,
+#[test]
+fn equally_sized_world_streams_keep_different_uv_and_color_inputs() {
+    use NativeWorldFamily::*;
+    use VertexFormat::*;
+    for (family, formats) in [
+        (ColorDoubleBlend, &[Float16x4][..]),
+        (Layered, &[Float16x2, Unorm8x4]),
+        (ThreeLayerReveal, &[Float16x4, Unorm8x4, Unorm8x4]),
+        (
+            FourLayerRevealAddMultiply,
+            &[Float16x4, Float16x2, Unorm8x4],
+        ),
+    ] {
+        for stride in [36, 44] {
+            let buffers = family.vertex_buffers(stride);
+            let stream = &buffers[1];
+            assert_eq!(buffers[0].array_stride, stride);
+            assert_eq!(Some(stream.array_stride), family.auxiliary_stride());
+            assert!(
+                stream
+                    .attributes
+                    .iter()
+                    .map(|a| a.format)
+                    .eq(formats.iter().copied())
+            );
+            let end = stream.attributes.last().unwrap();
+            assert_eq!(end.offset + end.format.size(), stream.array_stride);
+        }
+    }
 }
 
-#[derive(ShaderType)]
-struct NativeWorldThreeLayerRevealMaterial {
-    alpha_reveal_parms2: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeWorldThreeLayerDoubleRevealMaterial {
-    alpha_reveal_parms1: Vec4,
-    alpha_reveal_parms2: Vec4,
+#[cfg(test)]
+#[test]
+fn layered_materials_keep_their_sparse_probe_and_reveal_slots() {
+    use NativeWorldFamily::*;
+    let bindings = |family: NativeWorldFamily| &family.material_layout().entries;
+    let probe = |family| bindings(family).iter().find(|e| e.binding == 6);
+    assert!(matches!(
+        probe(RevealLayered).unwrap().ty,
+        BindingType::Texture {
+            view_dimension: TextureViewDimension::Cube,
+            ..
+        }
+    ));
+    assert!(probe(DiffuseRevealLayered).is_none());
+    for (family, slot) in [(RevealLayered, 14), (DiffuseRevealLayered, 24)] {
+        let buffer = super::material_group::uniform::<Vec4>(slot, ShaderStages::FRAGMENT);
+        assert!(bindings(family).contains(&buffer));
+        assert!(!bindings(DiffuseLayered).contains(&buffer));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1018,11 +1228,31 @@ pub struct NativeWorldState {
 }
 
 impl NativeWorldState {
-    pub(crate) fn depth_bias(self) -> DepthBiasState {
-        DepthBiasState {
-            constant: i32::from(self.polygon_offset) * 256,
-            slope_scale: f32::from(self.polygon_offset),
-            clamp: 0.0,
+    /// Original render-state bits apply to water and MMS as well as BSP and model draws.
+    pub(super) fn raster_pipeline(self, samples: u32) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                front_face: self.front_face,
+                cull_mode: self.cull_mode,
+                ..default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: super::frame::NATIVE_DEPTH_FORMAT,
+                depth_write_enabled: Some(self.depth_write),
+                depth_compare: Some(self.depth_compare),
+                stencil: default(),
+                bias: DepthBiasState {
+                    constant: i32::from(self.polygon_offset) * 256,
+                    slope_scale: f32::from(self.polygon_offset),
+                    clamp: 0.0,
+                },
+            }),
+            multisample: MultisampleState {
+                count: samples,
+                ..default()
+            },
+            ..default()
         }
     }
 }
@@ -1108,22 +1338,7 @@ impl Plugin for NativeWorldPlugin {
         load_shader_library!(app, "native_world_color_layers.wesl");
         load_shader_library!(app, "native_world_three_layers.wesl");
         load_shader_library!(app, "native_world_variants.wesl");
-        embedded_asset!(app, "native_entry.wesl");
-        embedded_asset!(app, "native_layer_entry.wesl");
-        embedded_asset!(app, "native_plain_entry.wesl");
-        embedded_asset!(app, "native_color_layer_entry.wesl");
-        embedded_asset!(app, "native_three_layer_entry.wesl");
-        embedded_asset!(app, "native_variants_entry.wesl");
-        embedded_asset!(app, "native_unlit_entry.wesl");
-        embedded_asset!(app, "native_ember_entry.wesl");
-        let shader = load_embedded_asset!(app, "native_entry.wesl");
-        let layer_shader = load_embedded_asset!(app, "native_layer_entry.wesl");
-        let plain_shader = load_embedded_asset!(app, "native_plain_entry.wesl");
-        let color_layer_shader = load_embedded_asset!(app, "native_color_layer_entry.wesl");
-        let three_layer_shader = load_embedded_asset!(app, "native_three_layer_entry.wesl");
-        let variants_shader = load_embedded_asset!(app, "native_variants_entry.wesl");
-        let unlit_shader = load_embedded_asset!(app, "native_unlit_entry.wesl");
-        let ember_shader = load_embedded_asset!(app, "native_ember_entry.wesl");
+        let pipeline = NativePipeline::new(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -1131,16 +1346,7 @@ impl Plugin for NativeWorldPlugin {
             .world_mut()
             .register_required_components::<NativeWorldObject, NativeObjectOffset>();
         render_app
-            .insert_resource(NativePipeline::new(
-                shader,
-                layer_shader,
-                plain_shader,
-                color_layer_shader,
-                three_layer_shader,
-                variants_shader,
-                unlit_shader,
-                ember_shader,
-            ))
+            .insert_resource(pipeline)
             .insert_resource(GpuPreprocessingSupport {
                 max_supported_mode: GpuPreprocessingMode::None,
             })
@@ -1178,297 +1384,19 @@ pub(crate) struct NativePipeline {
     ember_shader: Handle<Shader>,
     scene_layout: BindGroupLayoutDescriptor,
     object_layout: BindGroupLayoutDescriptor,
-    material_layout: BindGroupLayoutDescriptor,
-    diffuse_material_layout: BindGroupLayoutDescriptor,
-    extra_texture_material_layout: BindGroupLayoutDescriptor,
-    geometric_specular_material_layout: BindGroupLayoutDescriptor,
-    layer_material_layout: BindGroupLayoutDescriptor,
-    reveal_material_layout: BindGroupLayoutDescriptor,
-    reveal_specular_material_layout: BindGroupLayoutDescriptor,
-    three_layer_material_layout: BindGroupLayoutDescriptor,
-    three_layer_double_reveal_material_layout: BindGroupLayoutDescriptor,
-    variant_material_layouts: HashMap<NativeWorldFamily, BindGroupLayoutDescriptor>,
 }
 
 impl NativePipeline {
-    fn new(
-        shader: Handle<Shader>,
-        layer_shader: Handle<Shader>,
-        plain_shader: Handle<Shader>,
-        color_layer_shader: Handle<Shader>,
-        three_layer_shader: Handle<Shader>,
-        variants_shader: Handle<Shader>,
-        unlit_shader: Handle<Shader>,
-        ember_shader: Handle<Shader>,
-    ) -> Self {
-        let mut entries = BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_cube(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-            ),
-        )
-        .to_vec();
-        let material_layout = BindGroupLayoutDescriptor::new("native world textures", &entries);
-        let diffuse_material_layout =
-            BindGroupLayoutDescriptor::new("native diffuse world textures", &entries[..6]);
-        let mut specular_entries = entries.clone();
-        specular_entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (8, texture_2d(TextureSampleType::Float { filterable: true })),
-                (9, sampler(SamplerBindingType::Filtering)),
-            ),
-        ));
-        let extra_texture_material_layout =
-            BindGroupLayoutDescriptor::new("native world with extra texture", &specular_entries);
-        specular_entries.retain(|entry| entry.binding != 2 && entry.binding != 3);
-        let geometric_specular_material_layout = BindGroupLayoutDescriptor::new(
-            "native geometric specular world textures",
-            &specular_entries,
-        );
-        entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (8, texture_2d(TextureSampleType::Float { filterable: true })),
-                (9, sampler(SamplerBindingType::Filtering)),
-                (
-                    10,
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                ),
-                (11, sampler(SamplerBindingType::Filtering)),
-            ),
-        ));
-        let layer_material_layout =
-            BindGroupLayoutDescriptor::new("native layered world textures", &entries);
-        let mut reveal_entries = entries.clone();
-        reveal_entries.push(
-            uniform_buffer::<NativeWorldRevealMaterial>(false).build(14, ShaderStages::FRAGMENT),
-        );
-        let reveal_material_layout =
-            BindGroupLayoutDescriptor::new("native reveal world material", &reveal_entries);
-        entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (
-                    12,
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                ),
-                (13, sampler(SamplerBindingType::Filtering)),
-                (14, uniform_buffer::<NativeWorldRevealMaterial>(false)),
-            ),
-        ));
-        let reveal_specular_material_layout =
-            BindGroupLayoutDescriptor::new("native reveal specular world material", &entries);
-        entries.retain(|entry| entry.binding != 14);
-        for binding in [14, 16, 18] {
-            entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                ShaderStages::FRAGMENT,
-                (
-                    (
-                        binding,
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                    ),
-                    (binding + 1, sampler(SamplerBindingType::Filtering)),
-                ),
-            ));
-        }
-        let mut three_layer_entries = entries.clone();
-        three_layer_entries.retain(|entry| entry.binding != 12 && entry.binding != 13);
-        three_layer_entries.push(
-            uniform_buffer::<NativeWorldThreeLayerRevealMaterial>(false)
-                .build(20, ShaderStages::FRAGMENT),
-        );
-        let three_layer_material_layout = BindGroupLayoutDescriptor::new(
-            "native three-layer reveal material",
-            &three_layer_entries,
-        );
-        entries.push(
-            uniform_buffer::<NativeWorldThreeLayerDoubleRevealMaterial>(false)
-                .build(21, ShaderStages::FRAGMENT),
-        );
-        let three_layer_double_reveal_material_layout =
-            BindGroupLayoutDescriptor::new("native three-layer double reveal material", &entries);
-        let variant_material_layouts = [
-            (
-                NativeWorldFamily::ColorThreeLayerReveal,
-                &[0, 2, 4, 6, 8, 14, 16, 18][..],
-            ),
-            (
-                NativeWorldFamily::ColorThreeLayerSpecular,
-                &[0, 2, 4, 6, 8, 14, 16, 18][..],
-            ),
-            (
-                NativeWorldFamily::ColorThreeLayerNormal,
-                &[0, 2, 4, 6, 8, 14, 16][..],
-            ),
-            (
-                NativeWorldFamily::RevealMultiply,
-                &[0, 2, 4, 6, 8, 10, 12, 14][..],
-            ),
-            (
-                NativeWorldFamily::RevealAdd,
-                &[0, 2, 4, 6, 8, 10, 12, 14][..],
-            ),
-            (
-                NativeWorldFamily::DiffuseLayerMultiply,
-                &[0, 2, 4, 8, 10, 14][..],
-            ),
-            (
-                NativeWorldFamily::DiffuseRevealMultiply,
-                &[0, 2, 4, 8, 10, 14][..],
-            ),
-            (NativeWorldFamily::LayerAdd, &[0, 2, 4, 6, 8, 10, 14][..]),
-            (
-                NativeWorldFamily::ThreeLayerNormals,
-                &[0, 2, 4, 6, 8, 10, 14, 16][..],
-            ),
-            (
-                NativeWorldFamily::ThreeLayerRetainedSpecular,
-                &[0, 2, 4, 6, 8, 10, 12, 14, 16][..],
-            ),
-            (
-                NativeWorldFamily::ColorDoubleBlend,
-                &[0, 2, 4, 6, 8, 14][..],
-            ),
-            (
-                NativeWorldFamily::ColorAddMultiply,
-                &[0, 2, 4, 6, 8, 14][..],
-            ),
-            (
-                NativeWorldFamily::FourLayerRevealAddMultiply,
-                &[0, 2, 4, 6, 8, 10, 12, 14, 26][..],
-            ),
-            (NativeWorldFamily::GeometricGloss, &[0, 4, 6][..]),
-            (NativeWorldFamily::Ember, &[0, 2, 4, 6, 8, 10][..]),
-            (NativeWorldFamily::Lava, &[0, 8, 10][..]),
-            (NativeWorldFamily::Wallbuy, &[0][..]),
-            (NativeWorldFamily::UnlitReplace, &[0][..]),
-            (NativeWorldFamily::UnlitAdd, &[0][..]),
-            (NativeWorldFamily::UnlitDecalAdd, &[0][..]),
-            (NativeWorldFamily::UnlitDecalMultiply, &[0][..]),
-            (NativeWorldFamily::RevealDiffuse, &[0, 2, 4][..]),
-            (
-                NativeWorldFamily::RevealNormalSpecular,
-                &[0, 2, 4, 6, 8][..],
-            ),
-            (NativeWorldFamily::GeometricDiffuse, &[0, 4][..]),
-            (
-                NativeWorldFamily::BaseSpecularLayered,
-                &[0, 2, 4, 6, 8, 10, 22][..],
-            ),
-            (
-                NativeWorldFamily::BaseSpecularRevealLayered,
-                &[0, 2, 4, 6, 8, 10, 12, 22][..],
-            ),
-            (
-                NativeWorldFamily::BaseSpecularThreeLayerReveal,
-                &[0, 2, 4, 6, 8, 10, 14, 16, 18, 22][..],
-            ),
-            (
-                NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal,
-                &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 22][..],
-            ),
-            (
-                NativeWorldFamily::SpecularLayered,
-                &[0, 2, 4, 6, 8, 10, 12][..],
-            ),
-            (NativeWorldFamily::DiffuseColorMultiply, &[0, 2, 4, 8][..]),
-            (
-                NativeWorldFamily::DiffuseDoubleMultiply,
-                &[0, 2, 4, 8, 14][..],
-            ),
-            (NativeWorldFamily::DiffuseLayered, &[0, 2, 4, 8, 10][..]),
-            (
-                NativeWorldFamily::DiffuseRevealLayered,
-                &[0, 2, 4, 8, 10][..],
-            ),
-            (
-                NativeWorldFamily::NoBaseGlossRevealLayered,
-                &[0, 2, 4, 6, 8, 10, 12][..],
-            ),
-            (NativeWorldFamily::GeometricLayered, &[0, 4, 6, 8, 22][..]),
-        ]
-        .into_iter()
-        .map(|(family, texture_bindings)| {
-            let mut entries = Vec::with_capacity(texture_bindings.len() * 2 + 1);
-            for &binding in texture_bindings {
-                let texture = if binding == 6 {
-                    texture_cube(TextureSampleType::Float { filterable: true })
-                } else {
-                    texture_2d(TextureSampleType::Float { filterable: true })
-                };
-                entries.push(texture.build(binding, ShaderStages::FRAGMENT));
-                entries.push(
-                    sampler(SamplerBindingType::Filtering)
-                        .build(binding + 1, ShaderStages::FRAGMENT),
-                );
-            }
-            if matches!(
-                family,
-                NativeWorldFamily::UnlitAdd | NativeWorldFamily::UnlitReplace
-            ) {
-                entries.push(
-                    uniform_buffer::<NativeUnlitConstants>(false).build(2, ShaderStages::FRAGMENT),
-                );
-            }
-            if family == NativeWorldFamily::Wallbuy {
-                entries.push(
-                    uniform_buffer::<NativeWorldParallaxLayer>(false)
-                        .build(3, ShaderStages::VERTEX_FRAGMENT),
-                );
-            }
-            if family == NativeWorldFamily::Lava {
-                entries.push(
-                    uniform_buffer::<NativeLavaConstants>(false).build(12, ShaderStages::FRAGMENT),
-                );
-            }
-            if family == NativeWorldFamily::Ember {
-                entries.push(
-                    uniform_buffer::<NativeEmberConstants>(false)
-                        .build(12, ShaderStages::VERTEX_FRAGMENT),
-                );
-            }
-            if let Some(binding) = family.reveal1_binding() {
-                entries.push(
-                    uniform_buffer::<NativeWorldRevealMaterial>(false)
-                        .build(binding, ShaderStages::FRAGMENT),
-                );
-            }
-            match family {
-                NativeWorldFamily::ColorThreeLayerReveal
-                | NativeWorldFamily::BaseSpecularThreeLayerReveal => entries.push(
-                    uniform_buffer::<NativeWorldThreeLayerRevealMaterial>(false)
-                        .build(20, ShaderStages::FRAGMENT),
-                ),
-                NativeWorldFamily::ThreeLayerRetainedSpecular
-                | NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal => entries.push(
-                    uniform_buffer::<NativeWorldThreeLayerDoubleRevealMaterial>(false)
-                        .build(21, ShaderStages::FRAGMENT),
-                ),
-                _ => {}
-            }
-            (
-                family,
-                BindGroupLayoutDescriptor::new("native world variant material", &entries),
-            )
-        })
-        .collect();
+    fn new(app: &mut App) -> Self {
         Self {
-            shader,
-            layer_shader,
-            plain_shader,
-            color_layer_shader,
-            three_layer_shader,
-            variants_shader,
-            unlit_shader,
-            ember_shader,
+            shader: shader_entry!(app, "native_entry.wesl"),
+            layer_shader: shader_entry!(app, "native_layer_entry.wesl"),
+            plain_shader: shader_entry!(app, "native_plain_entry.wesl"),
+            color_layer_shader: shader_entry!(app, "native_color_layer_entry.wesl"),
+            three_layer_shader: shader_entry!(app, "native_three_layer_entry.wesl"),
+            variants_shader: shader_entry!(app, "native_variants_entry.wesl"),
+            unlit_shader: shader_entry!(app, "native_unlit_entry.wesl"),
+            ember_shader: shader_entry!(app, "native_ember_entry.wesl"),
             scene_layout: super::projectors::layout(
                 "native world scene",
                 &BindGroupLayoutEntries::single(
@@ -1483,73 +1411,6 @@ impl NativePipeline {
                     uniform_buffer::<NativeWorldObject>(true),
                 ),
             ),
-            material_layout,
-            diffuse_material_layout,
-            extra_texture_material_layout,
-            geometric_specular_material_layout,
-            layer_material_layout,
-            reveal_material_layout,
-            reveal_specular_material_layout,
-            three_layer_material_layout,
-            three_layer_double_reveal_material_layout,
-            variant_material_layouts,
-        }
-    }
-
-    fn material_layout(&self, family: NativeWorldFamily) -> &BindGroupLayoutDescriptor {
-        match family {
-            NativeWorldFamily::Map(layout) => layout.descriptor(),
-            NativeWorldFamily::Lightmapped => &self.material_layout,
-            NativeWorldFamily::Diffuse => &self.diffuse_material_layout,
-            NativeWorldFamily::NormalSpecular
-            | NativeWorldFamily::ColorMultiply
-            | NativeWorldFamily::ColorBlend
-            | NativeWorldFamily::ColorAdd => &self.extra_texture_material_layout,
-            NativeWorldFamily::GeometricSpecular => &self.geometric_specular_material_layout,
-            NativeWorldFamily::LayerSelected | NativeWorldFamily::Layered => {
-                &self.layer_material_layout
-            }
-            NativeWorldFamily::RevealLayered => &self.reveal_material_layout,
-            NativeWorldFamily::RevealSpecularLayered => &self.reveal_specular_material_layout,
-            NativeWorldFamily::ThreeLayerReveal => &self.three_layer_material_layout,
-            NativeWorldFamily::ThreeLayerDoubleReveal => {
-                &self.three_layer_double_reveal_material_layout
-            }
-            NativeWorldFamily::Ember
-            | NativeWorldFamily::Lava
-            | NativeWorldFamily::Wallbuy
-            | NativeWorldFamily::UnlitReplace
-            | NativeWorldFamily::UnlitAdd
-            | NativeWorldFamily::UnlitDecalAdd
-            | NativeWorldFamily::UnlitDecalMultiply
-            | NativeWorldFamily::RevealDiffuse
-            | NativeWorldFamily::RevealNormalSpecular
-            | NativeWorldFamily::GeometricGloss
-            | NativeWorldFamily::GeometricDiffuse
-            | NativeWorldFamily::SpecularLayered
-            | NativeWorldFamily::BaseSpecularLayered
-            | NativeWorldFamily::BaseSpecularRevealLayered
-            | NativeWorldFamily::DiffuseLayerMultiply
-            | NativeWorldFamily::DiffuseRevealMultiply
-            | NativeWorldFamily::FourLayerRevealAddMultiply
-            | NativeWorldFamily::ColorDoubleBlend
-            | NativeWorldFamily::ColorAddMultiply
-            | NativeWorldFamily::ThreeLayerRetainedSpecular
-            | NativeWorldFamily::ThreeLayerNormals
-            | NativeWorldFamily::LayerAdd
-            | NativeWorldFamily::RevealAdd
-            | NativeWorldFamily::RevealMultiply
-            | NativeWorldFamily::ColorThreeLayerNormal
-            | NativeWorldFamily::ColorThreeLayerSpecular
-            | NativeWorldFamily::ColorThreeLayerReveal
-            | NativeWorldFamily::BaseSpecularThreeLayerReveal
-            | NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal
-            | NativeWorldFamily::DiffuseDoubleMultiply
-            | NativeWorldFamily::DiffuseColorMultiply
-            | NativeWorldFamily::DiffuseLayered
-            | NativeWorldFamily::DiffuseRevealLayered
-            | NativeWorldFamily::NoBaseGlossRevealLayered
-            | NativeWorldFamily::GeometricLayered => &self.variant_material_layouts[&family],
         }
     }
 }
@@ -1568,286 +1429,115 @@ impl SpecializedRenderPipeline for NativePipeline {
     type Key = NativePipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let mut vertex_layout = VertexBufferLayout {
-            array_stride: 36,
-            step_mode: VertexStepMode::Vertex,
-            attributes: vec![
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Unorm8x4,
-                    offset: 16,
-                    shader_location: 1,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float16x2,
-                    offset: 20,
-                    shader_location: 2,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Unorm10_10_10_2,
-                    offset: 24,
-                    shader_location: 3,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Unorm10_10_10_2,
-                    offset: 28,
-                    shader_location: 4,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Unorm16x2,
-                    offset: 32,
-                    shader_location: 5,
-                },
-            ],
-        };
-        if key.vertex_stride == 44 {
-            vertex_layout.array_stride = 44;
-            vertex_layout.attributes[2].format = VertexFormat::Float32x2;
-            vertex_layout.attributes[3].offset = 28;
-            vertex_layout.attributes[4].offset = 32;
-            vertex_layout.attributes[5].offset = 36;
-            vertex_layout.attributes[5].format = VertexFormat::Float32x2;
-        } else {
-            assert_eq!(key.vertex_stride, 36, "Original world vertex layout");
-        }
-        if matches!(
-            key.family,
-            NativeWorldFamily::GeometricGloss
-                | NativeWorldFamily::GeometricDiffuse
-                | NativeWorldFamily::GeometricSpecular
-                | NativeWorldFamily::GeometricLayered
-        ) {
-            vertex_layout
-                .attributes
-                .retain(|attribute| attribute.shader_location != 4);
-            vertex_layout.attributes[0].format = VertexFormat::Float32x3;
-        }
-        if matches!(
-            key.family,
-            NativeWorldFamily::UnlitReplace
-                | NativeWorldFamily::UnlitAdd
-                | NativeWorldFamily::UnlitDecalAdd
-                | NativeWorldFamily::UnlitDecalMultiply
-        ) {
-            vertex_layout
-                .attributes
-                .retain(|attribute| attribute.shader_location <= 2);
-            vertex_layout.attributes[0].format = VertexFormat::Float32x3;
-        }
-        let mut buffers = vec![vertex_layout];
-        if let NativeWorldFamily::Map(layout) = key.family {
-            buffers.extend(layout.auxiliary());
-        } else if let Some(stride) = key.family.auxiliary_stride() {
-            let mut attributes = vec![VertexAttribute {
-                format: if stride == 16
-                    || stride == 12
-                    || matches!(
-                        key.family,
-                        NativeWorldFamily::DiffuseDoubleMultiply
-                            | NativeWorldFamily::ColorDoubleBlend
-                            | NativeWorldFamily::ColorAddMultiply
-                    ) {
-                    VertexFormat::Float16x4
-                } else {
-                    VertexFormat::Float16x2
-                },
-                offset: 0,
-                shader_location: 6,
-            }];
-            if stride == 8
-                && !matches!(
-                    key.family,
-                    NativeWorldFamily::DiffuseDoubleMultiply
-                        | NativeWorldFamily::ColorDoubleBlend
-                        | NativeWorldFamily::ColorAddMultiply
-                )
-            {
-                attributes.push(VertexAttribute {
-                    format: VertexFormat::Unorm8x4,
-                    offset: 4,
-                    shader_location: 7,
-                });
-            }
-            if stride == 12 {
-                attributes.push(VertexAttribute {
-                    format: VertexFormat::Unorm8x4,
-                    offset: 8,
-                    shader_location: 7,
-                });
-            }
-            if stride == 16 {
-                attributes.extend([
-                    VertexAttribute {
-                        format: if key.family == NativeWorldFamily::FourLayerRevealAddMultiply {
-                            VertexFormat::Float16x2
-                        } else {
-                            VertexFormat::Unorm8x4
-                        },
-                        offset: 8,
-                        shader_location: 7,
-                    },
-                    VertexAttribute {
-                        format: VertexFormat::Unorm8x4,
-                        offset: 12,
-                        shader_location: 8,
-                    },
-                ]);
-            }
-            buffers.push(VertexBufferLayout {
-                array_stride: stride,
-                step_mode: VertexStepMode::Vertex,
-                attributes,
-            });
-        }
+        use NativeWorldFamily::*;
+        let buffers = key.family.vertex_buffers(key.vertex_stride);
         let (shader, vertex) = match key.family {
-            NativeWorldFamily::Map(_) => (key.map_shader.as_ref().expect("BSP shader"), "vertex"),
-            NativeWorldFamily::Ember => (&self.ember_shader, "vertex"),
-            NativeWorldFamily::FourLayerRevealAddMultiply => {
-                (&self.variants_shader, "vertex_four_layer")
-            }
-            NativeWorldFamily::ColorDoubleBlend | NativeWorldFamily::ColorAddMultiply => {
-                (&self.variants_shader, "vertex_color_overlays")
-            }
-            NativeWorldFamily::DiffuseLayerMultiply | NativeWorldFamily::DiffuseRevealMultiply => {
+            Map(_) => (key.map_shader.as_ref().expect("BSP shader"), "vertex"),
+            Ember => (&self.ember_shader, "vertex"),
+            FourLayerRevealAddMultiply => (&self.variants_shader, "vertex_four_layer"),
+            ColorDoubleBlend | ColorAddMultiply => (&self.variants_shader, "vertex_color_overlays"),
+            DiffuseLayerMultiply | DiffuseRevealMultiply => {
                 (&self.variants_shader, "vertex_diffuse_three")
             }
-            NativeWorldFamily::Lava => (&self.unlit_shader, "vertex_lava"),
-            NativeWorldFamily::Wallbuy => (&self.unlit_shader, "vertex_wallbuy"),
-            NativeWorldFamily::UnlitDecalAdd => (&self.unlit_shader, "vertex_no_fog"),
-            NativeWorldFamily::UnlitReplace
-            | NativeWorldFamily::UnlitAdd
-            | NativeWorldFamily::UnlitDecalMultiply => (&self.unlit_shader, "vertex_fog"),
-            NativeWorldFamily::GeometricDiffuse => (&self.plain_shader, "vertex_geometric_diffuse"),
-            NativeWorldFamily::Lightmapped => (&self.shader, "vertex"),
-            NativeWorldFamily::Diffuse | NativeWorldFamily::RevealDiffuse => {
-                (&self.plain_shader, "vertex_diffuse")
+            Lava => (&self.unlit_shader, "vertex_lava"),
+            Wallbuy => (&self.unlit_shader, "vertex_wallbuy"),
+            UnlitDecalAdd => (&self.unlit_shader, "vertex_no_fog"),
+            UnlitReplace | UnlitAdd | UnlitDecalMultiply => (&self.unlit_shader, "vertex_fog"),
+            GeometricDiffuse => (&self.plain_shader, "vertex_geometric_diffuse"),
+            Lightmapped => (&self.shader, "vertex"),
+            Diffuse | RevealDiffuse => (&self.plain_shader, "vertex_diffuse"),
+            NormalSpecular | RevealNormalSpecular => (&self.plain_shader, "vertex_specular"),
+            GeometricGloss | GeometricSpecular => (&self.plain_shader, "vertex_geometric_specular"),
+            ColorMultiply | ColorBlend | ColorAdd => (&self.color_layer_shader, "vertex"),
+            LayerSelected | Layered | RevealLayered | SpecularLayered | RevealSpecularLayered => {
+                (&self.layer_shader, "vertex")
             }
-            NativeWorldFamily::NormalSpecular | NativeWorldFamily::RevealNormalSpecular => {
-                (&self.plain_shader, "vertex_specular")
-            }
-            NativeWorldFamily::GeometricGloss | NativeWorldFamily::GeometricSpecular => {
-                (&self.plain_shader, "vertex_geometric_specular")
-            }
-            NativeWorldFamily::ColorMultiply
-            | NativeWorldFamily::ColorBlend
-            | NativeWorldFamily::ColorAdd => (&self.color_layer_shader, "vertex"),
-            NativeWorldFamily::LayerSelected
-            | NativeWorldFamily::Layered
-            | NativeWorldFamily::RevealLayered
-            | NativeWorldFamily::SpecularLayered
-            | NativeWorldFamily::RevealSpecularLayered => (&self.layer_shader, "vertex"),
-            NativeWorldFamily::ThreeLayerReveal | NativeWorldFamily::ThreeLayerDoubleReveal => {
-                (&self.three_layer_shader, "vertex")
-            }
-            NativeWorldFamily::BaseSpecularLayered
-            | NativeWorldFamily::BaseSpecularRevealLayered
-            | NativeWorldFamily::NoBaseGlossRevealLayered => {
+            ThreeLayerReveal | ThreeLayerDoubleReveal => (&self.three_layer_shader, "vertex"),
+            BaseSpecularLayered | BaseSpecularRevealLayered | NoBaseGlossRevealLayered => {
                 (&self.variants_shader, "vertex_layer")
             }
-            NativeWorldFamily::LayerAdd
-            | NativeWorldFamily::RevealAdd
-            | NativeWorldFamily::RevealMultiply
-            | NativeWorldFamily::ColorThreeLayerNormal
-            | NativeWorldFamily::ColorThreeLayerSpecular
-            | NativeWorldFamily::ColorThreeLayerReveal => {
-                (&self.variants_shader, "vertex_color_three")
-            }
-            NativeWorldFamily::ThreeLayerRetainedSpecular
-            | NativeWorldFamily::ThreeLayerNormals
-            | NativeWorldFamily::BaseSpecularThreeLayerReveal
-            | NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal => {
-                (&self.variants_shader, "vertex_three")
-            }
-            NativeWorldFamily::DiffuseLayered | NativeWorldFamily::DiffuseRevealLayered => {
+            LayerAdd
+            | RevealAdd
+            | RevealMultiply
+            | ColorThreeLayerNormal
+            | ColorThreeLayerSpecular
+            | ColorThreeLayerReveal => (&self.variants_shader, "vertex_color_three"),
+            ThreeLayerRetainedSpecular
+            | ThreeLayerNormals
+            | BaseSpecularThreeLayerReveal
+            | BaseSpecularThreeLayerDoubleReveal => (&self.variants_shader, "vertex_three"),
+            DiffuseLayered | DiffuseRevealLayered => {
                 (&self.variants_shader, "vertex_diffuse_layer")
             }
-            NativeWorldFamily::DiffuseDoubleMultiply => {
-                (&self.variants_shader, "vertex_diffuse_double_color")
-            }
-            NativeWorldFamily::DiffuseColorMultiply => {
-                (&self.variants_shader, "vertex_diffuse_color")
-            }
-            NativeWorldFamily::GeometricLayered => {
-                (&self.variants_shader, "vertex_geometric_layer")
-            }
+            DiffuseDoubleMultiply => (&self.variants_shader, "vertex_diffuse_double_color"),
+            DiffuseColorMultiply => (&self.variants_shader, "vertex_diffuse_color"),
+            GeometricLayered => (&self.variants_shader, "vertex_geometric_layer"),
         };
+        let blend = key.state.blend.is_some();
+        let cutout = key.state.alpha_cutoff == 128;
         let fragment = match key.family {
-            NativeWorldFamily::Map(_) => "fragment",
-            NativeWorldFamily::FourLayerRevealAddMultiply => "fragment_four_layer",
-            NativeWorldFamily::LayerSelected => "fragment_selected",
-            NativeWorldFamily::ColorDoubleBlend => "fragment_color_double_blend",
-            NativeWorldFamily::ColorAddMultiply => "fragment_color_add_multiply",
-            NativeWorldFamily::Ember => "fragment",
-            NativeWorldFamily::Lava => "fragment_lava",
-            NativeWorldFamily::Wallbuy => "fragment_wallbuy",
-            NativeWorldFamily::UnlitReplace => "fragment_replace",
-            NativeWorldFamily::UnlitAdd => "fragment_add",
-            NativeWorldFamily::UnlitDecalAdd => "fragment_decal_add",
-            NativeWorldFamily::UnlitDecalMultiply => "fragment_decal_multiply",
-            NativeWorldFamily::GeometricGloss => "fragment_geometric_gloss",
-            NativeWorldFamily::GeometricDiffuse => "fragment_geometric_diffuse",
-            NativeWorldFamily::Lightmapped
-            | NativeWorldFamily::Layered
-            | NativeWorldFamily::ThreeLayerReveal => "fragment",
-            NativeWorldFamily::Diffuse => "fragment_diffuse",
-            NativeWorldFamily::RevealDiffuse => "fragment_diffuse_reveal",
-            NativeWorldFamily::NormalSpecular => "fragment_specular",
-            NativeWorldFamily::RevealNormalSpecular => "fragment_specular_reveal",
-            NativeWorldFamily::GeometricSpecular => "fragment_geometric_specular",
-            NativeWorldFamily::DiffuseDoubleMultiply => "fragment_diffuse_double_multiply",
-            NativeWorldFamily::DiffuseColorMultiply => "fragment_diffuse_multiply",
-            NativeWorldFamily::ColorMultiply => "fragment_multiply",
-            NativeWorldFamily::ColorBlend => "fragment_blend",
-            NativeWorldFamily::ColorAdd => "fragment_add",
-            NativeWorldFamily::ThreeLayerDoubleReveal => "fragment_double_reveal",
-            NativeWorldFamily::RevealLayered => "fragment_reveal",
-            NativeWorldFamily::SpecularLayered => "fragment_specular",
-            NativeWorldFamily::RevealSpecularLayered => "fragment_reveal_specular",
-            NativeWorldFamily::BaseSpecularLayered => "fragment_base_specular_layer",
-            NativeWorldFamily::BaseSpecularRevealLayered => "fragment_base_specular_reveal_layer",
-            NativeWorldFamily::ColorThreeLayerReveal => "fragment_color_three_reveal",
-            NativeWorldFamily::ColorThreeLayerSpecular => "fragment_color_three_specular",
-            NativeWorldFamily::DiffuseLayerMultiply => "fragment_diffuse_layer_multiply",
-            NativeWorldFamily::DiffuseRevealMultiply => "fragment_diffuse_reveal_multiply",
-            NativeWorldFamily::ThreeLayerRetainedSpecular => "fragment_retained_specular",
-            NativeWorldFamily::ThreeLayerNormals => "fragment_three_normals",
-            NativeWorldFamily::LayerAdd => "fragment_layer_add",
-            NativeWorldFamily::RevealAdd => "fragment_reveal_add",
-            NativeWorldFamily::RevealMultiply => "fragment_reveal_multiply",
-            NativeWorldFamily::ColorThreeLayerNormal => "fragment_color_three_normal",
-            NativeWorldFamily::BaseSpecularThreeLayerReveal => {
-                "fragment_base_specular_three_layer_reveal"
-            }
-            NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal => {
+            Diffuse if blend => "fragment_diffuse_blend",
+            NormalSpecular if blend => "fragment_specular_blend",
+            GeometricDiffuse if blend => "fragment_geometric_diffuse_blend",
+            GeometricSpecular if blend => "fragment_geometric_specular_blend",
+            Diffuse if cutout => "fragment_diffuse_cutout",
+            NormalSpecular if cutout => "fragment_specular_cutout",
+            Map(_) => "fragment",
+            FourLayerRevealAddMultiply => "fragment_four_layer",
+            LayerSelected => "fragment_selected",
+            ColorDoubleBlend => "fragment_color_double_blend",
+            ColorAddMultiply => "fragment_color_add_multiply",
+            Ember => "fragment",
+            Lava => "fragment_lava",
+            Wallbuy => "fragment_wallbuy",
+            UnlitReplace => "fragment_replace",
+            UnlitAdd => "fragment_add",
+            UnlitDecalAdd => "fragment_decal_add",
+            UnlitDecalMultiply => "fragment_decal_multiply",
+            GeometricGloss => "fragment_geometric_gloss",
+            GeometricDiffuse => "fragment_geometric_diffuse",
+            Lightmapped | Layered | ThreeLayerReveal => "fragment",
+            Diffuse => "fragment_diffuse",
+            RevealDiffuse => "fragment_diffuse_reveal",
+            NormalSpecular => "fragment_specular",
+            RevealNormalSpecular => "fragment_specular_reveal",
+            GeometricSpecular => "fragment_geometric_specular",
+            DiffuseDoubleMultiply => "fragment_diffuse_double_multiply",
+            DiffuseColorMultiply => "fragment_diffuse_multiply",
+            ColorMultiply => "fragment_multiply",
+            ColorBlend => "fragment_blend",
+            ColorAdd => "fragment_add",
+            ThreeLayerDoubleReveal => "fragment_double_reveal",
+            RevealLayered => "fragment_reveal",
+            SpecularLayered => "fragment_specular",
+            RevealSpecularLayered => "fragment_reveal_specular",
+            BaseSpecularLayered => "fragment_base_specular_layer",
+            BaseSpecularRevealLayered => "fragment_base_specular_reveal_layer",
+            ColorThreeLayerReveal => "fragment_color_three_reveal",
+            ColorThreeLayerSpecular => "fragment_color_three_specular",
+            DiffuseLayerMultiply => "fragment_diffuse_layer_multiply",
+            DiffuseRevealMultiply => "fragment_diffuse_reveal_multiply",
+            ThreeLayerRetainedSpecular => "fragment_retained_specular",
+            ThreeLayerNormals => "fragment_three_normals",
+            LayerAdd => "fragment_layer_add",
+            RevealAdd => "fragment_reveal_add",
+            RevealMultiply => "fragment_reveal_multiply",
+            ColorThreeLayerNormal => "fragment_color_three_normal",
+            BaseSpecularThreeLayerReveal => "fragment_base_specular_three_layer_reveal",
+            BaseSpecularThreeLayerDoubleReveal => {
                 "fragment_base_specular_three_layer_double_reveal"
             }
-            NativeWorldFamily::DiffuseLayered => "fragment_diffuse_layer",
-            NativeWorldFamily::DiffuseRevealLayered => "fragment_diffuse_reveal_layer",
-            NativeWorldFamily::NoBaseGlossRevealLayered => "fragment_no_base_gloss_reveal_layer",
-            NativeWorldFamily::GeometricLayered => "fragment_geometric_layer",
-        };
-        let fragment = match (key.family, key.state.alpha_cutoff == 128) {
-            (NativeWorldFamily::Diffuse, true) => "fragment_diffuse_cutout",
-            (NativeWorldFamily::NormalSpecular, true) => "fragment_specular_cutout",
-            _ => fragment,
-        };
-        let fragment = match (key.family, key.state.blend.is_some()) {
-            (NativeWorldFamily::Diffuse, true) => "fragment_diffuse_blend",
-            (NativeWorldFamily::NormalSpecular, true) => "fragment_specular_blend",
-            (NativeWorldFamily::GeometricDiffuse, true) => "fragment_geometric_diffuse_blend",
-            (NativeWorldFamily::GeometricSpecular, true) => "fragment_geometric_specular_blend",
-            _ => fragment,
+            DiffuseLayered => "fragment_diffuse_layer",
+            DiffuseRevealLayered => "fragment_diffuse_reveal_layer",
+            NoBaseGlossRevealLayered => "fragment_no_base_gloss_reveal_layer",
+            GeometricLayered => "fragment_geometric_layer",
         };
         RenderPipelineDescriptor {
             label: Some("T6 lightmapped world".into()),
             layout: vec![
                 self.scene_layout.clone(),
                 self.object_layout.clone(),
-                self.material_layout(key.family).clone(),
+                key.family.material_layout().clone(),
             ],
             vertex: VertexState {
                 shader: shader.clone(),
@@ -1866,24 +1556,7 @@ impl SpecializedRenderPipeline for NativePipeline {
                 key.hybrid,
                 key.state.depth_write,
             )),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                front_face: key.state.front_face,
-                cull_mode: key.state.cull_mode,
-                ..default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: super::frame::NATIVE_DEPTH_FORMAT,
-                depth_write_enabled: Some(key.state.depth_write),
-                depth_compare: Some(key.state.depth_compare),
-                stencil: default(),
-                bias: key.state.depth_bias(),
-            }),
-            multisample: MultisampleState {
-                count: key.samples,
-                ..default()
-            },
-            ..default()
+            ..key.state.raster_pipeline(key.samples)
         }
     }
 }
@@ -1899,234 +1572,36 @@ impl RenderAsset for PreparedNativeMaterial {
     type SourceAsset = NativeWorldMaterial;
     type Param = (
         SRes<RenderDevice>,
-        SRes<RenderQueue>,
         SRes<PipelineCache>,
-        SRes<NativePipeline>,
         SRes<RenderAssets<GpuImage>>,
     );
 
     fn prepare_asset(
         source: Self::SourceAsset,
         _: AssetId<Self::SourceAsset>,
-        (device, queue, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
+        (device, cache, images): &mut SystemParamItem<Self::Param>,
         _: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         let family = source.family();
-        let reveal = match &source {
-            NativeWorldMaterial::RevealDiffuse {
-                alpha_reveal_parms, ..
-            } => Some(*alpha_reveal_parms),
-            NativeWorldMaterial::RevealNormalSpecular {
-                alpha_reveal_parms, ..
-            } => Some(*alpha_reveal_parms),
-            NativeWorldMaterial::DiffuseLayerMultiply {
-                alpha_reveal_parms1: Some(alpha_reveal_parms1),
-                ..
-            }
-            | NativeWorldMaterial::RevealOverlay {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::RevealLayered {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::RevealSpecularLayered {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::BaseSpecularRevealLayered {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::DiffuseRevealLayered {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::NoBaseGlossRevealLayered {
-                alpha_reveal_parms1,
-                ..
-            } => Some(*alpha_reveal_parms1),
-            _ => None,
-        };
-        let textures: Vec<_> = source.textures().collect();
-        let Some(gpu_images): Option<Vec<_>> = textures
-            .iter()
-            .map(|(_, handle, _)| images.get(handle.id()))
-            .collect()
-        else {
-            drop(textures);
+        let Some(bind_group) = super::material_group::create(
+            "native world material",
+            device,
+            &cache.get_bind_group_layout(family.material_layout()),
+            images,
+            source.textures(),
+            |out| source.uniforms(out),
+        ) else {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
-        let mut views = Vec::with_capacity(textures.len());
-        let mut samplers = Vec::with_capacity(textures.len());
-        for ((binding, _, sampler), image) in textures.into_iter().zip(gpu_images) {
-            assert!(
-                !super::is_srgb(image.texture_descriptor.format),
-                "native world inputs must preserve original UNORM shader reads"
-            );
-            views.push((binding, &image.texture_view));
-            samplers.push(device.create_sampler(sampler));
-        }
-        let mut reveal_uniform = reveal.map(|alpha_reveal_parms1| {
-            UniformBuffer::from(NativeWorldRevealMaterial {
-                alpha_reveal_parms1,
-            })
-        });
-        if let Some(uniform) = &mut reveal_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut three_layer_uniform = match &source {
-            NativeWorldMaterial::ThreeLayerReveal {
-                alpha_reveal_parms2,
-                ..
-            }
-            | NativeWorldMaterial::ColorThreeLayer {
-                alpha_reveal_parms2: Some(alpha_reveal_parms2),
-                ..
-            }
-            | NativeWorldMaterial::BaseSpecularThreeLayerReveal {
-                alpha_reveal_parms2,
-                ..
-            } => Some(UniformBuffer::from(NativeWorldThreeLayerRevealMaterial {
-                alpha_reveal_parms2: *alpha_reveal_parms2,
-            })),
+        let map_shader = match &source {
+            NativeWorldMaterial::Map(material) => Some(material.shader.clone()),
             _ => None,
         };
-        if let Some(uniform) = &mut three_layer_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut double_reveal_uniform = match &source {
-            NativeWorldMaterial::ThreeLayerRetainedSpecular {
-                alpha_reveal_parms1,
-                alpha_reveal_parms2,
-                ..
-            }
-            | NativeWorldMaterial::ThreeLayerDoubleReveal {
-                alpha_reveal_parms1,
-                alpha_reveal_parms2,
-                ..
-            }
-            | NativeWorldMaterial::BaseSpecularThreeLayerDoubleReveal {
-                alpha_reveal_parms1,
-                alpha_reveal_parms2,
-                ..
-            } => Some(UniformBuffer::from(
-                NativeWorldThreeLayerDoubleRevealMaterial {
-                    alpha_reveal_parms1: *alpha_reveal_parms1,
-                    alpha_reveal_parms2: *alpha_reveal_parms2,
-                },
-            )),
-            _ => None,
-        };
-        if let Some(uniform) = &mut double_reveal_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut unlit_uniform = match &source {
-            NativeWorldMaterial::Unlit {
-                scale_rgb: Some(scale_rgb),
-                ..
-            } => Some(UniformBuffer::from(NativeUnlitConstants {
-                scale_rgb: *scale_rgb,
-            })),
-            _ => None,
-        };
-        if let Some(uniform) = &mut unlit_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut entries = Vec::with_capacity(views.len() * 2 + usize::from(reveal.is_some()));
-        let mut ember_uniform = match &source {
-            NativeWorldMaterial::Ember { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut ember_uniform {
-            uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 12,
-                resource: uniform.binding().expect("original ember constants"),
-            });
-        }
-        let mut lava_uniform = match &source {
-            NativeWorldMaterial::Lava { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut lava_uniform {
-            uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 12,
-                resource: uniform.binding().expect("original lava layer constants"),
-            });
-        }
-        let mut wallbuy_uniform = match &source {
-            NativeWorldMaterial::Wallbuy { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut wallbuy_uniform {
-            uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 3,
-                resource: uniform.binding().expect("original wallbuy constants"),
-            });
-        }
-        if let Some(uniform) = &unlit_uniform {
-            entries.push(BindGroupEntry {
-                binding: 2,
-                resource: uniform.binding().expect("original unlit scaleRGB"),
-            });
-        }
-        for ((binding, view), sampler) in views.into_iter().zip(&samplers) {
-            entries.push(BindGroupEntry {
-                binding,
-                resource: BindingResource::TextureView(view),
-            });
-            entries.push(BindGroupEntry {
-                binding: binding + 1,
-                resource: BindingResource::Sampler(sampler),
-            });
-        }
-        if let Some(uniform) = &reveal_uniform {
-            entries.push(BindGroupEntry {
-                binding: family
-                    .reveal1_binding()
-                    .expect("source layer1 reveal binding"),
-                resource: uniform.binding().expect("uploaded native reveal constants"),
-            });
-        }
-        if let Some(uniform) = &three_layer_uniform {
-            entries.push(BindGroupEntry {
-                binding: 20,
-                resource: uniform
-                    .binding()
-                    .expect("uploaded source layer2 reveal constants"),
-            });
-        }
-        if let Some(uniform) = &double_reveal_uniform {
-            entries.push(BindGroupEntry {
-                binding: 21,
-                resource: uniform
-                    .binding()
-                    .expect("uploaded source layer1/layer2 reveal constants"),
-            });
-        }
-        let mut map_uniform;
-        let map_shader = if let NativeWorldMaterial::Map(material) = &source {
-            map_uniform = UniformBuffer::from(material.constants);
-            map_uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 24,
-                resource: map_uniform.binding().expect("BSP source constants"),
-            });
-            Some(material.shader.clone())
+        let hit_texture = if super::hybrid::enabled() {
+            super::hybrid::materials::HitTexture::world(&source)
         } else {
             None
         };
-        let bind_group = device.create_bind_group(
-            "native world material",
-            &cache.get_bind_group_layout(pipeline.material_layout(family)),
-            &entries,
-        );
-        let hit_texture =
-            super::hybrid::enabled().then(|| super::hybrid::materials::HitTexture::world(&source));
         Ok(Self {
             map_shader,
             bind_group,
@@ -2181,8 +1656,8 @@ fn prepare_object_uniforms(
 
 #[derive(Resource, Default)]
 pub(crate) struct NativeUniformGroups {
-    scene: Option<(BufferId, BindGroup)>,
-    object: Option<(BufferId, BindGroup)>,
+    scene: Group,
+    object: Group,
 }
 
 fn prepare_uniform_groups(
@@ -2194,44 +1669,9 @@ fn prepare_uniform_groups(
     masks: Res<super::projectors::Prepared>,
     mut groups: ResMut<NativeUniformGroups>,
 ) {
-    if let (Some(buffer), Some(binding)) = (scenes.buffer(), scenes.binding()) {
-        if masks.is_changed()
-            || groups
-                .scene
-                .as_ref()
-                .is_none_or(|(id, _)| *id != buffer.id())
-        {
-            groups.scene = Some((
-                buffer.id(),
-                device.create_bind_group(
-                    "native scene uniforms",
-                    &cache.get_bind_group_layout(&pipeline.scene_layout),
-                    &BindGroupEntries::with_indices((
-                        (0, binding),
-                        (16, &masks.view),
-                        (17, &masks.sampler),
-                        (18, masks.table.binding().unwrap()),
-                    )),
-                ),
-            ));
-        }
-    }
-    if let (Some(buffer), Some(binding)) = (objects.buffer(), objects.binding()) {
-        if groups
-            .object
-            .as_ref()
-            .is_none_or(|(id, _)| *id != buffer.id())
-        {
-            groups.object = Some((
-                buffer.id(),
-                device.create_bind_group(
-                    "native object uniforms",
-                    &cache.get_bind_group_layout(&pipeline.object_layout),
-                    &BindGroupEntries::single(binding),
-                ),
-            ));
-        }
-    }
+    let bindings = Bindings(&device, &cache);
+    bindings.scene(&mut groups.scene, &pipeline.scene_layout, &scenes, &masks);
+    bindings.uniform(&mut groups.object, &pipeline.object_layout, &objects);
 }
 
 // Bevy retains non-mesh bins between frames. Only the draw identity lives
@@ -2379,6 +1819,7 @@ pub(crate) fn queue_native_world(
         let Some(visible) = visible.get::<NativeWorldSurface>() else {
             continue;
         };
+        let mut motion = motion.for_view(view.retained_view_entity);
         let queued = queued.entry(view.retained_view_entity).or_default();
         for (&entity, &main_entity) in visible.iter_visible() {
             let Ok((surface, object)) = surfaces.get(entity) else {
@@ -2399,7 +1840,8 @@ pub(crate) fn queue_native_world(
                 vertex_stride: geometry.vertex_stride,
             };
             let pipeline = variants.specialize(&cache, &pipeline, key);
-            motion.queue(
+            if let Some(motion) = motion.as_deref_mut() {
+                motion.queue(
                 &cache,
                 entity,
                 object,
@@ -2419,6 +1861,7 @@ pub(crate) fn queue_native_world(
                         NativeWorldFamily::Ember | NativeWorldFamily::Lava
                     ),
             );
+            }
             if surface.pass != NativeWorldPass::Opaque {
                 translucent
                     .0

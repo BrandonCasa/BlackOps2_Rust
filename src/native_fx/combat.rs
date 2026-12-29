@@ -28,7 +28,7 @@ impl Appearance {
                 let index = poll.checked_sub(1)?;
                 let steps = (0.25 / rate).floor() as u32 + 1;
                 let amount = if index < steps * 4 {
-                    if index / steps % 2 == 0 {
+                    if (index / steps).is_multiple_of(2) {
                         0.6 + (index % steps) as f32 * rate
                     } else {
                         0.85 - (index % steps) as f32 * rate
@@ -83,8 +83,7 @@ fn retire(
 ) {
     if let Ok((mut effects, mut inputs)) = actors.get_mut(removed.entity) {
         effects.stop(&mut commands);
-        inputs.script_available &= !(1 << 3);
-        inputs.script_vectors[3] = [0.; 4];
+        inputs.vectors[3] = Vec4::ZERO;
         commands.entity(removed.entity).try_remove::<ActorEffects>();
     }
 }
@@ -106,15 +105,16 @@ fn update(
     >,
     rigs: Query<&ActorRig>,
 ) {
-    for (owner, children, wounds, visibility, mut effects, mut inputs) in &mut actors {
+    for (owner, children, wounds, visibility, mut effects, inputs) in &mut actors {
         if wounds.shattered {
             if let Some(effect) = effects.ice.take() {
                 commands.entity(effect).try_despawn();
             }
             effects.stop(&mut commands);
             if *visibility != Visibility::Hidden {
-                inputs.script_vectors[3] = [1., 1., 0., 0.];
-                inputs.script_available |= 1 << 3;
+                inputs
+                    .map_unchanged(|cue| &mut cue.vectors[3])
+                    .set_if_neq(Vec4::new(1., 1., 0., 0.));
             }
             continue;
         }
@@ -153,7 +153,7 @@ fn update(
                     },
                 ));
                 effects.fire = Some([torso, head, sound]);
-                let rate = 0.01 + 0.005 * (session.random() as f32 / u32::MAX as f32);
+                let rate = 0.01 + 0.005 * session.fraction();
                 effects.appearance = Some((Appearance::Burn(rate), 0.));
             }
         } else if wounds.burning <= 0. && effects.fire.is_some() {
@@ -201,10 +201,10 @@ fn update(
         }
         if let Some((appearance, age)) = effects.appearance
             && let Some(value) = appearance.sample(age)
-            && (inputs.script_vectors[3] != value || inputs.script_available & (1 << 3) == 0)
         {
-            inputs.script_vectors[3] = value;
-            inputs.script_available |= 1 << 3;
+            inputs
+                .map_unchanged(|cue| &mut cue.vectors[3])
+                .set_if_neq(value.into());
         }
     }
 }

@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import dxbc_to_wesl as dxbc
+from dxbc_to_wesl import registers
 from export_fx_shaders import disassemble
 
 
@@ -51,22 +52,11 @@ def name_hash(name):
 
 
 def named(entries, name):
-    choices = [e for e in entries if e.get("name", "").lower() == name.lower() or e.get("nameHash") == name_hash(name)]
+    key, hashed = name.lower(), name_hash(name)
+    choices = [e for e in entries if (e.get("name") or "").lower() == key or e.get("nameHash") == hashed]
     if len(choices) != 1:
         raise ValueError(f"Expected one {name} binding, found {len(choices)}")
     return choices[0]
-
-
-def registers(asm):
-    buffers = dict(re.findall(r"^//\s+([\w$]+)\s+cbuffer\s+\w+\s+\w+\s+cb(\d+)", asm, re.M))
-    for group, body in re.findall(r"// cbuffer ([\w$]+)\n(.*?)(?=// \})", asm, re.S):
-        if group not in buffers:
-            continue
-        for name, offset, size, tail in re.findall(
-            r"//\s+float\d?\s+(\w+);\s*// Offset:\s*(\d+) Size:\s*(\d+)(.*)", body
-        ):
-            if "unused" not in tail:
-                yield name, int(buffers[group]), int(offset) // 4, int(size) // 4
 
 
 class MapPort(dxbc.Port):
@@ -251,27 +241,7 @@ class MapPort(dxbc.Port):
             index, component, mask = spring.groups()
             phase = f"f32(bitcast<u32>(r{index}.{component})) * 0.3926990817"
             return f"sin(vec4<f32>({self.scene}.game_time.w + {phase}) + vec4<f32>(0.0, 1.57079633, 0.0, 3.14159265)).{mask}"
-        match = re.fullmatch(r"(-?)(\|?)(?:cb(\d+)\[(\d+)\]|v(\d+))(?:\.([xyzw]+))?(\|?)", arg)
-        if not match:
-            return super().operand(arg, integer)
-        neg, absolute, buffer, index, slot, swizzle, _ = match.groups()
-        if buffer:
-            if buffer == "0":
-                value = self.code_constants[int(index)]
-            else:
-                value = self.dynamic[int(buffer), int(index)]
-        elif self.stage == "vs":
-            semantic, number, _, _ = self.inputs[int(slot)]
-            value = self.fields[semantic, number]
-        else:
-            value = "input.position" if int(slot) == self.input_builtin else "input.v" + slot
-        if swizzle:
-            value = f"({value}).{swizzle.ljust(4, swizzle[-1])}"
-        if integer:
-            value = f"bitcast<vec4<i32>>({value})"
-        if absolute:
-            value = f"abs({value})"
-        return f"-({value})" if neg else value
+        return super().operand(arg, integer)
 
     def write(self, dest, expression):
         # Only authored 2D material reads use the renderer's mip-scale override.
@@ -281,7 +251,6 @@ class MapPort(dxbc.Port):
         if "textureSampleLevel(reflection_probe," in expression:
             level = expression.rsplit(", ", 1)[1][:-1]
             expression = expression.rsplit(", ", 1)[0] + f", probe_mip(surface_normal, {level}))"
-        before = self.temp
         guide = None
         opcode, args = self.instruction
         if self.stage == "vs":
@@ -301,20 +270,23 @@ class MapPort(dxbc.Port):
             if opcode == "mad" and "0.666667" in args[2] and "0.333333" in args[2]:
                 self.directional_uv = dest.split(".")[0] + ".zwzz"
             self.previous_square = args[0] if opcode == "mul" and args[0] == args[1] else None
-        super().write(dest, expression)
-        if sample and args[0] == self.directional_uv and args[1] == "t13.xyzw":
-            self.lines.append(f"    capture_primary_visibility(instruction_{before}.a);")
+        visibility = sample and args[0] == self.directional_uv and args[1] == "t13.xyzw"
+        occlusion = sample and sample[1] == self.occlusion_texture
+        diffuse = sample and sample[1] == self.albedo_texture and "diffuse" not in self.captured
+        value = super().write(dest, expression, capture=guide or visibility or occlusion or diffuse)
+        if visibility:
+            self.lines.append(f"    capture_primary_visibility({value}.a);")
             self.captured.add("visibility")
-        if sample and sample[1] == self.occlusion_texture:
+        if occlusion:
             # The lit omni and spot passes use red for the specular lobe.
             # Green is the independent reflection probe occlusion.
-            self.lines.append(f"    capture_specular_occlusion(instruction_{before}.r);")
+            self.lines.append(f"    capture_specular_occlusion({value}.r);")
         if guide and guide[0] == "reflectance":
-            self.lines.append(f"    capture_reflectance(instruction_{before}.{guide[1]});")
+            self.lines.append(f"    capture_reflectance({value}.{guide[1]});")
         elif guide:
-            self.lines.append(f"    {guide[0]} = instruction_{before}.{guide[1]};")
-        elif sample and sample[1] == self.albedo_texture and "diffuse" not in self.captured:
-            self.lines.append(f"    surface_diffuse = instruction_{before}.rgb * instruction_{before}.rgb;")
+            self.lines.append(f"    {guide[0]} = {value}.{guide[1]};")
+        elif diffuse:
+            self.lines.append(f"    surface_diffuse = {value}.rgb * {value}.rgb;")
 
 
 def vertex_fields(vs, family):
@@ -552,8 +524,19 @@ def validate(material, program):
     for group in program["constants"]:
         for constant in group:
             named(material["constants"], constant["name"])
-            if not 1 <= constant["width"] <= 4 - constant["offset"]:
+            offset, width = constant["offset"], constant["width"]
+            if type(offset) is not int or type(width) is not int or offset < 0 or not 1 <= width <= 4 - offset:
                 raise ValueError(f"Invalid constant {constant}")
+
+
+def native_families():
+    """Techsets selected directly by the native binder bypass map translation."""
+    files = [RENDERING / "material.rs", *(RENDERING / "material").glob("*.rs")]
+    families = {"mc_skycubemaphdr_1f117w7u"}
+    for path in files:
+        source = path.read_text(encoding="utf-8").partition("#[cfg(test)]")[0]
+        families.update(re.findall(r'"((?:mc|mlv|wpc|wc|lit)_[a-zA-Z0-9_]+)"', source))
+    return families
 
 
 def materials(assets):
@@ -575,14 +558,14 @@ def materials(assets):
     for path in sorted((assets / "model_export").rglob("*.native_model")):
         model = json.loads(path.read_bytes())
         models.update(surface["materialFile"] for lod in model["lods"] for surface in lod["surfaces"])
-    binder = (RENDERING / "material.rs").read_text(encoding="utf-8")
+    native = native_families()
     for model, files in ((False, names), (True, models)):
         for name in sorted(files):
             material = json.loads((assets / name).read_bytes())
             family = material["techniqueSet"]
             if multiplayer and material.get("cameraRegion") == "none":
                 continue
-            if family == "mc_skycubemaphdr_1f117w7u" or f'"{family}"' in binder:
+            if family in native:
                 continue
             yield family, name, model, material
 

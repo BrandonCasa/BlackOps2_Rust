@@ -462,14 +462,13 @@ fn execute(world: &mut World, action: Action) {
                     let query = spatial.get(world).expect("game physics is installed");
                     let pose = world.get::<Transform>(player).unwrap();
                     let collider = world.get::<Collider>(player).unwrap();
-                    let blocked = !query
-                        .shape_intersections(
-                            collider,
-                            pose.translation,
-                            pose.rotation,
-                            &crate::environment::player_solids([player]),
-                        )
-                        .is_empty();
+                    let blocked = !crate::environment::is_clear(
+                        &query,
+                        collider,
+                        pose.translation,
+                        pose.rotation,
+                        &crate::environment::player_solids([player]),
+                    );
                     let fallback = blocked.then(|| {
                         let height = world.get::<Player>(player).unwrap().height;
                         flight.origin.translation - Vec3::Y * height * 0.5
@@ -543,8 +542,7 @@ fn execute(world: &mut World, action: Action) {
                 .iter()
                 .map(|perk| perk.id.clone())
                 .collect();
-            if let Some(mut inventory) = world.get_mut::<crate::solo_revive::PerkInventory>(player)
-            {
+            if let Some(mut inventory) = world.get_mut::<crate::perks::PerkInventory>(player) {
                 inventory.owned.extend(perks);
             }
         }
@@ -623,7 +621,7 @@ fn execute(world: &mut World, action: Action) {
         }
         Action::Weapon(id) => {
             world.resource_scope(|world, game: Mut<crate::assets::GameDefinition>| {
-                if let Some(weapon) = game.content.weapons.iter().find(|weapon| weapon.id.0 == id)
+                if let Some(weapon) = game.content.weapon_named(&id)
                     && let Some(mut inventory) =
                         world.get_mut::<crate::weapons::WeaponInventory>(player)
                 {
@@ -717,24 +715,14 @@ fn menu_teleport_ends_falls_slides_and_grabs_without_reviving_the_player() {
 
 #[test]
 fn unlocking_every_zone_also_activates_the_village_plane_trigger() {
-    let mut game: crate::assets::GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     game.access = crate::origins::read(std::path::Path::new("gameplay/origins/zones.json"));
     let mut world = World::new();
     world.init_resource::<crate::access::ZoneAccess>();
     world.init_resource::<Cheats>();
     world.init_resource::<physics::PhysicsGun>();
     world.insert_resource(game);
-    world.spawn(Player {
-        yaw: 0.,
-        pitch: 0.,
-        velocity: Vec3::ZERO,
-        height: 1.8,
-        grounded: true,
-        crouched: false,
-        prone: false,
-        eye_height: 1.6,
-    });
+    world.spawn(crate::test_support::standing_player(1.8, 1.6));
     execute(&mut world, Action::Zones);
     execute(&mut world, Action::Zones);
     let access = world.resource::<crate::access::ZoneAccess>();
@@ -1066,16 +1054,7 @@ mod tests {
             ("Unlimited ammo".into(), Action::Ammo),
         ]);
         let world = app.world_mut();
-        world.spawn(Player {
-            yaw: 0.,
-            pitch: 0.,
-            velocity: Vec3::ZERO,
-            height: 1.8,
-            grounded: true,
-            crouched: false,
-            prone: false,
-            eye_height: 1.6,
-        });
+        world.spawn(crate::test_support::standing_player(1.8, 1.6));
         let search = one::<Search>(world);
         let list = one::<List>(world);
         assert_eq!(world.resource::<InputFocus>().get(), Some(search));

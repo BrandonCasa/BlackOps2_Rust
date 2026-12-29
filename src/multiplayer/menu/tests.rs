@@ -10,9 +10,7 @@ fn menu() -> Menu {
 
 fn press(menu: &mut Menu, command: MenuCommand) -> Option<Launch> {
     let mut controls = ControlSettings::default();
-    let launch = menu.run_command(command, &mut controls).unwrap();
-    menu.refresh(&controls);
-    launch
+    menu.run_command(&command, &mut controls).unwrap()
 }
 
 fn choose(menu: &mut Menu, label: &str) -> Option<Launch> {
@@ -64,7 +62,11 @@ fn browser_keeps_the_selected_host_in_view_as_pings_and_listings_change() {
     };
     let first_host = menu.rows.len();
     menu.set_rows(hosts(&menu));
-    menu.selected = first_host;
+    press(&mut menu, MenuCommand::Focus(first_host));
+    press(&mut menu, MenuCommand::Down);
+    assert_eq!(menu.rows[menu.selected].label, "127.0.0.1:4001");
+    press(&mut menu, MenuCommand::Up);
+    assert_eq!(menu.selected, first_host);
     let last = menu.rows.len() - 1;
     let mut rows = hosts(&menu);
     rows.swap(first_host, last);
@@ -153,13 +155,14 @@ fn gun_game_sets_are_specific_to_gun_game_and_reset_with_the_mode() {
 #[test]
 fn private_match_uses_the_selected_map_rules_and_bots() {
     let mut menu = menu();
-    let root = std::env::temp_dir().join(format!("mp-menu-{}", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
     let level = root.join("levels/mp_raid");
     fs::create_dir_all(&level).unwrap();
     for file in ["match.json", "world.json", "collision.bin"] {
         fs::write(level.join(file), []).unwrap();
     }
-    menu.lobby.root = root.clone();
+    menu.lobby.root = root;
     for choice in [
         "Multiplayer",
         "Private Match",
@@ -194,15 +197,9 @@ fn private_match_uses_the_selected_map_rules_and_bots() {
     assert!(config.host_lobby(false).unwrap().1.public);
     fs::remove_file(level.join("collision.bin")).unwrap();
     assert!(
-        menu.run_command(MenuCommand::Select, &mut ControlSettings::default())
+        menu.run_command(&MenuCommand::Select, &mut ControlSettings::default())
             .is_err()
     );
-    for file in ["match.json", "world.json"] {
-        fs::remove_file(level.join(file)).unwrap();
-    }
-    fs::remove_dir(level).unwrap();
-    fs::remove_dir(root.join("levels")).unwrap();
-    fs::remove_dir(root).unwrap();
 }
 
 #[test]
@@ -317,7 +314,7 @@ fn class_name_is_part_of_the_uncommitted_draft() {
     press(&mut menu, MenuCommand::Clear);
     press(&mut menu, MenuCommand::Text("Custom 2".into()));
     assert!(
-        menu.run_command(MenuCommand::Select, &mut ControlSettings::default())
+        menu.run_command(&MenuCommand::Select, &mut ControlSettings::default())
             .is_err()
     );
     press(&mut menu, MenuCommand::Clear);
@@ -347,7 +344,7 @@ fn class_changes_only_apply_after_validation() {
     menu.draft.wildcards.push("invalid".to_string());
     press(&mut menu, MenuCommand::Focus(0));
     assert!(
-        menu.run_command(MenuCommand::Select, &mut ControlSettings::default())
+        menu.run_command(&MenuCommand::Select, &mut ControlSettings::default())
             .is_err()
     );
     assert_eq!(menu.player.current(), &original);
@@ -373,11 +370,11 @@ fn pause_commands_apply_the_field_of_view_and_class_to_the_match() {
         command(app, MenuCommand::Select);
     }
     let mut app = App::new();
+    settings::install(&mut app, None);
     app.add_message::<MenuCommand>()
         .add_message::<Launch>()
         .init_resource::<InputBlocked>()
         .init_resource::<MatchConfig>()
-        .init_resource::<ControlSettings>()
         .insert_resource(Menu::new(PathBuf::new(), true, false, None))
         .add_systems(Update, apply);
     command(&mut app, MenuCommand::Back);
@@ -421,4 +418,19 @@ fn navigation_wraps_and_escape_cancels_captured_text() {
     press(&mut menu, MenuCommand::Back);
     assert_eq!(menu.player.name, "Player");
     assert_eq!(menu.page, Page::Options);
+}
+
+#[test]
+fn pasted_text_respects_the_character_and_utf8_byte_limits() {
+    let mut menu = menu();
+    menu.start_edit(Field::Name);
+    press(&mut menu, MenuCommand::Clear);
+    press(&mut menu, MenuCommand::Text("é\t".repeat(200)));
+    press(&mut menu, MenuCommand::Select);
+    assert_eq!(menu.player.name, "é".repeat(network::MAX_NAME));
+    menu.start_edit(Field::Password);
+    press(&mut menu, MenuCommand::Text("鍵".repeat(200)));
+    press(&mut menu, MenuCommand::Text("ab".into()));
+    press(&mut menu, MenuCommand::Select);
+    assert_eq!(menu.lobby.password, "鍵".repeat(42) + "ab");
 }

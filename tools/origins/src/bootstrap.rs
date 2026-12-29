@@ -151,7 +151,7 @@ pub(super) fn vendor(root: &Path, engine: &Path) -> Result<()> {
         &vendor.join("origins_dlss/src"),
     )?;
     run(git(engine).arg("apply").arg(&patch))?;
-    replace(&stamp, expected.as_bytes())
+    replace(&stamp, expected.as_bytes()).with_context(|| format!("writing {}", stamp.display()))
 }
 
 fn verified_download(

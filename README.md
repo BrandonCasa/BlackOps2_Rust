@@ -104,19 +104,44 @@ renderer declarations from `tools/map_shaders.py` before its program body.
 The exporter compares the generated code and effects bindings with Git.
 After changing the translator, regenerate all three sets with `tools/map_shaders.py`
 and refresh the tracked programs with `python tools/track_map_shaders.py --write`.
-Run it without `--write` to check the three staged sets.
+Run it without `--write` to check the three staged sets. For a staged multiplayer
+map, use `python tools/track_map_shaders.py --multiplayer mp_raid` with its zone name.
 
 After changing shared shader declarations or tracked programs, run a full export
 for any maps already staged. `-GameplayOnly` leaves the graphics files unchanged.
-To check the native shaders and all tracked map programs without a game install,
-put Python on your PATH and run the following from the repository root.
+
+### Testing from the checkout
+
+After [setup](#setup), run these checks from the repository root. The standalone
+library uses the checked-in gameplay fixtures. The build-tool suite covers asset
+staging and editor setup. Both can run without a local game export.
 
 ```powershell
+cargo test --locked --lib --features dev-tools
+cargo test --locked --manifest-path tools/origins/Cargo.toml
 cargo test --locked --no-default-features --test shaders -- --include-ignored
 python -m unittest discover -s tools
+python -m unittest discover -s tools/ee_validator
+python -m unittest discover -s tools/mp_validator
 ```
 
-To run one complete assisted route, use a standalone dev-tools build.
+`--include-ignored` on the shader suite compiles the full tracked catalog.
+With all four Zombies maps exported, run the library command with
+`-- --ignored load_each_zombie_world` appended to check each world's lighting
+and brush data. The Python checks for exported world and arsenal files skip
+automatically when those files are absent.
+
+For end-to-end checks without exports, build the standalone executable and run
+the [arena scenarios](tools/mp_validator/README.md). These use a generated floor
+and loopback clients. Each run writes `results.json` in a timestamped directory
+under `target/reports/mp/`.
+
+```powershell
+cargo build --locked --features dev-tools --bin origins
+python tools/mp_validator/runner.py --arena
+```
+
+To run a complete assisted route on an exported map, use the same build.
 
 ```powershell
 python tools/ee_validator/run.py --map dierise --side maxis --until finale --background --quit

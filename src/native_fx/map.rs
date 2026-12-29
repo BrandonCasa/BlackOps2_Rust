@@ -26,6 +26,7 @@ impl Exploders {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 pub(super) struct MapEffect {
     name: String,
@@ -60,7 +61,7 @@ fn play(commands: &mut Commands, placement: &MapEffect) -> Entity {
             .entity(entity)
             .entry::<Emitter>()
             .and_modify(move |mut emitter| {
-                emitter.elapsed = -start;
+                emitter.elapsed_ms = -f64::from(start * 1000.);
                 if scheduled {
                     emitter.start_ms = Some((start * 1000.) as i32 as u32);
                 }
@@ -145,9 +146,8 @@ pub(super) fn activate(
 #[test]
 fn repeated_triggers_preserve_group_delays_and_are_independent_of_persistent_groups() {
     use bevy::ecs::system::RunSystemOnce;
-    use std::path::Path;
-    let game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let mut catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/fx_catalog.json"));
+    let game = crate::test_support::GAME.clone();
+    let mut catalog = crate::test_support::FX.clone();
     catalog.map_effects.truncate(1);
     catalog.map_effects[0].exploder = Some(902);
     catalog.map_effects[0].start_time = 1.7;
@@ -167,7 +167,7 @@ fn repeated_triggers_preserve_group_delays_and_are_independent_of_persistent_gro
     let world = app.world_mut();
     let mut emitters = world.query::<&Emitter>();
     assert_eq!(emitters.iter(world).count(), 3);
-    assert!(emitters.iter(world).all(|e| e.elapsed == -1.7));
+    assert!(emitters.iter(world).all(|e| e.elapsed_ms == -1700.));
     world.resource_mut::<Exploders>().set(902, false);
     app.update();
     let world = app.world_mut();
@@ -177,10 +177,9 @@ fn repeated_triggers_preserve_group_delays_and_are_independent_of_persistent_gro
 #[test]
 fn reloading_a_map_reactivates_generator_effects() {
     use bevy::ecs::system::RunSystemOnce;
-    use std::path::Path;
 
-    let game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let mut catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/fx_catalog.json"));
+    let game = crate::test_support::GAME.clone();
+    let mut catalog = crate::test_support::FX.clone();
     catalog.map_effects.retain(|fx| fx.exploder == Some(5001));
 
     let mut app = App::new();

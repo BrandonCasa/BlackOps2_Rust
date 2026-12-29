@@ -13,8 +13,8 @@ pub(crate) struct GridDefinition {
     sun_primary_light_index: u8,
     raw_row_data_size: usize,
     entry_count: usize,
-    pub coeff_count: usize,
-    pub coefficients_file: String,
+    coeff_count: usize,
+    coefficients_file: String,
     color_count: usize,
     sky_grid_volume_count: usize,
     row_data_start_file: String,
@@ -60,39 +60,84 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
 }
 
 impl GridDefinition {
-    pub(crate) fn load(self, root: &Path) -> LightGrid {
-        assert!(self.row_axis < 2 && self.col_axis < 2 && self.row_axis != self.col_axis);
-        assert!(self.offset.is_finite() && self.mins.iter().zip(self.maxs).all(|(&a, b)| a <= b));
-        assert!(self.coeff_count > 0 && self.color_count == 0);
-        let read = |path: &str, size: usize| {
-            let bytes = std::fs::read(root.join(path))
-                .unwrap_or_else(|e| panic!("Read original light grid {path}: {e}"));
-            assert_eq!(bytes.len(), size, "Original light-grid stream {path}");
-            bytes
+    pub(crate) fn load(
+        self,
+        root: &Path,
+        primary_count: usize,
+        world_sun: u32,
+    ) -> Result<super::model_lighting::ModelLightingSource, String> {
+        require_export!(
+            self.row_axis < 2
+                && self.col_axis < 2
+                && self.row_axis != self.col_axis
+                && self.offset.is_finite()
+                && self.mins.iter().zip(self.maxs).all(|(&a, b)| a <= b),
+            "Invalid light-grid dimensions"
+        );
+        require_export!(
+            self.coeff_count > 0 && self.color_count == 0,
+            "Expected compressed light-grid coefficients"
+        );
+        // Particle lighting reads a ComWorld light unless the grid marks ambient
+        // (0), sky (255) or the GfxWorld sun override. Check volumes and fallback too.
+        let check_light = |index: u8| {
+            require_export!(
+                matches!(index, 0 | 255)
+                    || u32::from(index) == world_sun
+                    || usize::from(index) < primary_count,
+                "Light-grid primary light {index} out of range ({primary_count} lights)"
+            );
+            Ok(())
         };
+        check_light(self.sun_primary_light_index)?;
+        let read = |path: &str, count: usize, stride: usize| {
+            let bytes = crate::origins::read_bytes(&root.join(path))?;
+            require_export!(
+                count.checked_mul(stride) == Some(bytes.len()),
+                "Invalid light-grid length for {path}"
+            );
+            Ok(bytes)
+        };
+        let coefficients = super::lighting::LightingCoefficients::from_bytes(
+            read(&self.coefficients_file, self.coeff_count, 54)?
+                .as_chunks::<54>()
+                .0,
+        );
         let rows = read(
             &self.row_data_start_file,
-            (usize::from(self.maxs[self.row_axis] - self.mins[self.row_axis]) + 1) * 2,
-        )
-        .chunks_exact(2)
-        .map(|b| u16_at(b, 0))
+            usize::from(self.maxs[self.row_axis] - self.mins[self.row_axis]) + 1,
+            2,
+        )?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&bytes| u16::from_le_bytes(bytes))
         .collect();
-        let raw = read(&self.raw_row_data_file, self.raw_row_data_size);
+        let raw = read(&self.raw_row_data_file, self.raw_row_data_size, 1)?;
         let entry = |b: &[u8]| {
             let e = Entry {
                 coefficient: u16_at(b, 0),
                 light: b[2],
                 visibility: b[3],
             };
-            assert!(usize::from(e.coefficient) < self.coeff_count);
-            e
+            require_export!(
+                usize::from(e.coefficient) < self.coeff_count,
+                "Light-grid coefficient index {} out of range",
+                e.coefficient
+            );
+            check_light(e.light)?;
+            Ok(e)
         };
-        let entries = read(&self.entries_file, self.entry_count * 4)
-            .chunks_exact(4)
-            .map(entry)
-            .collect();
-        let sky = read(&self.sky_grid_volumes_file, self.sky_grid_volume_count * 40)
-            .chunks_exact(40)
+        let entries = read(&self.entries_file, self.entry_count, 4)?
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| entry(bytes))
+            .collect::<Result<_, _>>()?;
+        let sky = read(&self.sky_grid_volumes_file, self.sky_grid_volume_count, 40)?
+            .as_chunks::<40>()
+            .0
+            .iter()
             .map(|b| {
                 let vector = |at| {
                     Vec3::from_array(std::array::from_fn(|i| {
@@ -101,14 +146,17 @@ impl GridDefinition {
                 };
                 let min = vector(0);
                 let max = vector(12);
-                assert!(min.is_finite() && max.is_finite() && min.cmple(max).all());
-                SkyVolume {
+                require_export!(
+                    min.is_finite() && max.is_finite() && min.cmple(max).all(),
+                    "Invalid sky light volume bounds"
+                );
+                Ok(SkyVolume {
                     min,
                     max,
-                    entry: entry(&b[36..40]),
-                }
+                    entry: entry(&b[36..40])?,
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let grid = LightGrid {
             definition: self,
             rows,
@@ -116,40 +164,54 @@ impl GridDefinition {
             entries,
             sky,
         };
-        grid.validate_rows();
-        grid
+        grid.validate_rows()?;
+        Ok(super::model_lighting::ModelLightingSource {
+            coefficients: coefficients.into(),
+            grid: grid.into(),
+        })
     }
 }
 
 impl LightGrid {
-    fn validate_rows(&self) {
+    fn validate_rows(&self) -> Result<(), String> {
         for &row in &self.rows {
             if row == u16::MAX {
                 continue;
             }
             let mut at = usize::from(row) * 4;
+            require_export!(
+                at + 12 <= self.raw.len(),
+                "Truncated light-grid header at row {row}"
+            );
             let width = u32::from(u16_at(&self.raw, at + 2));
             let height = u16_at(&self.raw, at + 6);
             let mut first = u32_at(&self.raw, at + 8) as usize;
             at += 12;
             let mut covered = 0;
             while covered < width {
+                require_export!(at + 2 <= self.raw.len(), "Truncated light-grid run at {at}");
                 let count = u32::from(self.raw[at]);
                 let samples = usize::from(self.raw[at + 1]);
-                assert!(
-                    count > 0 && covered + count <= width,
-                    "Original light-grid run width"
+                let next = at + self.run_stride(at, height);
+                require_export!(
+                    count > 0 && covered + count <= width && next <= self.raw.len(),
+                    "Invalid light-grid run at {at}"
                 );
                 if samples > 0 {
-                    let start = self.height_offset(at, height);
-                    assert!(start + samples as u32 <= u32::from(height));
-                    assert!(first + count as usize * samples <= self.entries.len());
+                    first = first
+                        .checked_add(count as usize * samples)
+                        .ok_or("Light-grid entry count overflow")?;
+                    require_export!(
+                        self.height_offset(at, height) + samples as u32 <= u32::from(height)
+                            && first <= self.entries.len(),
+                        "Invalid light-grid samples at {at}"
+                    );
                 }
                 covered += count;
-                first += count as usize * samples;
-                at += self.run_stride(at, height);
+                at = next;
             }
         }
+        Ok(())
     }
 
     fn height_offset(&self, at: usize, height: u16) -> u32 {
@@ -273,7 +335,7 @@ impl LightGrid {
             e * r,
             z * c * r,
         ];
-        let mut fallback = 1;
+        let mut fallback = u16::from(self.definition.coeff_count > 1);
         let low = self.row_corners(cell, &mut fallback);
         cell[row] = cell[row].wrapping_add(1);
         let high = self.row_corners(cell, &mut fallback);
@@ -361,5 +423,71 @@ impl LightGrid {
             coefficient.1 *= scale;
         }
         output
+    }
+}
+
+#[test]
+fn compressed_rows_validate_short_and_tall_runs_before_sampling() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let write = |name: &str, bytes: &[u8]| std::fs::write(root.join(name), bytes).unwrap();
+    write("coeff", &[0; 54]);
+    write("rows", &[0, 0]);
+    write("samples", &[0, 0, 7, 127]);
+    write("sky", &[]);
+    let load = |raw: &[u8]| {
+        write("raw", raw);
+        GridDefinition {
+            mins: [4096, 4096, 2048],
+            maxs: [4096, 4097, 2304],
+            row_axis: 0,
+            col_axis: 1,
+            offset: 0.,
+            sun_primary_light_index: 3,
+            raw_row_data_size: raw.len(),
+            entry_count: 1,
+            coeff_count: 1,
+            coefficients_file: "coeff".into(),
+            color_count: 0,
+            sky_grid_volume_count: 0,
+            row_data_start_file: "rows".into(),
+            raw_row_data_file: "raw".into(),
+            entries_file: "samples".into(),
+            sky_grid_volumes_file: "sky".into(),
+        }
+        .load(root, 8, 12)
+    };
+    for height in [1u16, 255, 256] {
+        let mut raw = vec![0, 16, 2, 0, 0, 8];
+        raw.extend(height.to_le_bytes());
+        raw.extend([0, 0, 0, 0, 1, 1, 0]);
+        if height > 255 {
+            raw.push(0);
+        }
+        raw.extend([1, 0]);
+        for end in 0..raw.len() {
+            assert!(
+                load(&raw[..end]).is_err(),
+                "Accepted {end} bytes for height {height}"
+            );
+        }
+        let grid = load(&raw).unwrap().grid;
+        let sample = grid.sample(Vec3::ZERO);
+        assert_eq!(sample.primary_light, 7);
+        assert_eq!(sample.visibility, 127. / 255.);
+        let outside = grid.sample(Vec3::splat(8192.));
+        assert_eq!(outside.primary_light, 3);
+        assert_eq!(outside.coefficients[0], (0, 1.));
+        for light in [0, 255, 12] {
+            write("samples", &[0, 0, light, 127]);
+            load(&raw).unwrap();
+        }
+        write("samples", &[0, 0, 8, 127]);
+        assert!(load(&raw).err().unwrap().contains("primary light 8"));
+        write("samples", &[0, 0, 7, 127]);
+        raw[13] = 2;
+        assert!(load(&raw).is_err());
+        raw[12] = 0;
+        assert!(load(&raw).is_err());
     }
 }

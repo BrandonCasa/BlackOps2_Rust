@@ -6,15 +6,78 @@ use crate::{
     life::{LifeState, Vitality},
     origins::{PerkDefinition, PerkId, WeaponAnimation, WeaponId},
     player::Player,
-    solo_revive::PerkInventory,
+    solo_revive::SoloReviveProfile,
     weapons::WeaponInventory,
 };
 use bevy::prelude::*;
+use std::collections::BTreeSet;
 mod machines;
 mod vendors;
 pub(crate) use machines::{PerkMachine, bind_machines};
 pub(crate) use vendors::grant_random_perk;
 pub(crate) use vendors::interact as vendors_interaction;
+
+#[derive(Component, Default)]
+pub struct PerkInventory {
+    pub owned: BTreeSet<PerkId>,
+    pub solo_purchases: u32,
+    pub earned_slots: u32,
+}
+impl PerkInventory {
+    pub fn purchase_limit(&self) -> usize {
+        (4 + self.earned_slots.min(4)) as usize
+    }
+    pub fn can_buy_solo(&self, profile: &SoloReviveProfile) -> Result<(), InteractionRejection> {
+        if self.owned.contains(&profile.perk) {
+            return Err(InteractionRejection::Duplicate);
+        }
+        if self.solo_purchases >= profile.maximum_purchases {
+            return Err(InteractionRejection::Unavailable);
+        }
+        Ok(())
+    }
+    pub fn buy_solo(&mut self, profile: &SoloReviveProfile) -> Result<(), InteractionRejection> {
+        self.can_buy_solo(profile)?;
+        self.owned.insert(profile.perk.clone());
+        self.solo_purchases += 1;
+        Ok(())
+    }
+
+    // Effects are applied in the catalog's order, including simultaneous grants.
+    pub(crate) fn effects<'a>(
+        &'a self,
+        game: &'a GameDefinition,
+    ) -> impl Iterator<Item = &'a PerkDefinition> {
+        game.content
+            .perks
+            .iter()
+            .filter(|perk| self.owned.contains(&perk.id))
+    }
+
+    pub(crate) fn maximum_health(&self, game: &GameDefinition) -> u32 {
+        self.effects(game)
+            .filter_map(|perk| perk.maximum_health)
+            .max()
+            .unwrap_or(game.player_health.maximum)
+    }
+
+    pub(crate) fn apply_to_weapons(&self, game: &GameDefinition, inventory: &mut WeaponInventory) {
+        let mut reload = 1_f32;
+        let mut firing = crate::origins::content::PerkFiringDefinition::default();
+        for perk in self.effects(game) {
+            if let Some(scale) = perk.reload_duration_scale {
+                reload = reload.min(scale);
+            }
+            if let Some(p) = perk.firing {
+                firing.interval_scale = firing.interval_scale.min(p.interval_scale);
+                firing.bullet_copies = firing.bullet_copies.max(p.bullet_copies);
+                firing.hip_spread_scale = firing.hip_spread_scale.min(p.hip_spread_scale);
+            }
+        }
+        inventory.set_reload_duration_scale(reload);
+        inventory.firing = firing;
+    }
+}
 
 pub(crate) fn music(id: &PerkId) -> Option<&'static str> {
     Some(match id.0.as_str() {
@@ -104,58 +167,45 @@ impl PerkDrinking {
         }
     }
 }
-#[derive(Resource, Default)]
-pub struct PerkEvidence {
-    pub events: Vec<serde_json::Value>,
-}
-impl PerkEvidence {
-    fn record(&mut self, event: serde_json::Value) {
-        if self.events.len() < 128 {
-            self.events.push(event);
-        }
-    }
-}
 pub struct PerkPlugin;
 impl Plugin for PerkPlugin {
     fn build(&self, app: &mut App) {
         if crate::maps::is_origins(app) {
             app.add_plugins(vendors::VendorPlugin);
         }
-        app.init_resource::<PerkEvidence>()
-            .init_resource::<FiringEvidence>()
-            .add_systems(
-                Update,
-                machines::update.run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
-                tick.in_set(GameStep::Interactions)
-                    .before(crate::interactions::interact)
-                    .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
-                (update_maximum, update_inventory)
-                    .in_set(GameStep::Interactions)
-                    .after(tick)
-                    .before(crate::interactions::interact)
-                    .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
-                (update_maximum, update_inventory)
-                    .in_set(GameStep::PlayerLife)
-                    .after(crate::solo_revive::finish)
-                    .before(crate::player_health::HealthUpdate)
-                    .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
-                cancel
-                    .in_set(GameStep::PlayerLife)
-                    .before(crate::solo_revive::finish)
-                    .run_if(in_state(GameState::Playing)),
-            );
+        app.add_systems(
+            Update,
+            machines::update.run_if(in_state(GameState::Playing)),
+        )
+        .add_systems(
+            FixedUpdate,
+            tick.in_set(GameStep::Interactions)
+                .before(crate::interactions::interact)
+                .run_if(in_state(GameState::Playing)),
+        )
+        .add_systems(
+            FixedUpdate,
+            (update_maximum, update_inventory)
+                .in_set(GameStep::Interactions)
+                .after(tick)
+                .before(crate::interactions::interact)
+                .run_if(in_state(GameState::Playing)),
+        )
+        .add_systems(
+            FixedUpdate,
+            (update_maximum, update_inventory)
+                .in_set(GameStep::PlayerLife)
+                .after(crate::solo_revive::finish)
+                .before(crate::player_health::HealthUpdate)
+                .run_if(in_state(GameState::Playing)),
+        )
+        .add_systems(
+            FixedUpdate,
+            cancel
+                .in_set(GameStep::PlayerLife)
+                .before(crate::solo_revive::finish)
+                .run_if(in_state(GameState::Playing)),
+        );
     }
 }
 fn tick(
@@ -172,14 +222,10 @@ fn tick(
         ),
         With<Player>,
     >,
-    mut evidence: ResMut<PerkEvidence>,
 ) {
     for (owner, health, mut drink, mut perks, mut inventory) in &mut players {
         if health.state() != LifeState::Standing {
             continue;
-        }
-        if drink.elapsed == 0. {
-            evidence.record(serde_json::json!({"event":"drink_started","owner":owner.to_bits(),"perk":drink.perk.0,"seconds":drink.duration,"activation_at":drink.activation_at}));
         }
         drink.elapsed += time.delta_secs();
         drink.remaining = (drink.remaining - time.delta_secs()).max(0.);
@@ -188,16 +234,13 @@ fn tick(
                 perks.buy_solo(&game.solo_revive).is_ok()
             } else {
                 game.content
-                    .perks
-                    .iter()
-                    .any(|p| p.id == drink.perk && p.has_supported_effect())
+                    .perk(&drink.perk)
+                    .is_some_and(PerkDefinition::has_supported_effect)
                     && perks.owned.insert(drink.perk.clone())
             };
             if accepted {
                 drink.activated = true;
-                evidence.record(serde_json::json!({"event":"perk_activated","owner":owner.to_bits(),"perk":drink.perk.0,"seconds":drink.elapsed,"purchases":perks.solo_purchases}));
             } else {
-                evidence.record(serde_json::json!({"event":"activation_rejected","owner":owner.to_bits(),"perk":drink.perk.0}));
                 commands.entity(owner).remove::<PerkDrinking>();
                 continue;
             }
@@ -218,7 +261,6 @@ fn tick(
             }
             DrinkPhase::Returning => {
                 inventory.cancel_action();
-                evidence.record(serde_json::json!({"event":"drink_finished","owner":owner.to_bits(),"perk":drink.perk.0,"seconds":drink.elapsed}));
                 commands.entity(owner).remove::<PerkDrinking>();
             }
         }
@@ -227,75 +269,60 @@ fn tick(
 fn update_maximum(
     game: Res<GameDefinition>,
     mut players: Query<(Entity, &PerkInventory, &mut Vitality), With<Player>>,
-    mut evidence: ResMut<PerkEvidence>,
 ) {
     for (owner, perks, mut health) in &mut players {
-        let maximum = game
-            .content
-            .perks
-            .iter()
-            .filter(|p| perks.owned.contains(&p.id))
-            .filter_map(|p| p.maximum_health)
-            .max()
-            .unwrap_or(game.player_health.maximum);
-        if health.maximum() != maximum {
-            let before = health.maximum();
-            match health.set_human_maximum(maximum) {
-                Ok(()) => evidence.record(serde_json::json!({"event":"maximum_changed","owner":owner.to_bits(),"before":before,"maximum":maximum,"current":health.current(),"state":format!("{:?}",health.state())})),
-                Err(error) => error!("Perk maximum rejected for {owner:?}: {error}"),
-            }
+        let maximum = perks.maximum_health(&game);
+        if health.maximum() != maximum
+            && let Err(error) = health.set_human_maximum(maximum)
+        {
+            error!("Perk maximum rejected for {owner:?}: {error}");
         }
     }
 }
 fn update_inventory(
     game: Res<GameDefinition>,
-    mut players: Query<(Entity, &PerkInventory, &mut WeaponInventory), With<Player>>,
-    mut evidence: ResMut<PerkEvidence>,
+    mut players: Query<(&PerkInventory, &mut WeaponInventory), With<Player>>,
 ) {
-    for (owner, perks, mut inventory) in &mut players {
-        let enabled = game
-            .content
-            .perks
-            .iter()
-            .any(|p| p.third_weapon && perks.owned.contains(&p.id));
+    for (perks, mut inventory) in &mut players {
+        let enabled = perks.effects(&game).any(|p| p.third_weapon);
         if inventory.capacity() != 4 && (inventory.capacity() == 3) != enabled {
-            let removed = inventory.set_third_slot(enabled, &game.content.weapons);
-            evidence.record(serde_json::json!({"event":"weapon_capacity_changed","owner":owner.to_bits(),"capacity":inventory.capacity(),"removed":removed.map(|w|w.definition.0)}));
+            inventory.set_third_slot(enabled, &game.content.weapons);
         }
     }
 }
-fn cancel(
-    mut commands: Commands,
-    players: Query<(Entity, &Vitality, &PerkDrinking), With<Player>>,
-    mut evidence: ResMut<PerkEvidence>,
-) {
-    for (owner, health, drink) in &players {
+fn cancel(mut commands: Commands, players: Query<(Entity, &Vitality), With<PerkDrinking>>) {
+    for (owner, health) in &players {
         if health.state() != LifeState::Standing {
-            evidence.record(serde_json::json!({"event":"drink_cancelled","owner":owner.to_bits(),"perk":drink.perk.0,"activated":drink.activated,"seconds":drink.elapsed}));
             commands.entity(owner).remove::<PerkDrinking>();
         }
     }
 }
 
-pub fn firing_modifiers(
-    perks: &PerkInventory,
-    game: &GameDefinition,
-) -> crate::origins::content::PerkFiringDefinition {
-    let mut result = crate::origins::content::PerkFiringDefinition::default();
-    for p in game
-        .content
-        .perks
-        .iter()
-        .filter(|p| perks.owned.contains(&p.id))
-        .filter_map(|p| p.firing)
+#[test]
+fn losing_perks_resets_all_weapon_and_health_modifiers() {
+    let game = &crate::test_support::GAME;
+    let mut inventory = WeaponInventory::default();
+    let mut perks = PerkInventory {
+        owned: [
+            "perk.juggernog",
+            "perk.speed_cola",
+            "perk.double_tap",
+            "perk.deadshot",
+        ]
+        .map(|id| PerkId(id.into()))
+        .into(),
+        ..default()
+    };
+
+    for (health, reload, interval, copies, spread) in
+        [(250, 0.5, 0.75, 2, 0.65), (100, 1., 1., 1, 1.)]
     {
-        result.interval_scale = result.interval_scale.min(p.interval_scale);
-        result.bullet_copies = result.bullet_copies.max(p.bullet_copies);
-        result.hip_spread_scale = result.hip_spread_scale.min(p.hip_spread_scale);
+        perks.apply_to_weapons(game, &mut inventory);
+        assert_eq!(perks.maximum_health(game), health);
+        assert_eq!(inventory.reload_duration_scale(), reload);
+        assert_eq!(inventory.firing.interval_scale, interval);
+        assert_eq!(inventory.firing.bullet_copies, copies);
+        assert_eq!(inventory.firing.hip_spread_scale, spread);
+        perks.owned.clear();
     }
-    result
-}
-#[derive(Resource, Default)]
-pub struct FiringEvidence {
-    pub shots: Vec<serde_json::Value>,
 }

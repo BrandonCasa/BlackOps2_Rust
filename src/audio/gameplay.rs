@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     assets::SOURCE_UNIT_METERS,
+    environment::triggers::{ListenerContacts, SoundSensor, scan_listener},
     gameplay::{GameStep, Session},
     life::{LifeState, Vitality},
     origins::EnemyAnimation,
@@ -167,7 +168,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             FixedUpdate,
             trigger_audio
-                .after(GameStep::Rounds)
+                .after(scan_listener)
                 .run_if(in_state(GameState::Playing)),
         );
     app.init_resource::<AudioState>().add_systems(
@@ -228,7 +229,7 @@ struct TriggerAudio {
     background_poll: BTreeMap<Entity, f32>,
     background_sample: f32,
     background_selected: String,
-    background_pending: Option<(String, f32)>,
+    background_pending: Option<f32>,
     background_sound: Option<Entity>,
     maelstrom_until: f32,
     maelstrom_poll: f32,
@@ -255,12 +256,7 @@ fn trigger_sound(
     let Ok(trigger) = triggers.get(event.trigger) else {
         return;
     };
-    let Some(source) = game
-        .environment
-        .triggers
-        .iter()
-        .find(|source| source.id == trigger.0)
-    else {
+    let Some(source) = game.environment.trigger(&trigger.0) else {
         return;
     };
     if source
@@ -273,16 +269,12 @@ fn trigger_sound(
         state.maelstrom_poll = state.clock + 0.1;
         state.maelstrom_until = state.clock + 2.;
         if state.maelstrom_sound.is_none() {
-            let entity = emit_loop(
+            let entity = fade_in_loop(
                 &mut commands,
                 "amb_maelstrom",
                 SoundSource::World(Vec3::ZERO),
+                3.,
             );
-            commands.entity(entity).insert(SoundFade {
-                remaining: 3.,
-                duration: 3.,
-                out: false,
-            });
             state.maelstrom_sound = Some(entity);
         }
     }
@@ -333,29 +325,28 @@ fn trigger_sound(
 fn trigger_audio(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    game: Res<GameDefinition>,
     mut state: ResMut<TriggerAudio>,
     mut music: ResMut<MusicOverride>,
     quest: Res<crate::quests::MainQuest>,
-    spatial: SpatialQuery,
-    players: Query<(Entity, &Transform, &Collider), With<Player>>,
+    contacts: Res<ListenerContacts>,
+    players: Query<Entity, With<Player>>,
     triggers: Query<(
-        &crate::environment::triggers::MapTrigger,
+        &SoundSensor,
         &Transform,
         &crate::environment::triggers::TriggerState,
     )>,
 ) {
     state.clock += time.delta_secs();
     let now = state.clock;
-    if let Some((entity, until)) = state.stinger {
-        if now >= until {
-            if music.0 == Some(entity) {
-                music.0 = None;
-            }
-            if now >= until + 0.05 {
-                commands.entity(entity).try_despawn();
-                state.stinger = None;
-            }
+    if let Some((entity, until)) = state.stinger
+        && now >= until
+    {
+        if music.0 == Some(entity) {
+            music.0 = None;
+        }
+        if now >= until + 0.05 {
+            commands.entity(entity).try_despawn();
+            state.stinger = None;
         }
     }
     if now >= state.maelstrom_until
@@ -363,127 +354,92 @@ fn trigger_audio(
     {
         fade_out(&mut commands, entity, 3.);
     }
-    let Ok((player, pose, collider)) = players.single() else {
+    let Ok(player) = players.single() else {
         return;
     };
-    let touching = spatial.shape_intersections(
-        collider,
-        pose.translation,
-        pose.rotation,
-        &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
-    );
+    let touching = &contacts.0;
     if now >= state.capture_poll {
         state.capture_poll = now + 0.1;
         if state
             .capture
             .is_some_and(|(trigger, owner)| owner != player || !touching.contains(&trigger))
         {
-            if let Some((trigger, _)) = state.capture.take() {
-                if let Ok((_, location, _)) = triggers.get(trigger) {
-                    emit(
-                        &mut commands,
-                        "zmb_zone_plate_up",
-                        SoundSource::World(location.translation),
-                    );
-                }
+            if let Some((trigger, _)) = state.capture.take()
+                && let Ok((_, location, _)) = triggers.get(trigger)
+            {
+                emit(
+                    &mut commands,
+                    "zmb_zone_plate_up",
+                    SoundSource::World(location.translation),
+                );
             }
             if let Some(entity) = state.capture_sound.take() {
                 fade_out(&mut commands, entity, 1.);
             }
         }
     }
-    for entity in &touching {
-        let capture = (|| {
-            let (trigger, location, trigger_state) = triggers.get(*entity).ok()?;
-            let source = game
-                .environment
-                .triggers
-                .iter()
-                .find(|source| source.id == trigger.0)?;
-            (trigger_state.enabled
-                && source
-                    .source
-                    .get("targetname")
-                    .is_some_and(|name| name == "sndCaptureZone"))
-            .then_some(location.translation)
-        })();
-        if let Some(location) = capture {
-            if state
-                .capture_enter_poll
-                .get(entity)
-                .is_some_and(|next| now < *next)
-            {
-                continue;
-            }
-            state.capture_enter_poll.insert(*entity, now + 0.05);
-            if state.capture.is_none() {
-                emit(
-                    &mut commands,
-                    "zmb_zone_plate_down",
-                    SoundSource::World(location),
-                );
-                let sound = emit_loop(
-                    &mut commands,
-                    "zmb_zone_plate_loop",
-                    SoundSource::World(location),
-                );
-                commands.entity(sound).insert(SoundFade {
-                    remaining: 2.,
-                    duration: 2.,
-                    out: false,
-                });
-                state.capture = Some((*entity, player));
-                state.capture_poll = now + 0.1;
-                state.capture_sound = Some(sound);
-            }
-        }
-    }
-    for entity in &touching {
-        let Ok((trigger, _, trigger_state)) = triggers.get(*entity) else {
+    for entity in touching {
+        let Ok((sensor, transform, trigger)) = triggers.get(*entity) else {
             continue;
         };
-        let Some(source) = game
-            .environment
-            .triggers
-            .iter()
-            .find(|source| source.id == trigger.0)
-        else {
-            continue;
-        };
-        if !trigger_state.enabled
-            || source
-                .source
-                .get("targetname")
-                .is_none_or(|name| name != "sndBG")
-        {
+        if !trigger.enabled {
             continue;
         }
-        if state
-            .background_poll
-            .get(entity)
-            .is_some_and(|next| now < *next)
-        {
-            continue;
-        }
-        state.background_poll.insert(*entity, now + 0.5);
-        if let Some(alias) = source.source.get("script_sound") {
-            state.background = if alias == "mus_underscore_chamber" && quest.enabled {
-                match quest.stage {
-                    crate::quests::QuestStage::UpgradeFists => {
-                        "mus_underscore_chamber_fight_1".into()
-                    }
-                    crate::quests::QuestStage::Finale => "mus_underscore_chamber_fight_2".into(),
-                    crate::quests::QuestStage::Complete => "null".into(),
-                    _ => alias.clone(),
+        match sensor {
+            SoundSensor::Room(_) => continue,
+            SoundSensor::Capture => {
+                let location = transform.translation;
+                if state
+                    .capture_enter_poll
+                    .get(entity)
+                    .is_some_and(|next| now < *next)
+                {
+                    continue;
                 }
-            } else {
-                alias.clone()
-            };
-            state.background_until = now + 4.;
+                state.capture_enter_poll.insert(*entity, now + 0.05);
+                if state.capture.is_none() {
+                    emit(
+                        &mut commands,
+                        "zmb_zone_plate_down",
+                        SoundSource::World(location),
+                    );
+                    let sound = fade_in_loop(
+                        &mut commands,
+                        "zmb_zone_plate_loop",
+                        SoundSource::World(location),
+                        2.,
+                    );
+                    state.capture = Some((*entity, player));
+                    state.capture_poll = now + 0.1;
+                    state.capture_sound = Some(sound);
+                }
+            }
+            SoundSensor::Background(alias) => {
+                if state
+                    .background_poll
+                    .get(entity)
+                    .is_some_and(|next| now < *next)
+                {
+                    continue;
+                }
+                state.background_poll.insert(*entity, now + 0.5);
+                let music = if alias == "mus_underscore_chamber" && quest.enabled {
+                    match quest.stage {
+                        crate::quests::QuestStage::UpgradeFists => "mus_underscore_chamber_fight_1",
+                        crate::quests::QuestStage::Finale => "mus_underscore_chamber_fight_2",
+                        crate::quests::QuestStage::Complete => "null",
+                        _ => alias.as_str(),
+                    }
+                } else {
+                    alias.as_str()
+                };
+                music.clone_into(&mut state.background);
+                state.background_until = now + 4.;
+            }
         }
     }
     if now >= state.background_until {
-        state.background = "mus_underscore_default".into();
+        "mus_underscore_default".clone_into(&mut state.background);
     }
     if now >= state.background_sample {
         state.background_sample = now + 2.;
@@ -492,23 +448,18 @@ fn trigger_audio(
             if let Some(entity) = state.background_sound.take() {
                 fade_out(&mut commands, entity, 2.);
             }
-            state.background_pending = Some((state.background.clone(), now + 2.));
+            state.background_pending = Some(now + 2.);
         }
     }
-    if state
-        .background_pending
-        .as_ref()
-        .is_some_and(|(_, until)| now >= *until)
-    {
-        let (alias, _) = state.background_pending.take().unwrap();
-        if alias != "null" {
-            let sound = emit_loop(&mut commands, alias, SoundSource::World(Vec3::ZERO));
-            commands.entity(sound).insert(SoundFade {
-                remaining: 2.,
-                duration: 2.,
-                out: false,
-            });
-            state.background_sound = Some(sound);
+    if state.background_pending.is_some_and(|until| now >= until) {
+        state.background_pending = None;
+        if state.background_selected != "null" {
+            state.background_sound = Some(fade_in_loop(
+                &mut commands,
+                &state.background_selected,
+                SoundSource::World(Vec3::ZERO),
+                2.,
+            ));
         }
     }
 }
@@ -646,9 +597,7 @@ fn actors(
             })
         } else {
             game.content
-                .enemies
-                .iter()
-                .find(|enemy| enemy.id == zombie.definition)
+                .enemy(&zombie.definition)
                 .and_then(|enemy| zombie.animation_clip(enemy, &game))
         };
         if let Some(animation) = animation {
@@ -828,7 +777,7 @@ fn actors(
                 }
                 clock.talking = Some(voice);
             }
-            clock.vocal = 1. + session.random() as f32 / u32::MAX as f32 * 3.;
+            clock.vocal = 1. + session.fraction() * 3.;
         }
     }
 }
@@ -871,9 +820,7 @@ fn behind_warning(
         }
         let origin = game
             .content
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == zombie.definition)
+            .enemy(&zombie.definition)
             .map_or(pose.translation, |enemy| {
                 pose.translation - crate::enemies::body_center(enemy, zombie.crawler())
             });
@@ -975,7 +922,7 @@ fn world(
             Entity,
             &Transform,
             &Vitality,
-            &crate::solo_revive::PerkInventory,
+            &crate::perks::PerkInventory,
             &crate::weapons::WeaponInventory,
         ),
         With<Player>,
@@ -1017,11 +964,7 @@ fn world(
     if state.ammo_wait <= 0. {
         state.ammo_wait = 0.5;
         if let Some(owned) = inventory.active()
-            && let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id == owned.definition)
+            && let Some(weapon) = game.content.weapon(&owned.definition)
             && weapon.magazine > 0
             && !owned.definition.0.contains("knife_ballistic_")
             && owned.definition.0 != "weapon.staff_revive_zm"
@@ -1183,11 +1126,9 @@ fn world(
         );
     }
     state.intermission = session.intermission.is_some();
-    for perk in game
-        .content
-        .perks
-        .iter()
-        .filter(|p| perks.owned.contains(&p.id) && !state.perks.contains(&p.id))
+    for perk in perks
+        .effects(&game)
+        .filter(|p| !state.perks.contains(&p.id))
     {
         if let Some(native) = crate::perks::music(&perk.id) {
             emit(&mut commands, "evt_belch", SoundSource::attached(player));
@@ -1328,29 +1269,20 @@ fn world(
         keep
     });
     for (key, (alias, source)) in wanted {
-        if !state.loops.contains_key(&key) {
-            let entity = emit_loop(&mut commands, alias, source);
-            if key.starts_with("mus_gramophone_") {
-                commands.entity(entity).insert(SoundControl {
-                    volume: 4.,
-                    ..default()
-                });
-            }
-            if key == "player.laststand" {
-                commands.entity(entity).insert(SoundControl {
-                    volume: 0.3,
-                    ..default()
-                });
-            }
-            if key == "raid.music" {
-                commands.entity(entity).insert(SoundFade {
-                    remaining: 5.,
-                    duration: 5.,
-                    out: false,
-                });
-            }
-            state.loops.insert(key, entity);
-        }
+        state.loops.entry(key).or_insert_with_key(|key| {
+            let fade = if key == "raid.music" { 5. } else { 0. };
+            let entity = fade_in_loop(&mut commands, alias, source, fade);
+            let volume = match key.as_str() {
+                "player.laststand" => 0.3,
+                key if key.starts_with("mus_gramophone_") => 4.,
+                _ => return entity,
+            };
+            commands.entity(entity).insert(SoundControl {
+                volume,
+                ..default()
+            });
+            entity
+        });
     }
     if let Some(&heartbeat) = state.loops.get("player.heartbeat") {
         let control = if downed {

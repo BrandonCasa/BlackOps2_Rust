@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     achievements::{Achievements, earn},
-    solo_revive::PerkInventory,
+    perks::PerkInventory,
 };
 use std::collections::BTreeSet;
 

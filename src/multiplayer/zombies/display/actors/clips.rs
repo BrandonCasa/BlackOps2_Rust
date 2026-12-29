@@ -86,8 +86,7 @@ pub(super) struct Rig {
 }
 
 fn track(game: &GameDefinition, scene: &str, name: &str) -> Option<String> {
-    let scene = scene.split('#').next()?;
-    game.scene_animations.get(scene)?.get(name)?.clone()
+    game.scene_clip(scene, name)?.map(str::to_owned)
 }
 
 impl Rig {

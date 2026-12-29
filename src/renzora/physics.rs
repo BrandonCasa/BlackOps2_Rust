@@ -503,53 +503,77 @@ fn write_sleep(
 
 fn write_contacts(
     mut q: Query<
-        (Entity, &mut PhysicsContacts, Option<&GlobalTransform>),
+        (
+            Entity,
+            &mut PhysicsContacts,
+            Option<&GlobalTransform>,
+            Option<&RigidBodyColliders>,
+            Option<&HeightfieldChild>,
+        ),
         Without<RuntimePhysics2d>,
     >,
     collisions: Collisions,
-    heightfield_children: Query<&HeightfieldChild>,
     parts: Query<&HeightfieldPart>,
-    mut current: Local<Vec<Contact>>,
+    mut current: Local<Vec<(Contact, f32)>>,
 ) {
-    for (entity, mut contacts, transform) in &mut q {
-        // A chunk's collider is on its heightfield child, and what touches it
-        // is reported as touching the chunk.
-        let collider = heightfield_children.get(entity).map_or(entity, |c| c.0);
+    for (entity, mut contacts, transform, attached, field) in &mut q {
+        // Avian indexes contacts by collider. Renzora reads them on the body,
+        // including shapes attached through an intermediate scene group.
+        let single = field.map_or(entity, |c| c.0);
+        let shapes = attached.map_or(std::slice::from_ref(&single), |list| &list[..]);
         current.clear();
-        current.extend(collisions.collisions_with(collider).map(|pair| {
-            let first = pair.collider1 == collider;
-            let other = owner_of(
-                &parts,
-                if first {
+        for &collider in shapes {
+            current.extend(collisions.collisions_with(collider).map(|pair| {
+                let first = pair.collider1 == collider;
+                let other = if first {
                     pair.collider2
                 } else {
                     pair.collider1
-                },
-            );
-            // Manifold normals point from collider1 to collider2; ours points
-            // at this body, which is the opposite way when it is collider1.
-            let deepest = pair
-                .manifolds
-                .iter()
-                .flat_map(|m| m.points.iter().map(move |p| (m.normal, p)))
-                .max_by(|a, b| a.1.penetration.total_cmp(&b.1.penetration));
-            let (point, normal) = match deepest {
-                Some((normal, p)) => (p.point, if first { -normal } else { normal }),
-                // A sensor overlap has no manifold.
-                None => (
-                    transform.map(|t| t.translation()).unwrap_or_default(),
-                    Vec3::ZERO,
-                ),
-            };
-            Contact {
-                entity: other,
-                point,
-                normal,
-                impulse: pair.total_normal_impulse_magnitude(),
-            }
-        }));
-        if contacts.0 != *current {
-            std::mem::swap(&mut contacts.0, &mut *current);
+                };
+                let deepest = pair
+                    .manifolds
+                    .iter()
+                    .flat_map(|m| m.points.iter().map(move |p| (m.normal, p)))
+                    .max_by(|a, b| a.1.penetration.total_cmp(&b.1.penetration));
+                // Turn Avian's collider1-to-collider2 normal toward this body.
+                // Sensor overlaps have no manifold.
+                let (point, normal, depth) = match deepest {
+                    Some((n, p)) => (p.point, if first { -n } else { n }, p.penetration),
+                    None => (
+                        transform.map_or(Vec3::ZERO, GlobalTransform::translation),
+                        Vec3::ZERO,
+                        f32::NEG_INFINITY,
+                    ),
+                };
+                (
+                    Contact {
+                        entity: owner_of(&parts, other),
+                        point,
+                        normal,
+                        impulse: pair.total_normal_impulse_magnitude(),
+                    },
+                    depth,
+                )
+            }));
+        }
+        // Several child shapes can touch the same collider. Keep the deepest
+        // point and sum their loads for a single enter/exit and impact.
+        if shapes.len() > 1 && current.len() > 1 {
+            current.sort_unstable_by(|(a, da), (b, db)| {
+                a.entity.cmp(&b.entity).then_with(|| db.total_cmp(da))
+            });
+            current.dedup_by(|(next, _), (kept, _)| {
+                if next.entity != kept.entity {
+                    return false;
+                }
+                kept.impulse += next.impulse;
+                true
+            });
+        }
+        let updated = current.iter().map(|(contact, _)| *contact);
+        if contacts.0.iter().copied().ne(updated.clone()) {
+            contacts.0.clear();
+            contacts.0.extend(updated);
         }
     }
 }

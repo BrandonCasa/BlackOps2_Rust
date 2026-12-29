@@ -5,7 +5,7 @@ use crate::{
     gameplay::Navigation,
     life::{LifeState, Vitality},
     movement::MotionFeedback,
-    origins::AnimationDefinition,
+    origins::{AnimationDefinition, ZoneId},
     player::MotionShape,
 };
 use avian3d::prelude::{MoveAndSlide, SpatialQuery};
@@ -163,7 +163,7 @@ enum Leave {
 
 #[derive(Clone)]
 struct Spawn {
-    zone: String,
+    zone: ZoneId,
     region: usize,
     pose: Transform,
 }
@@ -383,18 +383,11 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetSer
         .collect();
     let spawns = game
         .sites
-        .iter()
-        .filter_map(|site| {
-            if site.get("script_noteworthy") != "avogadro_location" {
-                return None;
-            }
-            let zone = site
-                .get("targetname")
-                .strip_suffix("_spawners")?
-                .replacen("zone_", "zone.", 1);
+        .spawners("avogadro_location")
+        .filter_map(|(site, zone)| {
             let region = REGIONS
                 .iter()
-                .position(|r| r.zones.contains(&zone.as_str()))?;
+                .position(|r| r.zones.contains(&zone.0.as_str()))?;
             Some(Spawn {
                 zone,
                 region,
@@ -465,6 +458,25 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetSer
             vo: 0.,
         },
     ));
+}
+
+fn landing_site(
+    spawns: &[Spawn],
+    region: usize,
+    access: &ZoneAccess,
+    session: &mut Session,
+) -> Option<Transform> {
+    let occupied = |s: &Spawn| access.occupied.contains(&s.zone);
+    let local = spawns.iter().filter(|s| {
+        s.region == region
+            && (occupied(s)
+                || (access.reachable.contains(&s.zone)
+                    && (s.zone.0 != "zone.pri" || access.flags.contains("OnPriDoorYar2"))))
+    });
+    session
+        .choose(local)
+        .or_else(|| session.choose(spawns.iter().filter(|s| occupied(s))))
+        .map(|s| s.pose)
 }
 
 fn storm(
@@ -613,34 +625,9 @@ fn storm(
             if session.round < a.respawn {
                 return;
             }
-            let mut candidates: Vec<_> = a
-                .spawns
-                .iter()
-                .filter(|s| {
-                    s.region == a.region
-                        && (s.zone != "zone.pri"
-                            || access.flags.contains("OnPriDoorYar2")
-                            || access.occupied.iter().any(|z| z.0 == s.zone))
-                        && access
-                            .reachable
-                            .iter()
-                            .chain(&access.occupied)
-                            .any(|z| z.0 == s.zone)
-                })
-                .map(|s| s.pose)
-                .collect();
-            if candidates.is_empty() {
-                candidates.extend(
-                    a.spawns
-                        .iter()
-                        .filter(|s| access.occupied.iter().any(|z| z.0 == s.zone))
-                        .map(|s| s.pose),
-                );
-            }
-            if candidates.is_empty() {
+            let Some(mut landing) = landing_site(&a.spawns, a.region, &access, &mut session) else {
                 return;
-            }
-            let mut landing = candidates[session.random() as usize % candidates.len()];
+            };
             landing.translation = fog::ground(&spatial, landing.translation, id);
             a.close_sound(&mut commands);
             fx.set(region.exploder, false);
@@ -760,4 +747,35 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
             "arrivals":a.arrivals,"attacks":a.attacks,"on_bus":a.on_bus,"stuns":a.stuns,"defeated":a.defeated,
         });
     }
+}
+
+#[test]
+fn storm_respects_the_depot_door_and_falls_back_to_an_occupied_region() {
+    let spawns = [(0, "zone.pri"), (1, "zone.din")].map(|(region, name)| Spawn {
+        region,
+        zone: ZoneId(name.into()),
+        pose: Transform::from_xyz(region as f32, 0., 0.),
+    });
+    let mut session = Session::default();
+    let mut access = ZoneAccess::default();
+    access.reachable.insert(spawns[0].zone.clone());
+    let seed = session.seed;
+    assert!(landing_site(&spawns, 0, &access, &mut session).is_none());
+    assert_eq!(session.seed, seed);
+    access.occupied.insert(spawns[1].zone.clone());
+    assert_eq!(
+        landing_site(&spawns, 0, &access, &mut session),
+        Some(spawns[1].pose)
+    );
+    access.flags.insert("OnPriDoorYar2".into());
+    assert_eq!(
+        landing_site(&spawns, 0, &access, &mut session),
+        Some(spawns[0].pose)
+    );
+    access.flags.clear();
+    access.occupied.insert(spawns[0].zone.clone());
+    assert_eq!(
+        landing_site(&spawns, 0, &access, &mut session),
+        Some(spawns[0].pose)
+    );
 }

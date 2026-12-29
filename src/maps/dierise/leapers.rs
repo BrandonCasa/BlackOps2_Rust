@@ -25,7 +25,6 @@ struct Waves {
     wave: u32,
     active: bool,
     sites: Vec<Spawn>,
-    no_jump: Vec<usize>,
     delay: f32,
     start_shots: u32,
     hits: u32,
@@ -74,13 +73,8 @@ pub(super) fn install(app: &mut App) {
 fn setup(game: Res<GameDefinition>, mut waves: ResMut<Waves>) {
     let sites = game
         .sites
-        .iter()
-        .filter(|s| s.get("script_noteworthy") == "leaper_location")
-        .filter_map(|s| {
-            let zone = s
-                .get("targetname")
-                .strip_suffix("_spawners")?
-                .replacen("zone_", "zone.", 1);
+        .spawners("leaper_location")
+        .map(|(s, zone)| {
             let jump = match s.get("script_parameters") {
                 "emerge_top" => Some("zm_spawn_elevator_from_ceiling".to_string()),
                 "emerge_bottom" => Some("zm_spawn_elevator_from_floor".to_string()),
@@ -89,25 +83,53 @@ fn setup(game: Res<GameDefinition>, mut waves: ResMut<Waves>) {
                     name => Some(format!("leap_{name}")),
                 },
             };
-            Some(Spawn {
-                zone: ZoneId(zone),
+            Spawn {
+                zone,
                 pose: s.pose,
                 jump,
                 used: false,
-            })
+            }
         })
         .collect();
-    let no_jump = game
-        .sites
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| s.named("leaper_no_jump_trigger").then_some(i))
-        .collect();
-    *waves = Waves {
-        sites,
-        no_jump,
-        ..default()
-    };
+    *waves = Waves { sites, ..default() };
+}
+
+/// Never leave an occupied zone just because all of its spots have been used.
+/// Only reset the spots in the selected zones when starting the next cycle.
+fn select_spawn<'a>(
+    sites: &'a mut [Spawn],
+    access: &ZoneAccess,
+    session: &mut Session,
+    candidates: &mut Vec<usize>,
+) -> Option<&'a Spawn> {
+    candidates.clear();
+    for zones in [&access.occupied, &access.active] {
+        if zones.is_empty() {
+            continue;
+        }
+        candidates.extend(
+            sites
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| zones.contains(&s.zone).then_some(i)),
+        );
+        if !candidates.is_empty() {
+            break;
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.iter().all(|&i| sites[i].used) {
+        for &i in candidates.iter() {
+            sites[i].used = false;
+        }
+    } else {
+        candidates.retain(|&i| !sites[i].used);
+    }
+    let &i = session.draw(candidates)?;
+    sites[i].used = true;
+    Some(&sites[i])
 }
 
 fn waves(
@@ -122,6 +144,7 @@ fn waves(
     access: Res<ZoneAccess>,
     mut paused: ResMut<SuspendRounds>,
     mut w: ResMut<Waves>,
+    mut candidates: Local<Vec<usize>>,
     leapers: Query<(&Transform, &Vitality, &Zombie, Has<PopulationKind>), With<Leaper>>,
     spatial: SpatialQuery,
     sensors: crate::environment::SceneSensors,
@@ -241,36 +264,11 @@ fn waves(
         w.delay = 2.;
         return;
     }
-    let mut candidates: Vec<_> = w
-        .sites
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| access.occupied.contains(&s.zone))
-        .map(|(i, _)| i)
-        .collect();
-    if candidates.is_empty() {
-        candidates.extend(
-            w.sites
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| access.active.contains(&s.zone))
-                .map(|(i, _)| i),
-        );
-    }
-    if candidates.is_empty() {
+    let wave = w.wave;
+    let Some(site) = select_spawn(&mut w.sites, &access, &mut session, &mut candidates) else {
         w.delay = 0.2;
         return;
-    }
-    if candidates.iter().all(|&i| w.sites[i].used) {
-        for &i in &candidates {
-            w.sites[i].used = false;
-        }
-    }
-    candidates.retain(|&i| !w.sites[i].used);
-    let index = candidates[session.random() as usize % candidates.len()];
-    let wave = w.wave;
-    let site = &mut w.sites[index];
-    site.used = true;
+    };
     let entity = spawn(
         &mut commands,
         &mut session,
@@ -384,7 +382,7 @@ fn chase(
         .find(|e| e.family == "leaper")
         .unwrap();
     let dt = time.delta_secs();
-    let mut filter = crate::environment::solids(&sensors);
+    let mut filter = crate::environment::solids(sensors);
     let zone_filter = SpatialQueryFilter::from_mask(ZONE_SENSOR_LAYER);
     for (entity, mut zombie, mut pose, shape, life, mut leaper, counted) in &mut actors {
         let feet = pose.translation - body_center(enemy, false);
@@ -422,14 +420,20 @@ fn chase(
             leaper.in_zone = false;
             leaper.in_bounds = false;
             let mut shaft = false;
-            for id in
-                spatial.shape_intersections(shape, pose.translation, pose.rotation, &zone_filter)
-            {
-                let Ok(sensor) = zones.get(id) else { continue };
-                leaper.in_bounds = true;
-                leaper.in_zone |= access.occupied.contains(&sensor.zone);
-                shaft |= sensor.zone.0 == "zone.orange_elevator_shaft_bottom";
-            }
+            spatial.shape_intersections_callback(
+                shape,
+                pose.translation,
+                pose.rotation,
+                &zone_filter,
+                |id| {
+                    if let Ok(sensor) = zones.get(id) {
+                        leaper.in_bounds = true;
+                        leaper.in_zone |= access.occupied.contains(&sensor.zone);
+                        shaft |= sensor.zone.0 == "zone.orange_elevator_shaft_bottom";
+                    }
+                    !(shaft && leaper.in_zone)
+                },
+            );
             if shaft
                 && zombie
                     .traversal_start()
@@ -502,8 +506,7 @@ fn chase(
             continue;
         }
         leaper.cooldown = 0.1;
-        if w.no_jump.iter().any(|&index| {
-            let s = &game.sites[index];
+        if game.sites.named("leaper_no_jump_trigger").any(|s| {
             s.collider.as_ref().is_some_and(|c| {
                 c.contains_point(s.pose.translation, s.pose.rotation, pose.translation)
             })
@@ -609,4 +612,37 @@ pub(super) fn inspect(world: &World, result: &mut serde_json::Value) {
             "kills":w.kills,"hits":w.hits,"perfect":w.perfect,"ending":w.ending,"leaps":w.leaps,
             "sites":w.sites.len(),"start_shots":w.start_shots});
     }
+}
+
+#[test]
+fn leapers_exhaust_occupied_stops_before_resetting_only_that_zone() {
+    let mut sites = ["a", "a", "b"].map(|zone| Spawn {
+        zone: ZoneId(zone.into()),
+        pose: Transform::IDENTITY,
+        jump: None,
+        used: false,
+    });
+    let mut session = Session::default();
+    let mut candidates = vec![usize::MAX];
+    let mut access = ZoneAccess::default();
+    let seed = session.seed;
+    assert!(select_spawn(&mut sites, &access, &mut session, &mut candidates).is_none());
+    assert_eq!(session.seed, seed);
+    access.active.insert(ZoneId("b".into()));
+    select_spawn(&mut sites, &access, &mut session, &mut candidates).unwrap();
+    assert!(sites[2].used);
+    access.occupied.insert(ZoneId("a".into()));
+    for _ in 0..2 {
+        assert_eq!(
+            select_spawn(&mut sites, &access, &mut session, &mut candidates)
+                .unwrap()
+                .zone
+                .0,
+            "a"
+        );
+    }
+    assert!(sites.iter().all(|s| s.used));
+    select_spawn(&mut sites, &access, &mut session, &mut candidates).unwrap();
+    assert_ne!(sites[0].used, sites[1].used);
+    assert!(sites[2].used);
 }

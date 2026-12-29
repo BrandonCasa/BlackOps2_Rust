@@ -582,8 +582,8 @@ fn drive(
                 &mut commands,
                 t.translation + Vec3::Y * (32. * INCH - 0.5 * p.height),
                 [
-                    0.3 + 0.1 * (session.random() as f32 / u32::MAX as f32),
-                    0.2 + 0.2 * (session.random() as f32 / u32::MAX as f32),
+                    0.3 + 0.1 * session.fraction(),
+                    0.2 + 0.2 * session.fraction(),
                     150. * INCH,
                 ],
             );

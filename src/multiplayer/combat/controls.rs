@@ -5,7 +5,7 @@ use crate::{
     movement::SprintState,
     multiplayer::menu::InputBlocked,
     player::Player,
-    weapons::WeaponInventory,
+    weapons::{WeaponIntent, WeaponInventory},
 };
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,52 @@ impl Control {
         }
     }
 
+    pub(crate) fn sample(
+        input: &mut GameInput,
+        actions: &mut Actions,
+        inventory: &WeaponInventory,
+        yaw: f32,
+        pitch: f32,
+    ) -> Self {
+        if input.prone || input.jump || actions.state(Action::Sprint).pressed {
+            actions.clear_toggle(Action::Crouch);
+            input.crouch = false;
+        }
+        let mut command = Self::from_input(input, yaw, pitch);
+        command.slot = command.slot.filter(|&slot| slot < 2);
+        if inventory.dual_wielding() {
+            // The network's aim button is the left trigger while dual wielding.
+            // Don't carry an aim toggle over to the next gun.
+            actions.clear_toggle(Action::Aim);
+            input.ads = false;
+            let aim = actions.state(Action::Aim);
+            command.ads = aim.held || aim.pressed;
+        }
+        command
+    }
+
+    pub(crate) fn weapon_intent(
+        self,
+        previous: Self,
+        dual: bool,
+        sprint: bool,
+        suspended: bool,
+    ) -> WeaponIntent {
+        WeaponIntent {
+            suspended,
+            sprint,
+            pressed: self.fire && !previous.fire,
+            held: self.fire,
+            secondary_pressed: dual && self.ads && !previous.ads,
+            secondary_held: dual && self.ads,
+            reload: self.reload && !previous.reload,
+            melee: self.melee && !previous.melee,
+            cycle: self.cycle && !previous.cycle,
+            slot: self.slot.filter(|_| self.slot != previous.slot),
+            ads: self.ads && !dual && !sprint,
+        }
+    }
+
     pub(crate) fn looking(yaw: f32, pitch: f32) -> Self {
         Self {
             yaw,
@@ -96,20 +142,7 @@ pub struct ScriptedControl(pub Control);
 
 pub(super) fn install(app: &mut App, headless: bool) {
     if !headless {
-        let needs_controls = !app.world().contains_resource::<ControlSettings>();
-        let needs_store = !app.world().contains_resource::<settings::SettingsStore>();
-        if needs_controls || needs_store {
-            let (controls, store) = settings::SettingsStore::load(settings::local_path());
-            if let Some(error) = &store.error {
-                warn!("{error}");
-            }
-            if needs_controls {
-                app.insert_resource(controls);
-            }
-            if needs_store {
-                app.insert_resource(store);
-            }
-        }
+        settings::install(app, settings::local_path());
         app.insert_resource(State::new(GameState::Playing))
             .init_resource::<Actions>()
             .init_resource::<GameInput>()
@@ -174,14 +207,13 @@ fn look(
     let Ok((mut player, inventory)) = player.single_mut() else {
         return;
     };
-    let tuning = &battle.tuning;
-    let hip = tuning.mouse_sensitivity * settings.sensitivity;
-    let aimed = tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
-    let sensitivity = hip.lerp(aimed, inventory.ads);
-    player.yaw -= delta.x * sensitivity;
-    let sign = if settings.invert_mouse_y { -1. } else { 1. };
-    let limit = 85_f32.to_radians();
-    player.pitch = (player.pitch - delta.y * sign * sensitivity).clamp(-limit, limit);
+    (player.yaw, player.pitch) = settings.turn(
+        &battle.tuning,
+        inventory.ads,
+        delta,
+        player.yaw,
+        player.pitch,
+    );
 }
 
 fn sample_local(
@@ -208,10 +240,6 @@ fn sample_local(
         input.clear();
         return;
     }
-    if input.prone || input.jump || actions.state(Action::Sprint).pressed {
-        actions.clear_toggle(Action::Crouch);
-        input.crouch = false;
-    }
     if settings.sprint_mode == PressMode::Toggle
         && !sprint.sprinting
         && commands.current.sprint
@@ -220,15 +248,13 @@ fn sample_local(
         actions.clear_toggle(Action::Sprint);
         input.sprint = false;
     }
-    let aim = actions.state(Action::Aim);
-    let dual = inventory
-        .active()
-        .is_some_and(|gun| gun.left_magazine.is_some());
-    commands.current = Control::from_input(&mut input, player.yaw, player.pitch);
-    commands.current.slot = commands.current.slot.filter(|&slot| slot < 2);
-    if dual {
-        commands.current.ads = aim.held || aim.pressed;
-    }
+    commands.current = Control::sample(
+        &mut input,
+        &mut actions,
+        inventory,
+        player.yaw,
+        player.pitch,
+    );
     commands.current.streak = [Action::Mine, Action::Buildable, Action::Drone]
         .into_iter()
         .position(|action| actions.state(action).pressed);

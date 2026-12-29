@@ -175,9 +175,7 @@ impl MapCollision<'_, '_> {
     pub(crate) fn zombie_ground(&self, game: &GameDefinition) -> Result<Ground, String> {
         let actor = game
             .content
-            .enemies
-            .iter()
-            .find(|e| e.id.0 == "enemy.zombie")
+            .enemy_named("enemy.zombie")
             .and_then(|enemy| enemy.physics)
             .ok_or("Missing zombie dimensions in enemies.json")?;
         let mut result = self.build(game, actor_solids([]).mask, actor.radius, actor.height)?;
