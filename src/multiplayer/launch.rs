@@ -14,7 +14,7 @@ use bevy::{
 use std::{
     env,
     ffi::OsString,
-    io::Read,
+    io::{Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -32,17 +32,18 @@ pub fn run(args: Vec<OsString>) -> Result<AppExit, String> {
     let options = Options::parse(args)?;
     let root = options.root;
     let launch = if from_menu {
-        // Winit owns one event loop per process. Pass the selection through a
-        // private pipe instead of putting a join password in the command line.
-        serde_json::from_reader(std::io::stdin().lock().take(65_536))
-            .map_err(|err| format!("Invalid menu selection: {err}"))?
+        read_session(std::io::stdin().lock())?
     } else {
         options.selection
     };
-    let app = prepare(&root, launch, options.headless);
-    let mut app = match app {
+    let mut app = match prepare(&root, launch, options.headless) {
         Ok(app) => app,
-        Err(reason) if from_menu => menu_app(&root, Some(reason)),
+        // Level loading can fail after Winit has created this process's
+        // one event loop. Return to the menu in a fresh process, as on leave.
+        Err(reason) if from_menu => {
+            handoff(&root, &Launch::Disconnected(reason))?;
+            return Ok(AppExit::Success);
+        }
         Err(reason) => return Err(reason),
     };
     let (sender, receiver) = mpsc::channel();
@@ -75,19 +76,45 @@ pub fn run(args: Vec<OsString>) -> Result<AppExit, String> {
                     .spawn()
                     .map_err(|err| err.to_string())?;
             }
-            selection => {
-                let mut child = Command::new(env::current_exe().map_err(|err| err.to_string())?)
-                    .args(["--session", "--asset-root"])
-                    .arg(root)
-                    .stdin(Stdio::piped())
-                    .spawn()
-                    .map_err(|err| format!("Start session: {err}"))?;
-                serde_json::to_writer(child.stdin.take().unwrap(), &selection)
-                    .map_err(|err| format!("Send session: {err}"))?;
-            }
+            selection => handoff(&root, &selection)?,
         }
     }
     Ok(exit)
+}
+
+const MAX_SELECTION: usize = 64 * 1024;
+
+fn read_session(input: impl Read) -> Result<Launch, String> {
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_SELECTION as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("Read menu selection: {err}"))?;
+    if bytes.len() > MAX_SELECTION {
+        return Err("Menu selection too large".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|err| format!("Invalid menu selection: {err}"))
+}
+
+// A private pipe keeps join passwords out of process arguments. Serialize
+// before spawning so a failed or oversized selection leaves no child waiting.
+fn handoff(root: &Path, selection: &Launch) -> Result<(), String> {
+    let bytes = serde_json::to_vec(selection).map_err(|err| format!("Prepare session: {err}"))?;
+    if bytes.len() > MAX_SELECTION {
+        return Err("Menu selection too large".into());
+    }
+    let mut child = Command::new(env::current_exe().map_err(|err| err.to_string())?)
+        .args(["--session", "--asset-root"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("Start session: {err}"))?;
+    child
+        .stdin
+        .take()
+        .expect("piped session input")
+        .write_all(&bytes)
+        .map_err(|err| format!("Send session: {err}"))
 }
 
 fn legacy(args: &[OsString]) -> bool {
@@ -504,6 +531,20 @@ mod tests {
 
     fn parse(input: &str) -> Result<Options, String> {
         Options::parse(args(&format!("--asset-root . {input}")))
+    }
+
+    #[test]
+    fn launch_pipe_preserves_failures_and_rejects_truncation_and_oversize() {
+        let reason = "Missing map data at C:\\games\\测试";
+        let mut data = serde_json::to_vec(&Launch::Disconnected(reason.into())).unwrap();
+        assert!(
+            matches!(read_session(data.as_slice()), Ok(Launch::Disconnected(s)) if s == reason)
+        );
+        assert!(read_session(&data[..data.len() - 1]).is_err());
+        data.resize(MAX_SELECTION, b' ');
+        assert!(read_session(data.as_slice()).is_ok());
+        data.push(b'!');
+        assert!(matches!(read_session(data.as_slice()), Err(e) if e == "Menu selection too large"));
     }
 
     #[test]
