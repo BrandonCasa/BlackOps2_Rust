@@ -211,7 +211,7 @@ impl Menu {
         self.edit = Some((field, text));
     }
 
-    pub fn type_text(&mut self, command: MenuCommand) -> Result<(), String> {
+    pub fn type_text(&mut self, command: &MenuCommand) -> Result<(), String> {
         let Some((field, text)) = &mut self.edit else {
             return Ok(());
         };
@@ -222,8 +222,9 @@ impl Menu {
                     Field::ClassName => super::profile::MAX_CLASS_NAME,
                     Field::Address | Field::Password => 128,
                 };
-                for ch in input.chars().filter(|c| !c.is_control()) {
-                    if text.chars().count() >= max || text.len() + ch.len_utf8() > 128 {
+                let room = max.saturating_sub(text.chars().count());
+                for ch in input.chars().filter(|c| !c.is_control()).take(room) {
+                    if text.len() + ch.len_utf8() > 128 {
                         break;
                     }
                     text.push(ch);

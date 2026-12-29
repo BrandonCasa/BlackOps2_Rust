@@ -46,12 +46,7 @@ fn setup(
     for entity in &existing {
         commands.entity(entity).despawn();
     }
-    let Some(image) = game
-        .content
-        .ui_assets
-        .iter()
-        .find(|image| image.id.0 == "ui.overlay_low_health")
-    else {
+    let Some(image) = game.content.ui_asset_named("ui.overlay_low_health") else {
         return;
     };
     commands.spawn((

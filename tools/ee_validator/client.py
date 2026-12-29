@@ -3,15 +3,24 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import threading
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 
 
 class ValidationFailure(RuntimeError):
     pass
+
+
+def check_receipt(receipt, request):
+    actual = receipt.get("request") if isinstance(receipt, dict) else None
+    if not isinstance(actual, dict) or any(actual.get(k) != request[k] for k in ("session", "id")):
+        raise ValidationFailure(f"Unexpected receipt for command {request['id']}")
+    if receipt.get("phase") not in ("accepted", "executed", "rejected", "failed", "cancelled"):
+        raise ValidationFailure(f"Invalid phase for command {request['id']}")
+    return receipt
 
 
 class Client:
@@ -31,11 +40,15 @@ class Client:
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 result = json.load(response)
-        except http.client.IncompleteRead as error:
+        except (http.client.IncompleteRead, json.JSONDecodeError, UnicodeDecodeError) as error:
             # Let command retries and the heartbeat loop handle a lost response.
             raise OSError("Incomplete validator response") from error
+        if not isinstance(result, dict) or result.get("id") != 1:
+            raise ValidationFailure(f"Unexpected validator reply to {method}")
         if "error" in result:
             raise ValidationFailure(str(result["error"]))
+        if "result" not in result:
+            raise ValidationFailure(f"Missing validator result for {method}")
         return result["result"]
 
     def state(self):
@@ -47,9 +60,12 @@ class Client:
         return state
 
     def receipt(self, command, *, session=None):
-        return self.rpc("origins/validator/receipt", {"session": self.session if session is None else session, "id": command})
+        key = {"session": self.session if session is None else session, "id": command}
+        return check_receipt(self.rpc("origins/validator/receipt", key), key)
 
     def wait(self, predicate, *, seconds=30, allow_failure=False, realtime=False):
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValidationFailure("Wait duration must be finite and positive")
         remaining = seconds
         previous = time.monotonic()
         last_progress = previous
@@ -83,7 +99,10 @@ class Client:
     def send(self, action, *, label="", wait=True, allow_failure=False, allow_rejection=False):
         batch = isinstance(action, list)
         actions = action if batch else [action]
-        requests = [{"session": self.session, "id": self.next_id + index, "action": step, "label": label}
+        if not 1 <= len(actions) <= 64:
+            raise ValidationFailure("Input batch must contain 1..64 commands")
+        session = self.session
+        requests = [{"session": session, "id": self.next_id + index, "action": step, "label": label}
                     for index, step in enumerate(actions)]
         self.next_id += len(requests)
         params = requests if batch else requests[0]
@@ -91,14 +110,18 @@ class Client:
             try:
                 response = self.rpc("origins/validator/input_batch" if batch else "origins/validator/command", params)
                 break
-            except (OSError, urllib.error.URLError):
+            except OSError:
                 if attempt == 2:
                     raise
-        request, action = requests[-1], actions[-1]
-        receipt = response[-1] if batch else response
+        receipts = response if batch else [response]
+        if not isinstance(receipts, list) or len(receipts) != len(requests):
+            raise ValidationFailure(f"Expected {len(requests)} command receipts")
+        for receipt, request in zip(receipts, requests, strict=True):
+            check_receipt(receipt, request)
+        request, action, receipt = requests[-1], actions[-1], receipts[-1]
         if self.report and batch:
             with (self.report / "commands.jsonl").open("a", encoding="utf-8") as log:
-                for accepted in response[:-1]:
+                for accepted in receipts[:-1]:
                     log.write(json.dumps(accepted) + "\n")
         if wait:
             def complete(state):

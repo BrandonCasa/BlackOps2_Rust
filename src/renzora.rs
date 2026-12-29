@@ -166,10 +166,21 @@ impl Plugin for OriginsPlugin {
             return;
         }
         let asset_root = project.path.clone();
+        let inputs = crate::maps::MapId::try_at(&asset_root).and_then(|id| {
+            crate::cinematics::Cinematics::load(&asset_root).map(|movies| (id, movies))
+        });
+        let (map, cinematics) = match inputs {
+            Ok(data) => data,
+            Err(reason) => {
+                error!("Cannot load Origins project: {reason}");
+                app.add_plugins(physics::OriginsPhysicsPlugin::Scene);
+                return;
+            }
+        };
         app.add_plugins(physics::OriginsPhysicsPlugin::Gameplay);
         info!("Origins runtime loading {}", asset_root.display());
-        app.insert_resource(crate::maps::MapId::at(&asset_root))
-            .insert_resource(crate::cinematics::Cinematics::load(&asset_root))
+        app.insert_resource(map)
+            .insert_resource(cinematics)
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
         preview::install(app);
@@ -304,8 +315,8 @@ mod tests {
     #[test]
     fn renamed_export_distinguishes_an_ordinary_scene_from_a_zombies_map() {
         let mut project = project();
-        let root = std::env::temp_dir().join(format!("origins-scenes-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
         project.path = root.clone();
         project.config.name = "My map collection".into();
         project.config.main_scene = "current.bsn".into();
@@ -325,16 +336,6 @@ mod tests {
         assert!(!is_game_scene(&project));
         project.config.physics.backend_3d = None;
         assert!(!is_origins_project(&project));
-        for file in [
-            "game.json",
-            "native_models.json",
-            "world.json",
-            "collision-bevy.glb",
-            "current.bsn",
-        ] {
-            std::fs::remove_file(root.join(file)).unwrap();
-        }
-        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

@@ -1,35 +1,12 @@
 """Refuse incomplete multiplayer levels before publishing them to the runtime."""
 import argparse
 import json
-import math
 import struct
 from pathlib import Path
 
+from mp_collision import check_collision
 from mp_maps import MAPS
 from track_map_shaders import verify_multiplayer as check_shaders
-
-
-def check_collision(data, restrictions):
-    magic, groups = struct.unpack_from("<4sI", data)
-    if magic != b"MPC1" or not groups or any(not 0 <= int(i) < groups for i in restrictions):
-        raise ValueError("Wrong collision header or mode group")
-    offset = 8
-    count = 0
-    for group in range(groups):
-        _, vertices, triangles = struct.unpack_from("<III", data, offset)
-        offset += 12
-        if not triangles or vertices < 3 or offset + 12 * (vertices + triangles) > len(data):
-            raise ValueError(f"Invalid collision size in group {group}")
-        if not all(math.isfinite(x) for x in struct.unpack_from(f"<{3 * vertices}f", data, offset)):
-            raise ValueError(f"Invalid collision position in group {group}")
-        offset += 12 * vertices
-        if max(struct.unpack_from(f"<{3 * triangles}I", data, offset)) >= vertices:
-            raise ValueError(f"Invalid collision index in group {group}")
-        count += triangles
-        offset += 12 * triangles
-    if offset != len(data):
-        raise ValueError("Unexpected trailing collision data")
-    return count
 
 
 def check_owners(data, game, props):

@@ -4,7 +4,7 @@ use super::{
     rules::{Profile, default_streaks, valid_streaks},
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::path::Path;
 
 pub(super) const MAX_CLASS_NAME: usize = 18;
 
@@ -40,13 +40,11 @@ impl PlayerFile {
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("Cannot read multiplayer profile: {e}")),
+        let Some(file) = crate::persistence::read::<Self>(path)
+            .map_err(|error| format!("Cannot read multiplayer profile: {error}"))?
+        else {
+            return Ok(Self::default());
         };
-        let file: Self = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Invalid multiplayer profile: {e}"))?;
         if file.selected >= file.classes.len()
             || file
                 .class_names
@@ -65,7 +63,7 @@ impl PlayerFile {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        crate::input::settings::write_json(path, self)
+        crate::persistence::write(path, self)
             .map_err(|e| format!("Cannot save multiplayer profile: {e}"))
     }
 }
@@ -73,10 +71,12 @@ impl PlayerFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn multiplayer_save_round_trips_classes_and_rejects_invalid_selection() {
-        let path = std::env::temp_dir().join(format!("mp-profile-{}.json", std::process::id()));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("profile.json");
         let mut file = PlayerFile {
             selected: 2,
             name: "Guest 2".into(),
@@ -100,6 +100,5 @@ mod tests {
         file.selected = file.classes.len();
         file.save(&path).unwrap();
         assert!(PlayerFile::read(&path).is_err());
-        fs::remove_file(path).unwrap();
     }
 }

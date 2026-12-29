@@ -78,8 +78,7 @@ impl DronePickups<'_, '_> {
 fn drone_targets_only_drops_its_owner_can_collect() {
     use bevy::ecs::system::RunSystemOnce;
     let mut world = World::new();
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let pickup = |id: &str| {
         let definition = game
             .content
@@ -128,7 +127,6 @@ pub struct Drops {
     pub(crate) selection: Option<usize>,
     pub spawned: u32,
     pub collected: u32,
-    pub expired: u32,
     round: u32,
     pub count: u32,
     threshold: f64,
@@ -143,7 +141,6 @@ impl Default for Drops {
             selection: None,
             spawned: 0,
             collected: 0,
-            expired: 0,
             round: 0,
             count: 0,
             threshold: 2500.,
@@ -292,7 +289,6 @@ fn tick_effects(
 fn tick_pickups(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    mut drops: ResMut<Drops>,
     mut pickups: Query<(Entity, &mut Pickup, &mut Transform, &mut Visibility)>,
 ) {
     let dt = time.delta_secs();
@@ -302,7 +298,6 @@ fn tick_pickups(
         if pickup.remaining <= 0. {
             crate::native_fx::emit(&mut commands, "misc/fx_zombie_powerup_off", *transform);
             commands.entity(entity).despawn();
-            drops.expired += 1;
         } else {
             let elapsed = 26.5 - pickup.remaining;
             let phase = if elapsed < 15. {
@@ -612,7 +607,7 @@ pub(crate) struct Collector {
     grenades: &'static mut crate::equipment::GrenadeInventory,
     tactical: &'static mut crate::equipment::TacticalInventory,
     mines: &'static mut crate::mines::MineInventory,
-    perks: &'static mut crate::solo_revive::PerkInventory,
+    perks: &'static mut crate::perks::PerkInventory,
     drinking: Option<&'static crate::perks::PerkDrinking>,
 }
 
@@ -627,7 +622,7 @@ impl CollectorItem<'_, '_> {
             .mines
             .definition
             .as_ref()
-            .and_then(|id| game.content.weapons.iter().find(|w| w.id == *id))
+            .and_then(|id| game.content.weapon(id))
             .and_then(|w| w.mine.as_ref())
         {
             self.mines.count = profile.stock;
@@ -789,7 +784,7 @@ fn detonate(
         if wave.targets.is_none() {
             for (target, _, health) in &enemies {
                 if panzers.contains(target) && health.state() == LifeState::ActorAlive {
-                    let delay = 0.1 + (session.random() as f32 / u32::MAX as f32) * 0.6;
+                    let delay = 0.1 + session.fraction() * 0.6;
                     crate::panzer::queue_nuke(&mut commands, target, wave.owner, delay);
                 }
             }
@@ -821,7 +816,7 @@ fn detonate(
                 .as_ref()
                 .is_some_and(|targets| !targets.is_empty())
             {
-                wave.remaining = 0.1 + (session.random() as f32 / u32::MAX as f32) * 0.6;
+                wave.remaining = 0.1 + session.fraction() * 0.6;
                 continue;
             }
         }
@@ -845,7 +840,7 @@ fn detonate(
                 .as_ref()
                 .is_some_and(|targets| !targets.is_empty())
             {
-                wave.remaining = 0.1 + (session.random() as f32 / u32::MAX as f32) * 0.6;
+                wave.remaining = 0.1 + session.fraction() * 0.6;
                 continue;
             }
         }
@@ -857,8 +852,7 @@ fn detonate(
 #[test]
 fn nuke_does_not_claim_the_zombie_blood_pilot() {
     let mut app = App::new();
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     app.insert_resource(game)
         .init_resource::<Time<Fixed>>()
         .init_resource::<Session>()

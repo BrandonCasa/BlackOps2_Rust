@@ -483,9 +483,7 @@ fn spawn(
             Spawn::Enemy { id, label } => {
                 let enemy = game
                     .content
-                    .enemies
-                    .iter()
-                    .find(|enemy| enemy.id.0 == *id)
+                    .enemy_named(id)
                     .ok_or("Enemy definition is unavailable")?;
                 let health = if id == "enemy.panzer" {
                     enemy.health
@@ -555,10 +553,8 @@ fn spawn(
                                 )
                             })
                         {
-                            actor.insert(crate::generators::GeneratorDefender::new(
-                                site.id.clone(),
-                                None,
-                            ));
+                            actor
+                                .insert(crate::generators::GeneratorDefender::new(site.id.clone()));
                         }
                         actor.id()
                     }

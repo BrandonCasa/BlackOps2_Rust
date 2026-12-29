@@ -1,26 +1,10 @@
 //! Install staged assets and plugin sources without rewriting unchanged files.
 use anyhow::{Context, Result, ensure};
-use std::{
-    fs,
-    io::{self, Read},
-    path::Path,
-};
+use std::{fs, io, path::Path};
 
-#[path = "compare.rs"]
-mod compare;
-pub(super) use compare::matches_file;
-
-// Replace the directory entry only after a complete copy. In particular,
-// never truncate another project's hard-linked file.
-pub(super) fn replace(dest: &Path, mut data: impl Read) -> Result<()> {
-    let parent = dest.parent().context("missing destination directory")?;
-    fs::create_dir_all(parent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    io::copy(&mut data, &mut temp)?;
-    temp.persist(dest)
-        .with_context(|| format!("replacing {}", dest.display()))?;
-    Ok(())
-}
+#[path = "staging.rs"]
+mod staging;
+pub(super) use staging::{matches_file, replace};
 
 pub(super) fn copy(source: &Path, dest: &Path) -> Result<()> {
     if source.is_dir() {
@@ -29,9 +13,9 @@ pub(super) fn copy(source: &Path, dest: &Path) -> Result<()> {
             let entry = entry?;
             copy(&entry.path(), &dest.join(entry.file_name()))?;
         }
-    } else if !matches_file(source, dest)? {
-        replace(dest, fs::File::open(source)?)
-            .with_context(|| format!("copying {}", source.display()))?;
+    } else {
+        staging::stage(source, dest)
+            .with_context(|| format!("copying {} to {}", source.display(), dest.display()))?;
     }
     Ok(())
 }

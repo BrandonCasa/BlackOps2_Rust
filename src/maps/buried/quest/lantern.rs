@@ -48,6 +48,7 @@ pub(super) fn setup(mut commands: Commands, game: Res<GameDefinition>, mut state
         .iter()
         .position(|s| s.get("script_noteworthy") == "sq_ghost_lamp_start")
         .expect("lantern start");
+    assert!(points.len() > 1, "Buried lantern needs a relocation point");
     let nodes = points
         .iter()
         .map(|p| {
@@ -94,7 +95,7 @@ fn phase(commands: &mut Commands, point: Vec3) {
 
 fn next(state: &Lantern, index: usize, session: &mut Session) -> usize {
     let choices = &state.nodes[index].next;
-    choices[session.random() as usize % choices.len()]
+    *session.draw(choices).expect("validated lantern route")
 }
 
 fn relocate(
@@ -149,7 +150,7 @@ pub(super) fn flight(
         let mut prompt = UseSite::new("pick up the lantern").disabled();
         prompt.reach = 48. * INCH;
         prompt.offset.y = 20. * INCH;
-        let trigger = game.sites.iter().find(|s| s.id == state.source).unwrap();
+        let trigger = game.sites.by_id(state.source).unwrap();
         let hit = Collider::compound(vec![(
             Vec3::Y * 10. * INCH,
             Quat::IDENTITY,
@@ -183,7 +184,7 @@ pub(super) fn flight(
             continue;
         }
         lamp.crash = Some(30.);
-        let side = if session.random() % 2 == 0 { 1. } else { -1. };
+        let side = if session.one_in(2) { 1. } else { -1. };
         lamp.velocity += Vec3::new(0., 100., side) * INCH;
         lamp.spin = side * (180. + (session.random() % 211) as f32).to_radians();
         sound(&mut commands, "zmb_sq_glantern_impact", pose.translation);

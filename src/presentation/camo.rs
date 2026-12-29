@@ -27,17 +27,17 @@ pub(crate) struct PackMaterials {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(Startup, load);
+    app.add_systems(Startup, load.pipe(crate::assets::install_loaded));
 }
 
 fn load(
-    mut commands: Commands,
     options: Res<crate::assets::LaunchOptions>,
     map: Res<crate::maps::MapId>,
     server: Res<AssetServer>,
-) {
+) -> Result<PackMaterials, String> {
     let overrides: Option<HashMap<String, Binding>> = (*map != crate::maps::MapId::Origins)
-        .then(|| crate::origins::read(&options.asset_root.join("pack_camos.json")));
+        .then(|| crate::origins::try_read(&options.asset_root.join("pack_camos.json")))
+        .transpose()?;
     let names: BTreeSet<_> = match &overrides {
         None => BTreeSet::from([ORIGINS_BASE, ORIGINS_ALT]),
         Some(bindings) => bindings.values().map(|b| b.material.as_str()).collect(),
@@ -47,15 +47,13 @@ fn load(
     for name in names {
         let material = MaterialDefinition::read(&directory.join(format!("{name}.json")))
             .and_then(|definition| definition.model(&server, Handle::default()))
-            .unwrap_or_else(|error| {
-                panic!("{} Pack-a-Punch material {name}: {error}", map.title())
-            });
+            .map_err(|error| format!("{} Pack-a-Punch material {name}: {error}", map.title()))?;
         materials.insert(name.to_owned(), material);
     }
-    commands.insert_resource(PackMaterials {
+    Ok(PackMaterials {
         materials,
         overrides,
-    });
+    })
 }
 
 pub(crate) fn assets_ready(server: &AssetServer, materials: &PackMaterials) -> bool {
@@ -95,21 +93,18 @@ impl PackMaterials {
         let NativeModelMaterial::Camo3Layer {
             textures,
             weapon_normal_map,
-            weapon_normal_sampler,
             weapon_param6,
             ..
         } = &mut material
         else {
             unreachable!("Pack-a-Punch material selection")
         };
-        textures.reflection_probe = probe;
+        textures.reflection_probe.0 = probe;
         if normal {
-            (*weapon_normal_map, *weapon_normal_sampler) =
-                original.texture(server, "normalMap", "normalMap")?;
+            *weapon_normal_map = original.texture(server, "normalMap", "normalMap")?;
         }
         if specular {
-            (textures.layer3_map, textures.layer3_sampler) =
-                original.texture(server, "specularMap", "specularMap")?;
+            textures.layers[2] = original.texture(server, "specularMap", "specularMap")?;
         }
         params.w += 10.;
         *weapon_param6 = params;

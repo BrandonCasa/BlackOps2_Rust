@@ -3,21 +3,19 @@
 //! git apply touches the working tree. Never reset the SDK or its real index.
 use super::{files, git, run};
 use anyhow::{Context, Result, bail, ensure};
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
-fn applied(engine: &Path, patch: &Path) -> Result<bool> {
-    Ok(git(engine)
-        .args(["apply", "--reverse", "--check"])
-        .arg(patch)
-        .output()?
-        .status
-        .success())
+// The SDK generator writes CRLF on every host. Compare LF-normalized text
+// without ignoring indentation changes or changing the user's Git config.
+fn apply(engine: &Path) -> Command {
+    let mut cmd = git(engine);
+    cmd.args(["-c", "core.autocrlf=input", "apply"]);
+    cmd
 }
 
-fn try_apply(engine: &Path, patch: &Path) -> Result<bool> {
-    // git apply without --reject is all-or-nothing, including on a conflict.
-    Ok(git(engine)
-        .arg("apply")
+fn applied(engine: &Path, patch: &Path) -> Result<bool> {
+    Ok(apply(engine)
+        .args(["--reverse", "--check"])
         .arg(patch)
         .output()?
         .status
@@ -35,7 +33,9 @@ pub(super) fn sync(root: &Path, engine: &Path, name: &str) -> Result<()> {
     // reverse check while obsolete hunks are still in the working tree.
     let changed = !files::matches_file(&patch, &stamp)?;
     let upgrading = changed && stamp.is_file() && applied(engine, &stamp)?;
-    if upgrading || (!applied(engine, &patch)? && !try_apply(engine, &patch)?) {
+    if upgrading
+        || (!applied(engine, &patch)? && !apply(engine).arg(&patch).output()?.status.success())
+    {
         let temp = tempfile::tempdir_in(&cache)?;
         let previous = if upgrading {
             stamp.clone()
@@ -113,7 +113,7 @@ fn migrate(engine: &Path, old: &Path, new: &Path, dir: &Path) -> Result<()> {
     if !delta.stdout.is_empty() {
         let path = dir.join("delta.patch");
         fs::write(&path, delta.stdout)?;
-        run(git(engine).arg("apply").arg(path))?;
+        run(apply(engine).arg(path))?;
     }
     Ok(())
 }
@@ -177,6 +177,11 @@ mod tests {
         sync(root, &engine, "engine.patch")?;
         sync(root, &engine, "engine.patch")?;
         assert_eq!(fs::read_to_string(&scene)?, "first\ntwo\nlast\n");
+        // Renzora sync rewrites touched manifests with CRLF, including on
+        // hosts where Git checks out LF. Re-running and upgrading must work.
+        fs::write(&scene, "first\r\ntwo\r\nlast\r\n")?;
+        sync(root, &engine, "engine.patch")?;
+        assert_eq!(fs::read(&scene)?, b"first\r\ntwo\r\nlast\r\n");
         // The previous patch was never committed. This upgrade uses the stamp.
         update("three")?;
         sync(root, &engine, "engine.patch")?;

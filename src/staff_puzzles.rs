@@ -169,7 +169,10 @@ impl Plugin for StaffPuzzlePlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 relay
@@ -343,7 +346,6 @@ fn select_interaction(
         }
     }
 }
-
 
 #[derive(Component)]
 struct WindRing {
@@ -628,18 +630,14 @@ impl IceStone {
     pub(crate) const CENTER: Vec3 = Vec3::new(0., 0.705, 0.);
 }
 #[derive(Component)]
-pub(crate) struct FrozenStone {
-    pub amount: f32,
+struct FrozenStone {
     next: f32,
     wait: f64,
 }
 impl FrozenStone {
     fn new(inputs: &mut crate::presentation::cues::CueParameters) -> Self {
-        inputs.luminous_channel = Some((3, 0));
-        inputs.script_vectors[3] = [0.; 4];
-        inputs.script_available |= 1 << 3;
+        inputs.vectors[3] = Vec4::ZERO;
         Self {
-            amount: 0.,
             next: 0.01,
             wait: 0.0166_f32 as f64,
         }
@@ -648,9 +646,7 @@ impl FrozenStone {
     fn advance(&mut self, seconds: f64, inputs: &mut crate::presentation::cues::CueParameters) {
         self.wait -= seconds;
         while self.wait <= 0. && self.next <= 1. {
-            self.amount = self.next;
-            inputs.luminous_channel = Some((3, 0));
-            inputs.script_vectors[3] = [self.amount; 4];
+            inputs.vectors[3] = Vec4::splat(self.next);
             self.next += 0.01;
             self.wait += 0.0166_f32 as f64;
         }
@@ -701,8 +697,7 @@ fn setup_ice(
             .source
             .get("targetname")
             .is_some_and(|name| name == "ice_chamber_digit")
-        {
-            if let (Some(slot), Some(value)) = (
+            && let (Some(slot), Some(value)) = (
                 source
                     .source
                     .get("script_noteworthy")
@@ -711,9 +706,9 @@ fn setup_ice(
                     .source
                     .get("script_string")
                     .and_then(|s| s.parse::<i8>().ok()),
-            ) {
-                commands.entity(entity).insert(IceDigit { slot, value });
-            }
+            )
+        {
+            commands.entity(entity).insert(IceDigit { slot, value });
         }
         if source
             .source
@@ -969,9 +964,7 @@ fn ice(
                 && !hit.weapon.0.contains("staff")
                 && game
                     .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id == hit.weapon)
+                    .weapon(&hit.weapon)
                     .is_some_and(|w| matches!(w.category, crate::origins::DamageCategory::Bullet))
             {
                 puzzles.broken_stones[index] = true;
@@ -1003,15 +996,7 @@ fn ice(
 
 #[test]
 fn simultaneous_bullets_shatter_a_frozen_stone_only_once() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let mut game: crate::assets::GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    game.content.weapons = weapons;
+    let game = crate::test_support::armed_game();
     let mut app = App::new();
     app.init_resource::<Time<Fixed>>()
         .init_resource::<StaffPuzzles>()
@@ -1070,16 +1055,15 @@ fn setup_fire(
             .source
             .get("script_noteworthy")
             .is_some_and(|name| name == "fire_torch_ternary")
-        {
-            if let (Some(group), Some(value)) = (
+            && let (Some(group), Some(value)) = (
                 brush.source.get("targetname"),
                 brush
                     .source
                     .get("script_int")
                     .and_then(|s| s.parse::<u8>().ok()),
-            ) {
-                groups.entry(group.clone()).or_default().push(value);
-            }
+            )
+        {
+            groups.entry(group.clone()).or_default().push(value);
         }
     }
     for values in groups.values() {
@@ -1097,16 +1081,14 @@ fn setup_fire(
                 .source
                 .get("script_noteworthy")
                 .is_some_and(|name| name == "fire_torch_ternary")
-        {
-            if let Some(value) = source
+            && let Some(value) = source
                 .source
                 .get("script_int")
                 .and_then(|s| s.parse::<u8>().ok())
-            {
-                commands
-                    .entity(entity)
-                    .insert((FireSymbol(value), Visibility::Hidden));
-            }
+        {
+            commands
+                .entity(entity)
+                .insert((FireSymbol(value), Visibility::Hidden));
         }
     }
 }
@@ -1191,10 +1173,7 @@ fn fire(
     game: Res<crate::assets::GameDefinition>,
     server: Res<AssetServer>,
     spatial: SpatialQuery,
-    volumes: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    volumes: crate::environment::triggers::ActiveVolumes,
     players: Query<(Entity, &Transform, &WeaponInventory), With<Player>>,
     enemies: Query<(
         &Transform,
@@ -1265,28 +1244,15 @@ fn fire(
         }
     }
     let inside = |point| {
-        spatial
-            .shape_intersections(
-                &Collider::sphere(0.1),
-                point,
-                Quat::IDENTITY,
-                &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
-            )
-            .iter()
-            .filter_map(|e| volumes.get(*e).ok())
-            .filter(|(_, state)| state.enabled)
-            .map(|(volume, _)| volume)
-            .any(|v| {
-                game.environment
-                    .triggers
-                    .iter()
-                    .find(|t| t.id == v.0)
-                    .is_some_and(|t| {
-                        t.source
-                            .get("targetname")
-                            .is_some_and(|n| n == "fire_sacrifice_volume")
-                    })
-            })
+        crate::environment::triggers::in_volume(
+            &game,
+            &volumes,
+            &spatial,
+            &Collider::sphere(0.1),
+            point,
+            Quat::IDENTITY,
+            "fire_sacrifice_volume",
+        )
     };
     for impact in impacts.read() {
         if !impact.weapon.0.contains("staff_fire") {
@@ -1312,7 +1278,7 @@ fn fire(
                     if !puzzles.fire_torches.contains(number) {
                         puzzles.rejected += 1;
                     }
-                    if puzzles.torches_lit % 12 != 0
+                    if !puzzles.torches_lit.is_multiple_of(12)
                         && puzzles
                             .lit_torches
                             .keys()

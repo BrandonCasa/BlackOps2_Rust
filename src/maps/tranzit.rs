@@ -86,44 +86,10 @@ fn inches(x: f32, y: f32, z: f32) -> Vec3 {
 fn local(pose: &Transform, point: Vec3) -> Vec3 {
     pose.rotation.inverse() * (point - pose.translation)
 }
-#[derive(Clone)]
-struct Volume {
-    shape: Collider,
-    pose: Transform,
-}
-impl Volume {
-    fn new(site: &Site) -> Self {
-        Self {
-            shape: site.collider.clone().unwrap_or_else(|| {
-                panic!(
-                    "missing {} ({}) collider",
-                    site.get("targetname"),
-                    site.model()
-                )
-            }),
-            pose: site.pose,
-        }
-    }
-    fn touches(&self, pose: &Transform, body: &Collider) -> bool {
-        avian3d::collision::collider::contact_query::intersection_test(
-            &self.shape,
-            self.pose.translation,
-            self.pose.rotation,
-            body,
-            pose.translation,
-            pose.rotation,
-        )
-        .unwrap_or(false)
-    }
-    fn contains(&self, point: Vec3) -> bool {
-        self.shape
-            .contains_point(self.pose.translation, self.pose.rotation, point)
-    }
-}
 fn volumes(game: &GameDefinition, name: &str) -> Vec<Volume> {
     game.sites
-        .iter()
-        .filter(|s| s.named(name) && s.collider.is_some())
+        .named(name)
+        .filter(|s| s.collider.is_some())
         .map(Volume::new)
         .collect()
 }

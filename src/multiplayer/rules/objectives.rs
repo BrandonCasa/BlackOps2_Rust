@@ -140,11 +140,21 @@ impl MatchRules {
             Mode::Demolition => &["dem_a", "dem_b", "dem_overtime"],
             _ => &[],
         };
-        for kind in required {
-            if !sites
-                .iter()
-                .any(|s| s.kind == *kind && s.position.is_finite())
+        // A later good marker cannot repair an invalid first match, and
+        // rotating modes consume every hill in the exported order.
+        for site in sites {
+            if !site.position.is_finite()
+                || !site.yaw.is_finite()
+                || site.radius.is_some_and(|v| !v.is_finite() || v < 0.)
+                || site
+                    .half_extents
+                    .is_some_and(|v| !v.is_finite() || v.min_element() < 0.)
             {
+                return Err(format!("Invalid map objective {}", site.kind));
+            }
+        }
+        for kind in required {
+            if !sites.iter().any(|s| s.kind == *kind) {
                 return Err(format!("{} requires map objective {kind}", mode.title()));
             }
         }

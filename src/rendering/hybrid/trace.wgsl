@@ -173,6 +173,24 @@ struct Hit {
     emission: vec3f,
 }
 
+fn emission_at(pixel: vec2u) -> vec3f {
+    let glow = textureLoad(atlas, pixel, 0);
+    let encoded = glow.rgb / max(glow.a, 1.0 / 255.0);
+    return encoded * encoded;
+}
+
+// Each texel has its own HDR divisor. Filtering the packed texels makes a
+// hot ember nearly disappear next to black. Blend radiance inside the tile.
+fn hit_emission(origin: vec2u, uv: vec2f) -> vec3f {
+    let pixel = uv * 64.0 - 0.5;
+    let lo = vec2u(vec2i(floor(pixel)) + 64) % vec2u(64);
+    let hi = (lo + 1u) % vec2u(64);
+    let f = fract(pixel);
+    let a = mix(emission_at(origin + lo), emission_at(origin + vec2u(hi.x, lo.y)), f.x);
+    let b = mix(emission_at(origin + vec2u(lo.x, hi.y)), emission_at(origin + hi), f.x);
+    return mix(a, b, f.y);
+}
+
 fn intersect(p: vec3f, direction: vec3f) -> Hit {
     var q: ray_query<vertex_return>;
     rayQueryInitialize(&q, scene, RayDesc(RAY_FLAG_NONE, 0x01u, BIAS, MAX_RAY, p, direction));
@@ -194,16 +212,16 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     if tile.z == 0u {
         return Hit(hit.t, faceForward(n, direction, n), tile.w != 0u, vec3f(0), vec3f(0));
     }
-    let pixel = min(vec2u(hit_uv(hit, id) * 64.0), vec2u(63));
-    let color = textureLoad(atlas, tile.xy + pixel, 0).rgb;
+    // Bilinear secondary hits without bleeding into adjacent 64x64 tiles.
+    let uv = hit_uv(hit, id);
+    let pixel = clamp(uv * 64.0, vec2f(0.5), vec2f(63.5));
+    let texel = 1.0 / vec2f(textureDimensions(atlas));
+    let color = textureSampleLevel(atlas, projected_sampler, (vec2f(tile.xy) + pixel) * texel, 0.0).rgb;
     var emission = vec3f(0);
     if tile.z >= 2u {
         let index = tile.z - 2u;
         let origin = vec2u(index % 64u, index / 64u) * 64u;
-        // Emission alpha divides HDR radiance.
-        let glow = textureLoad(atlas, origin + pixel, 0);
-        let encoded = glow.rgb / max(glow.a, 1.0 / 255.0);
-        emission = encoded * encoded;
+        emission = hit_emission(origin, uv);
     }
     return Hit(hit.t, faceForward(n, direction, n), false, color * color, emission);
 }
@@ -250,6 +268,7 @@ struct Candidate {
     power: f32,
     dir: vec3f,
     distance: f32,
+    angular_radius: f32,
     id: u32,
 }
 
@@ -277,7 +296,7 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
         let rgb = light.rgb_inner.rgb * (dot(n, dir) * falloff(light, -dir, d));
         let power = luminance(rgb);
         if power <= max(0.0001, select(second.power, spare.power, budget == 2u)) { continue; }
-        let candidate = Candidate(rgb, power, dir, d - light.shell, i);
+        let candidate = Candidate(rgb, power, dir, d - light.shell, light.emitter_radius / d, i);
         if power > first.power {
             spare = second;
             second = first;
@@ -511,19 +530,13 @@ fn previous_at(pixel: vec2i, size: vec2u, expected_depth: f32, n: vec3f,
     return h;
 }
 
-fn sun_specular(v: vec3f, n: vec3f, roughness: f32, f0: f32) -> f32 {
-    let l = view.sun_direction.xyz;
-    let nl = dot(n, l);
-    let nv = dot(n, v);
-    if nl <= 0.0 || nv <= 0.0 {
-        return 0.0;
-    }
-    let h = normalize(l + v);
-    let a = max(roughness * roughness, 0.02);
-    let nh = saturate(dot(n, h));
-    let f = nh * nh * (a * a - 1.0) + 1.0;
-    return (a * a / (f * f)) * smith(nl, a) * smith(nv, a)
-        * fresnel(f0, dot(v, h)) / (4.0 * nl * nv);
+// Candidate RGB already includes the incidence cosine and range falloff.
+// Reuse the selected light and its shadow ray for the glossy lobe.
+fn local_light(c: Candidate, visibility: f32, diffuse: vec3f, n: vec3f, v: vec3f,
+    roughness: f32, f0: f32) -> vec3f {
+    if visibility <= 0.0 || c.power <= 0.0 { return vec3f(0); }
+    let width = sqrt(min(1.0, roughness * roughness + 0.5 * c.angular_radius));
+    return c.rgb * visibility * (diffuse + direct_specular(n, v, c.dir, width, vec3f(f0)));
 }
 
 fn ndc_at(pixel: vec2u, size: vec2u) -> vec2f {
@@ -670,9 +683,10 @@ struct Lobe {
     brightest: vec4f,
     second: f32,
     count: u32,
+    glossy_hit: bool,
 }
 
-fn include_sample(lobe: Lobe, rgb: vec3f, w: f32) -> Lobe {
+fn include_sample(lobe: Lobe, rgb: vec3f, w: f32, glossy_hit: bool) -> Lobe {
     if w <= 0.0 { return lobe; }
     var result = lobe;
     let intensity = max(luminance(rgb), 0.25 * max(rgb.r, max(rgb.g, rgb.b)));
@@ -681,6 +695,7 @@ fn include_sample(lobe: Lobe, rgb: vec3f, w: f32) -> Lobe {
         result.sum += lobe.brightest.rgb;
         result.brightest = vec4f(weighted, intensity);
         result.second = lobe.brightest.a;
+        result.glossy_hit = glossy_hit;
     } else {
         result.sum += weighted;
         result.second = max(lobe.second, intensity);
@@ -690,12 +705,17 @@ fn include_sample(lobe: Lobe, rgb: vec3f, w: f32) -> Lobe {
     return result;
 }
 
-fn resolve_lobe(lobe: Lobe, contrast: f32) -> vec3f {
+fn resolve_lobe(lobe: Lobe, contrast: f32, preserve: f32) -> vec3f {
     // Limit only unsupported peaks. Scale all channels together so a saturated
     // emitter keeps its hue. Thin geometry may have no agreeing neighbors.
     var scale = 1.0;
-    if lobe.count >= 4u && lobe.brightest.a > lobe.second * contrast {
-        scale = lobe.second * contrast / lobe.brightest.a;
+    let limit = lobe.second * contrast;
+    if lobe.count >= 4u && lobe.brightest.a > limit {
+        // A narrow reflection can be a single hit surrounded by black.
+        // Keep it on smooth surfaces, bounded to one stop over film white.
+        let peak = min(lobe.brightest.a, 0.5 / max(view.sun_direction.w, 1e-6));
+        let amount = select(0.0, preserve, lobe.glossy_hit);
+        scale = mix(limit, max(limit, peak), amount) / lobe.brightest.a;
     }
     return (lobe.sum + lobe.brightest.rgb * scale) / lobe.weight;
 }
@@ -737,12 +757,13 @@ fn denoise(@builtin(global_invocation_id) gid: vec3u) {
                 spec_w *= saturate(1.0 - gap * (1.0 - rough));
             }
             let br = unpack2x16float(tap.diffuse_b_spec_r);
-            illumination = include_sample(illumination, vec3f(unpack2x16float(tap.diffuse_rg), br.x), diffuse_w);
-            reflection = include_sample(reflection, vec3f(br.y, unpack2x16float(tap.spec_gb)), spec_w);
+            illumination = include_sample(illumination, vec3f(unpack2x16float(tap.diffuse_rg), br.x), diffuse_w, false);
+            reflection = include_sample(reflection, vec3f(br.y, unpack2x16float(tap.spec_gb)), spec_w, tap.distance > 0.0);
         }
     }
-    let gi = resolve_lobe(illumination, 2.0);
-    let spec = resolve_lobe(reflection, mix(6.0, 2.0, rough));
+    let gi = resolve_lobe(illumination, 2.0, 0.0);
+    let preserve = 1.0 - smoothstep(0.08, 0.24, rough);
+    let spec = resolve_lobe(reflection, mix(6.0, 2.0, rough), preserve);
     samples[index] = Incident(center.depth, center.normal, pack2x16float(gi.rg),
         pack2x16float(vec2f(gi.b, spec.r)), pack2x16float(spec.gb), center.distance);
 }
@@ -957,8 +978,10 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let sun = view.sun_rgb.xyz * (cosine * visibility.x);
-    let local = lights.first.rgb * visibility.y + lights.second.rgb * visibility.z + lights.spare.rgb * visibility.w;
-    let direct = diffuse * (sun + local) + sun * sun_specular(v, n, roughness, f0);
+    let direct = sun * (diffuse + direct_specular(n, v, view.sun_direction.xyz, roughness, vec3f(f0)))
+        + local_light(lights.first, visibility.y, diffuse, n, v, roughness, f0)
+        + local_light(lights.second, visibility.z, diffuse, n, v, roughness, f0)
+        + local_light(lights.spare, visibility.w, diffuse, n, v, roughness, f0);
     let exposure = view.sun_direction.w;
     let path = gather(pixel, size, receiver, n, roughness, diffuse, water, tile_base);
     var indirect = path.radiance * (attenuation * exposure);

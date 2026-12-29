@@ -215,16 +215,7 @@ impl Pawn {
         let inventory = soldier.equip();
         let health = if hardcore { 30 } else { 100 };
         Self {
-            player: Player {
-                yaw,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height,
-                grounded: false,
-                crouched: false,
-                prone: false,
-                eye_height: tuning.eye_height,
-            },
+            player: Player::standing(tuning, yaw),
             soldier,
             inventory,
             position: Transform::from_translation(feet + Vec3::Y * (height * 0.5)),

@@ -12,6 +12,7 @@ use super::{
     AssetRoot, CampaignInstalled, Launch, LaunchError, MatchConfig, arsenal, arsenal::Loadout,
     maps, network, rules,
 };
+use crate::input::{Setting, SettingsMenu};
 use crate::{
     input::{Action, Binding, ControlSettings, settings},
     maps::MapId,
@@ -23,7 +24,6 @@ use bevy::{
 };
 use classes::Slot;
 use lobby::{Field, LobbyState, MatchOption};
-use options::Setting;
 use profile::PlayerFile;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -163,6 +163,7 @@ enum Choice {
     Prestige,
     Match(MatchOption),
     Edit(Field),
+    Fov,
     Setting(Setting),
     Rebind(Action),
 }
@@ -181,6 +182,7 @@ impl Row {
         matches!(
             self.choice,
             Choice::RecordFilter
+                | Choice::Fov
                 | Choice::Setting(_)
                 | Choice::Match(
                     Hosting
@@ -418,7 +420,11 @@ impl Menu {
                 .unwrap_or_default();
         }
         self.rows = rows;
-        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.focus(self.selected);
+    }
+
+    fn focus(&mut self, index: usize) {
+        self.selected = index.min(self.rows.len().saturating_sub(1));
         self.first_row = self
             .first_row
             .clamp(
@@ -491,132 +497,154 @@ impl Menu {
 
     fn run_command(
         &mut self,
-        command: MenuCommand,
+        command: &MenuCommand,
         controls: &mut ControlSettings,
     ) -> Result<Option<Launch>, String> {
+        use MenuCommand::*;
         self.sequence = self.sequence.wrapping_add(1);
         self.error = None;
         if let Some(action) = self.capture {
-            match command {
-                MenuCommand::Bind(binding) => controls.rebind(action, Some(binding))?,
-                MenuCommand::Clear => controls.rebind(action, None)?,
-                MenuCommand::Back => (),
+            match *command {
+                Bind(binding) => controls.rebind(action, Some(binding))?,
+                Clear => controls.rebind(action, None)?,
+                Back => (),
                 _ => return Ok(None),
             }
             self.capture = None;
-            return Ok(None);
-        }
-        if self.edit.is_some() {
+        } else if self.edit.is_some() {
             self.type_text(command)?;
+            if self.edit.is_some() {
+                return Ok(None);
+            }
+        } else if self.navigate(command) {
             return Ok(None);
+        } else {
+            match *command {
+                Back => self.back(),
+                _ if self.rows.is_empty() => return Ok(None),
+                Clear => match self.rows[self.selected].choice {
+                    Choice::Open(Page::Items(slot))
+                    | Choice::Item(slot, _)
+                    | Choice::ClearSlot(slot) => slot.change(&mut self.draft, None)?,
+                    Choice::Rebind(action) => controls.rebind(action, None)?,
+                    Choice::Edit(Field::Password) => self.lobby.password.clear(),
+                    _ => return Ok(None),
+                },
+                Select | Left | Right => {
+                    let step = match command {
+                        Left => -1,
+                        Right => 1,
+                        _ => 0,
+                    };
+                    if let Some(launch) = self.activate(step, controls)? {
+                        return Ok(Some(launch));
+                    }
+                }
+                _ => return Ok(None),
+            }
         }
+        self.refresh(controls);
+        Ok(None)
+    }
+
+    // Keep live server listings and class previews intact when only focus moves.
+    fn navigate(&mut self, command: &MenuCommand) -> bool {
+        use MenuCommand::*;
         let count = self.rows.len();
-        match command {
-            MenuCommand::Back => self.back(),
-            _ if count == 0 => (),
-            MenuCommand::Up => self.selected = (self.selected + count - 1) % count,
-            MenuCommand::Down => self.selected = (self.selected + 1) % count,
-            MenuCommand::PageUp => self.selected = self.selected.saturating_sub(view::PAGE_SIZE),
-            MenuCommand::PageDown => {
-                self.selected = (self.selected + view::PAGE_SIZE).min(count - 1)
+        let index = match *command {
+            Up if count > 0 => (self.selected + count - 1) % count,
+            Down if count > 0 => (self.selected + 1) % count,
+            PageUp => self.selected.saturating_sub(view::PAGE_SIZE),
+            PageDown => self.selected + view::PAGE_SIZE,
+            Focus(index) if index < count => index,
+            _ => return false,
+        };
+        self.focus(index);
+        true
+    }
+
+    fn activate(
+        &mut self,
+        step: i32,
+        controls: &mut ControlSettings,
+    ) -> Result<Option<Launch>, String> {
+        let choice = self.rows[self.selected].choice.clone();
+        match choice {
+            Choice::Setting(setting) => {
+                SettingsMenu::Multiplayer.adjust(setting, controls, if step < 0 { -1. } else { 1. })
             }
-            MenuCommand::Focus(index) if index < count => self.selected = index,
-            MenuCommand::Clear => match self.rows[self.selected].choice {
-                Choice::Open(Page::Items(slot))
-                | Choice::Item(slot, _)
-                | Choice::ClearSlot(slot) => {
-                    slot.change(&mut self.draft, None)?;
+            Choice::Fov => {
+                let increment = if step < 0 { -5. } else { 5. };
+                self.player.fov = (self.player.fov + increment).clamp(65., 120.);
+                self.save_player();
+            }
+            Choice::Match(option) => return self.change_match(option, step),
+            Choice::RecordFilter => {
+                let modes = rules::Mode::ALL;
+                let current = modes
+                    .iter()
+                    .position(|m| Some(*m) == self.record_filter)
+                    .unwrap_or(modes.len());
+                let delta = if step < 0 { modes.len() } else { 1 };
+                self.record_filter = modes.get((current + delta) % (modes.len() + 1)).copied();
+            }
+            _ if step != 0 => (),
+            Choice::Open(page) => {
+                if let Page::Items(Slot::Attachments(primary) | Slot::Camo(primary)) = page
+                    && classes::gun(&self.draft, primary).is_none()
+                {
+                    return Err("Select a weapon first.".into());
                 }
-                Choice::Rebind(action) => controls.rebind(action, None)?,
-                Choice::Edit(Field::Password) => self.lobby.password.clear(),
-                _ => (),
-            },
-            MenuCommand::Select | MenuCommand::Left | MenuCommand::Right => {
-                let step = match command {
-                    MenuCommand::Left => -1,
-                    MenuCommand::Right => 1,
-                    _ => 0,
-                };
-                let choice = self.rows[self.selected].choice.clone();
-                match choice {
-                    Choice::Setting(setting) => self.change_setting(setting, step, controls)?,
-                    Choice::Match(option) => return self.change_match(option, step),
-                    Choice::RecordFilter => {
-                        let modes = rules::Mode::ALL;
-                        let current = modes
-                            .iter()
-                            .position(|m| Some(*m) == self.record_filter)
-                            .unwrap_or(modes.len());
-                        let delta = if step < 0 { modes.len() } else { 1 };
-                        self.record_filter =
-                            modes.get((current + delta) % (modes.len() + 1)).copied();
-                    }
-                    _ if step != 0 => (),
-                    Choice::Open(page) => {
-                        if let Page::Items(Slot::Attachments(primary) | Slot::Camo(primary)) = page
-                        {
-                            let gun = if primary {
-                                &self.draft.primary
-                            } else {
-                                &self.draft.secondary
-                            };
-                            if gun.is_none() {
-                                return Err("Select a weapon first.".into());
-                            }
-                        }
-                        self.open(page);
-                    }
-                    Choice::Back => self.back(),
-                    Choice::Campaign => return Ok(Some(Launch::Campaign)),
-                    Choice::Quit => return Ok(Some(Launch::Quit)),
-                    Choice::Leave => return Ok(Some(Launch::Menu)),
-                    Choice::Resume => self.resume(),
-                    Choice::Edit(field) => self.start_edit(field),
-                    Choice::Rebind(action) => self.capture = Some(action),
-                    Choice::Class(index) => {
-                        self.class = index;
-                        if self.in_match {
-                            self.player.selected = index;
-                            self.apply_class = true;
-                            self.save_player();
-                            self.resume();
-                        } else {
-                            self.draft = self.player.classes[index].clone();
-                            self.draft_name = self.player.class_names[index].clone();
-                            self.open(Page::Class);
-                        }
-                    }
-                    Choice::SaveClass => {
-                        self.draft.validate()?;
-                        self.player.classes[self.class] = self.draft.clone();
-                        self.player.class_names[self.class] = self.draft_name.clone();
-                        self.player.selected = self.class;
-                        self.save_player();
-                        self.back();
-                    }
-                    Choice::ResetClass => self.draft = Loadout::preset(self.class),
-                    Choice::ClearClass => self.draft = Loadout::empty(),
-                    Choice::Item(slot, id) => {
-                        slot.change(&mut self.draft, Some(&id))?;
-                        if matches!(slot, Slot::Weapon(_) | Slot::Camo(_)) {
-                            self.back();
-                        }
-                    }
-                    Choice::ClearSlot(slot) => {
-                        slot.change(&mut self.draft, None)?;
-                        self.back();
-                    }
-                    Choice::SetStreak(index, id) => self.set_streak(index, id)?,
-                    Choice::Prestige => {
-                        if !self.player.profile.enter_prestige() {
-                            return Err("Finish level 55 before entering the next prestige.".into());
-                        }
-                        self.save_player();
-                        self.back();
-                    }
+                self.open(page);
+            }
+            Choice::Back => self.back(),
+            Choice::Campaign => return Ok(Some(Launch::Campaign)),
+            Choice::Quit => return Ok(Some(Launch::Quit)),
+            Choice::Leave => return Ok(Some(Launch::Menu)),
+            Choice::Resume => self.resume(),
+            Choice::Edit(field) => self.start_edit(field),
+            Choice::Rebind(action) => self.capture = Some(action),
+            Choice::Class(index) => {
+                self.class = index;
+                if self.in_match {
+                    self.player.selected = index;
+                    self.apply_class = true;
+                    self.save_player();
+                    self.resume();
+                } else {
+                    self.draft = self.player.classes[index].clone();
+                    self.draft_name = self.player.class_names[index].clone();
+                    self.open(Page::Class);
                 }
             }
-            _ => (),
+            Choice::SaveClass => {
+                self.draft.validate()?;
+                self.player.classes[self.class] = self.draft.clone();
+                self.player.class_names[self.class] = self.draft_name.clone();
+                self.player.selected = self.class;
+                self.save_player();
+                self.back();
+            }
+            Choice::ResetClass => self.draft = Loadout::preset(self.class),
+            Choice::ClearClass => self.draft = Loadout::empty(),
+            Choice::Item(slot, id) => {
+                slot.change(&mut self.draft, Some(&id))?;
+                if matches!(slot, Slot::Weapon(_) | Slot::Camo(_)) {
+                    self.back();
+                }
+            }
+            Choice::ClearSlot(slot) => {
+                slot.change(&mut self.draft, None)?;
+                self.back();
+            }
+            Choice::SetStreak(index, id) => self.set_streak(index, id)?,
+            Choice::Prestige => {
+                if !self.player.profile.enter_prestige() {
+                    return Err("Finish level 55 before entering the next prestige.".into());
+                }
+                self.save_player();
+                self.back();
+            }
         }
         Ok(None)
     }
@@ -654,12 +682,10 @@ impl Menu {
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        let (controls, store) = settings::SettingsStore::load(settings::local_path());
-        app.insert_resource(controls)
-            .insert_resource(store)
-            .add_systems(Startup, |mut commands: Commands| {
-                commands.spawn(Camera2d);
-            });
+        settings::install(app, settings::local_path());
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.spawn(Camera2d);
+        });
         install(app);
     }
 }
@@ -714,7 +740,7 @@ fn setup(
         root.0.clone(),
         config.is_some(),
         campaign.is_some_and(|c| c.0),
-        settings::local_path().map(|p| p.with_file_name("multiplayer.json")),
+        crate::persistence::local_path("multiplayer.json"),
     );
     if let Some(failure) = failure {
         menu.error = Some(failure.0.clone());
@@ -741,7 +767,7 @@ fn apply(
     mut commands: MessageReader<MenuCommand>,
     mut menu: ResMut<Menu>,
     mut controls: ResMut<ControlSettings>,
-    store: Option<Res<settings::SettingsStore>>,
+    mut store: ResMut<settings::SettingsStore>,
     config: Option<ResMut<MatchConfig>>,
     mut blocked: ResMut<InputBlocked>,
     mut launch: MessageWriter<Launch>,
@@ -749,10 +775,9 @@ fn apply(
     if commands.is_empty() {
         return;
     }
-    let saved = controls.clone();
     let previous_fov = menu.player.fov;
     for command in commands.read() {
-        match menu.run_command(command.clone(), &mut controls) {
+        match menu.run_command(command, &mut controls) {
             Ok(Some(action)) => {
                 launch.write(action);
                 break;
@@ -760,7 +785,6 @@ fn apply(
             Ok(None) => (),
             Err(error) => menu.error = Some(error),
         }
-        menu.refresh(&controls);
     }
     blocked.0 = menu.in_match && menu.page != Page::Playing;
     if let Some(mut config) = config {
@@ -772,16 +796,8 @@ fn apply(
             config.fov = menu.player.fov;
         }
     }
-    if *controls != saved {
-        let result = store
-            .as_deref()
-            .filter(|store| store.error.is_none())
-            .and_then(|store| store.path.as_deref())
-            .ok_or_else(|| "Cannot write the current settings file.".to_owned())
-            .and_then(|path| settings::write(path, &controls));
-        if let Err(error) = result {
-            menu.error = Some(error);
-        }
+    if let Some(error) = store.save_changes(&controls) {
+        menu.error = Some(error);
     }
 }
 

@@ -88,14 +88,8 @@ pub(super) fn active<'a>(
 
 #[test]
 fn overlay_follows_the_selected_optic_and_releases_with_aim() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-        ui_assets: Vec<crate::origins::UiAsset>,
-    }
-    let catalog: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let lookup = |name: &str| catalog.weapons.iter().find(|w| w.id.0 == name).unwrap();
+    let catalog = &*crate::test_support::ARSENAL;
+    use crate::test_support::weapon as lookup;
     let dsr = lookup("weapon.dsr50_upgraded_zm");
     let mut inventory = WeaponInventory::default();
     inventory.grant(dsr).unwrap();

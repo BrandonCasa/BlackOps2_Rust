@@ -1,6 +1,7 @@
 """Small exporter tests plus integrity checks on a locally exported multiplayer library."""
 
 import json
+import os
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
@@ -9,6 +10,7 @@ import unittest
 from PIL import Image
 from mp_arsenal import current, publish, write
 from mp_arsenal_catalog import CATALOG, option_id
+from mp_arsenal_images import Images
 from mp_arsenal_models import piece, weapon
 
 
@@ -17,6 +19,38 @@ ART = ROOT / "target/assets/multiplayer/arsenal"
 
 
 class ArsenalTests(unittest.TestCase):
+    def test_diamond_uses_both_maps_and_keeps_gold_trim_separate(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for folder in ("mp", "materials", "images", "camo"):
+                (root / folder).mkdir()
+            (root / "mp/weaponoptions.csv").write_text("1,camo,,1,1\n", encoding="utf-8")
+            # The shader expects SparkleMap first regardless of the source texture order.
+            write(root / "materials/diamond.json", dict(textures=[
+                dict(name="WarpMap", image="facets"), dict(name="SparkleMap", image="spark"),
+            ]))
+            write(root / "materials/gold.json", dict(textures=[dict(name="colorMap", image="gold")]))
+            for name, color in (("spark", "blue"), ("facets", "green"), ("gold", "gold")):
+                Image.new("RGB", (4, 4), color).save(root / f"images/{name}.dds")
+            uv = [2.5, 1.5, -.25, .125]
+            overrides = [
+                dict(baseMaterial="body", camoMaterial="diamond"),
+                dict(baseMaterial="trim", camoMaterial="gold"),
+            ]
+            write(root / "camo/test.json", dict(camoSets=[], camoMaterials=[
+                dict(materials=[dict(shaderConsts=uv, materialOverrides=overrides)])
+            ]))
+            items = {"camos": [{"id": "none"}, {"id": "diamond"}]}
+            palette = Images([root], root / "out").camos([root], items)
+            for part, effect, files in (("body", "diamond", ["spark", "facets"]),
+                                        ("trim", "metal", ["gold"])):
+                binding = palette["bindings"][part]["diamond"]
+                self.assertEqual(binding["uv"], uv)
+                textures = [f"images/{name}.dds" for name in files]
+                self.assertEqual(palette["finishes"][binding["finish"]], dict(effect=effect, textures=textures))
+                for path in textures:
+                    self.assertEqual((root / "out" / path).read_bytes(), (root / path).read_bytes())
+
     def test_cache_tracks_new_and_changed_outputs_without_replacing_reused_files(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -27,15 +61,50 @@ class ArsenalTests(unittest.TestCase):
             (output / "models" / "changed").write_bytes(b"old")
             (stage / "models" / "changed").write_bytes(b"new")
             write(stage / "manifest.json", {"version": 2})
-            sizes = publish(stage, output)
+            stamps = publish(stage, output)
             self.assertTrue((stage / "models" / "reused").is_file())
             self.assertEqual((output / "models" / "changed").read_bytes(), b"new")
             self.assertEqual(json.loads((output / "manifest.json").read_bytes()), {"version": 2})
-            write(cache, {"source": "revision", "files": sizes})
+            write(cache, {"source": "revision", "files": stamps})
             self.assertTrue(current(output, cache, "revision"))
             self.assertFalse(current(output, cache, "different"))
-            (output / "models" / "changed").write_bytes(b"")
+            changed = output / "models" / "changed"
+            modified = changed.stat().st_mtime_ns + 2_000_000_000
+            changed.write_bytes(b"old")
+            os.utime(changed, ns=(modified, modified))
             self.assertFalse(current(output, cache, "revision"))
+            changed.write_bytes(b"")
+            self.assertFalse(current(output, cache, "revision"))
+            changed.unlink()
+            self.assertFalse(current(output, cache, "revision"))
+
+    def test_truncated_or_incomplete_cache_entries_request_a_rebuild(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "output"
+            output.mkdir()
+            write(output / "manifest.json", {"version": 2})
+            cache = root / "cache.json"
+            cache.write_bytes(b'{"source":"revision",')
+            self.assertFalse(current(output, cache, "revision"))
+            for entry in (None, [], {}, {"source": "revision"},
+                          {"source": "revision", "files": {}},
+                          {"source": "revision", "files": {"manifest.json": []}}):
+                with self.subTest(entry=entry):
+                    write(cache, entry)
+                    self.assertFalse(current(output, cache, "revision"))
+
+    def test_incomplete_staging_does_not_replace_live_assets(self):
+        with TemporaryDirectory() as directory:
+            stage, output = (Path(directory) / d for d in ("stage", "output"))
+            for folder, image in ((stage, b"new"), (output, b"old")):
+                folder.mkdir()
+                (folder / "weapon.dds").write_bytes(image)
+            write(output / "manifest.json", {"version": 1})
+            with self.assertRaises(FileNotFoundError):
+                publish(stage, output)
+            self.assertEqual((output / "weapon.dds").read_bytes(), b"old")
+            self.assertTrue((stage / "weapon.dds").is_file())
 
     def test_class_ids_are_unambiguous(self):
         items = json.loads(CATALOG.read_bytes())
@@ -132,13 +201,14 @@ class ExportedArsenalTests(unittest.TestCase):
                 self.assertEqual(icon.size, (256, 256), row["id"])
 
     def test_sustained_player_fire_has_a_loop_and_release(self):
-        for weapon in ("minigun_mp", "minigun_wager_mp"):
-            actions = self.data["weapons"][weapon]["actions"]
+        for name in ("minigun_mp", "minigun_wager_mp"):
+            actions = self.data["weapons"][name]["actions"]
             for key in ("startFireSoundPlayer", "loopFireSoundPlayer", "loopFireEndSoundPlayer"):
-                voices = self.data["sounds"][actions[key]]
-                self.assertTrue(voices)
-                if key == "loopFireSoundPlayer":
-                    self.assertTrue(any(v["looping"] for v in voices))
+                with self.subTest(weapon=name, event=key):
+                    voices = self.data["sounds"][actions[key]]
+                    self.assertTrue(voices)
+                    if key == "loopFireSoundPlayer":
+                        self.assertTrue(any(v["looping"] for v in voices))
 
     def test_each_clip_label_targets_its_own_animation(self):
         groups = {}

@@ -55,92 +55,113 @@ pub const ALIGNMENT: &[[f32; 3]] = &[
     [0.000000, 17.272000, 44.297600],
 ];
 
-use bevy::prelude::*;
+use crate::origins::zones::EntityRecord;
+use bevy::{
+    platform::collections::{HashMap, HashSet},
+    prelude::*,
+};
+use std::sync::Arc;
 
-pub(super) struct Footprint {
+pub(crate) struct Footprint {
     pub point: Vec3,
     pub lights: Vec<Transform>,
 }
 
-pub(super) fn warning_paths(bytes: &[u8]) -> [[Vec<Footprint>; 2]; 3] {
-    #[derive(serde::Deserialize)]
-    struct Map {
-        entities: Vec<Record>,
+pub(crate) type WarningPaths = [[Arc<[Footprint]>; 2]; 3];
+
+pub(crate) fn warning_paths(entities: &[EntityRecord]) -> Result<WarningPaths, String> {
+    // The warning FX use the robot's angle convention, not the BSP world frame.
+    fn position(entity: &EntityRecord) -> Result<Vec3, String> {
+        let v = entity.vector("origin")?;
+        Ok(Vec3::new(v.x, v.z, -v.y) * crate::assets::SOURCE_UNIT_METERS)
     }
-    #[derive(serde::Deserialize)]
-    struct Record {
-        #[serde(default)]
-        targetname: String,
-        #[serde(default)]
-        target: String,
-        #[serde(default)]
-        origin: String,
-        #[serde(default)]
-        angles: String,
+
+    let mut named = HashMap::<_, Vec<_>>::default();
+    for entity in entities {
+        if let Some(name) = entity.text("targetname") {
+            named.entry(name).or_default().push(entity);
+        }
     }
-    fn vector(text: &str) -> Vec3 {
-        let values: Vec<f32> = text
-            .split_whitespace()
-            .map(|v| v.parse().expect("Robot marker vector"))
-            .collect();
-        assert_eq!(values.len(), 3, "Required robot marker vector");
-        let v = Vec3::new(values[0], values[2], -values[1]) * 0.0254;
-        assert!(v.is_finite());
-        v
-    }
-    let map: Map = serde_json::from_slice(bytes).expect("Original robot map entities");
-    std::array::from_fn(|robot| {
-        let prefix = ["nml", "trench", "church"][robot];
+    let mut paths: WarningPaths = default();
+    for (sides, prefix) in paths.iter_mut().zip(["nml", "trench", "church"]) {
         let light_name = format!("{prefix}_foot_warn_light");
-        let lights: Vec<_> = map
-            .entities
-            .iter()
-            .filter(|e| e.targetname == light_name)
-            .map(|e| {
-                let mut pose = Transform::from_translation(vector(&e.origin));
-                if !e.angles.is_empty() {
-                    let angles: Vec<f32> = e
-                        .angles
-                        .split_whitespace()
-                        .map(|v| v.parse::<f32>().unwrap().to_radians())
-                        .collect();
-                    assert_eq!(angles.len(), 3);
-                    pose.rotation = Quat::from_rotation_y(-angles[1])
-                        * Quat::from_rotation_z(-angles[0])
-                        * Quat::from_rotation_x(angles[2]);
-                }
-                pose
-            })
-            .collect();
-        assert!(!lights.is_empty(), "Required robot {robot} warning lights");
-        std::array::from_fn(|side| {
-            let mut name = format!("{prefix}_warn_light_fp_ref_{}", ["left", "right"][side]);
-            let mut visited = std::collections::BTreeSet::new();
+        let mut lights = Vec::new();
+        for &light in named
+            .get(light_name.as_str())
+            .ok_or_else(|| format!("Missing robot warning lights {light_name}"))?
+        {
+            let mut pose = Transform::from_translation(position(light)?);
+            if light.text("angles").is_some_and(|a| !a.is_empty()) {
+                let angles = light.vector("angles")?;
+                pose.rotation = Quat::from_rotation_y(-angles.y.to_radians())
+                    * Quat::from_rotation_z(-angles.x.to_radians())
+                    * Quat::from_rotation_x(angles.z.to_radians());
+            }
+            lights.push(pose);
+        }
+        for (side, foot) in sides.iter_mut().zip(["left", "right"]) {
+            let first = format!("{prefix}_warn_light_fp_ref_{foot}");
+            let mut name = first.as_str();
+            let mut visited = HashSet::<&str>::default();
             let mut path = Vec::new();
             while !name.is_empty() {
-                assert!(
-                    visited.insert(name.clone()),
-                    "Robot footprint target cycle: {name}"
-                );
-                let marker = map
-                    .entities
-                    .iter()
-                    .find(|e| e.targetname == name)
-                    .unwrap_or_else(|| panic!("Required robot footprint marker {name}"));
-                let point = vector(&marker.origin);
+                if !visited.insert(name) {
+                    return Err(format!("Robot footprint target cycle at {name}"));
+                }
+                let marker = named
+                    .get(name)
+                    .and_then(|rows| rows.first())
+                    .ok_or_else(|| format!("Missing robot footprint marker {name}"))?;
+                let point = position(marker)?;
                 path.push(Footprint {
                     point,
                     lights: lights
                         .iter()
                         .copied()
                         .filter(|light| {
-                            light.translation.distance_squared(point) < (800_f32 * 0.0254).powi(2)
+                            light.translation.distance_squared(point)
+                                < (800. * crate::assets::SOURCE_UNIT_METERS).powi(2)
                         })
                         .collect(),
                 });
-                name.clone_from(&marker.target);
+                name = marker.text("target").unwrap_or_default();
             }
-            path
-        })
-    })
+            *side = path.into();
+        }
+    }
+    Ok(paths)
+}
+
+#[test]
+fn warning_markers_follow_the_first_target_and_reject_broken_routes() {
+    use serde_json::json;
+    let mut rows = Vec::new();
+    for prefix in ["nml", "trench", "church"] {
+        for x in [0, 799, 800] {
+            rows.push(json!({"id":rows.len(),"targetname":format!("{prefix}_foot_warn_light"),"origin":format!("{x} 1 2"), "angles":"20 30 45"}));
+        }
+        for side in ["left", "right"] {
+            rows.push(json!({"id":rows.len(),"targetname":format!("{prefix}_warn_light_fp_ref_{side}"),"origin":"0 1 2","target":"end"}));
+        }
+    }
+    let first_end = rows.len();
+    for x in [799, 7] {
+        rows.push(json!({"id":rows.len(),"targetname":"end","origin":format!("{x} 1 2")}));
+    }
+    let read = |rows: &[serde_json::Value]| {
+        warning_paths(&serde_json::from_value::<Vec<EntityRecord>>(json!(rows)).unwrap())
+    };
+    for path in read(&rows).unwrap().into_iter().flatten() {
+        assert_eq!(path.len(), 2);
+        assert_eq!(path[0].lights.len(), 2);
+        assert_eq!(path[1].lights.len(), 3);
+        assert_eq!(path[1].point, Vec3::new(799., 2., -1.) * 0.0254);
+    }
+    for target in ["end", "missing"] {
+        rows[first_end]["target"] = json!(target);
+        assert!(read(&rows).is_err());
+    }
+    rows[first_end]["target"] = json!("");
+    rows[0]["angles"] = json!("0 inf 0");
+    assert!(read(&rows).is_err());
 }

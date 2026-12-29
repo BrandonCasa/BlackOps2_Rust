@@ -1,4 +1,7 @@
+use crate::{assets::Tuning, player::Player};
 use bevy::prelude::*;
+mod stance;
+pub use stance::{Stance, StanceEye, StanceTuning};
 mod feedback;
 pub mod physics;
 pub mod platforms;
@@ -199,161 +202,6 @@ impl Default for MobilityTuning {
     }
 }
 
-#[derive(Clone, serde::Deserialize)]
-pub struct StanceTuning {
-    pub seconds: [f32; 4],
-    pub curves: [Vec<[f32; 2]>; 4],
-    pub other_speed: f32,
-}
-impl Default for StanceTuning {
-    fn default() -> Self {
-        Self {
-            seconds: [0.2, 0.2, 0.6, 0.4],
-            curves: [
-                vec![
-                    [0., 1.],
-                    [1., 0.975],
-                    [4., 0.925],
-                    [30., 0.8],
-                    [80., 0.2],
-                    [90., 0.075],
-                    [95., 0.025],
-                    [100., 0.],
-                ],
-                vec![
-                    [0., 0.],
-                    [5., 0.025],
-                    [10., 0.075],
-                    [20., 0.2],
-                    [70., 0.8],
-                    [96., 0.925],
-                    [99., 0.975],
-                    [100., 1.],
-                ],
-                vec![
-                    [0., 1.],
-                    [11., 0.931],
-                    [22., 0.759],
-                    [34., 0.483],
-                    [45., 0.172],
-                    [50., 0.138],
-                    [55., 0.172],
-                    [70., 0.241],
-                    [90., 0.207],
-                    [100., 0.],
-                ],
-                vec![
-                    [0., 0.],
-                    [5., -0.034],
-                    [30., 0.345],
-                    [50., 0.483],
-                    [67., 0.69],
-                    [83., 0.79],
-                    [100., 1.],
-                ],
-            ],
-            other_speed: 180. * 0.0254,
-        }
-    }
-}
-impl StanceTuning {
-    fn sample(&self, kind: usize, percent: f32) -> f32 {
-        let points = &self.curves[kind];
-        let Some(pair) = points.windows(2).find(|pair| percent <= pair[1][0]) else {
-            return points.last().unwrap()[1];
-        };
-        pair[0][1] + (pair[1][1] - pair[0][1]) * (percent - pair[0][0]) / (pair[1][0] - pair[0][0])
-    }
-}
-
-#[derive(Clone, Copy)]
-struct EyeTransition {
-    kind: usize,
-    elapsed: f32,
-}
-
-#[derive(Default)]
-pub struct StanceEye {
-    transition: Option<EyeTransition>,
-}
-impl StanceEye {
-    pub fn speed_scale(&self, prone: f32, crouch: f32, tuning: &StanceTuning) -> Option<f32> {
-        let phase = self.transition?;
-        if phase.kind < 2 {
-            return None;
-        }
-        let fraction = (phase.elapsed / tuning.seconds[phase.kind]).clamp(0., 1.);
-        Some(if phase.kind == 2 {
-            crouch + (prone - crouch) * fraction
-        } else {
-            prone + (crouch - prone) * fraction
-        })
-    }
-
-    pub fn update(
-        &mut self,
-        eye: f32,
-        target: f32,
-        standing: f32,
-        crouch: f32,
-        prone: f32,
-        dt: f32,
-        tuning: &StanceTuning,
-    ) -> f32 {
-        let canonical = target == standing || target == crouch || target == prone;
-        if !canonical {
-            self.transition = None;
-            return eye + (target - eye).clamp(-tuning.other_speed * dt, tuning.other_speed * dt);
-        }
-        if let Some(mut phase) = self.transition {
-            let downward = phase.kind == 0 || phase.kind == 2;
-            let end = match phase.kind {
-                0 | 3 => crouch,
-                1 => standing,
-                _ => prone,
-            };
-            if (downward && target > end) || (!downward && target < end) {
-                let percent = (phase.elapsed / tuning.seconds[phase.kind] * 100. + 0.0001)
-                    .trunc()
-                    .clamp(0., 100.);
-                phase.kind ^= 1;
-                phase.elapsed = tuning.seconds[phase.kind] * (100. - percent) * 0.01;
-            }
-            phase.elapsed += dt;
-            let percent = (phase.elapsed / tuning.seconds[phase.kind] * 100. + 0.0001)
-                .trunc()
-                .clamp(0., 100.);
-            let factor = tuning.sample(phase.kind, percent);
-            let value = if phase.kind < 2 {
-                crouch + (standing - crouch) * factor
-            } else {
-                prone + (crouch - prone) * factor
-            };
-            self.transition = (percent < 100.).then_some(phase);
-            return value;
-        }
-        if eye == target {
-            return eye;
-        }
-        let kind = if target < eye {
-            if eye > crouch { 0 } else { 2 }
-        } else if eye < crouch {
-            3
-        } else {
-            1
-        };
-        self.transition = Some(EyeTransition { kind, elapsed: 0. });
-        eye
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Stance {
-    #[default]
-    Standing,
-    Crouched,
-    Prone,
-}
 #[derive(Clone, Copy)]
 pub struct Dive {
     pub launch_height: f32,
@@ -377,6 +225,86 @@ pub struct Mobility {
     pub stance_eye: StanceEye,
 }
 impl Mobility {
+    pub(crate) fn recover(&mut self, dt: f32, velocity: &mut Vec3, tuning: &MobilityTuning) {
+        self.recovery = (self.recovery - dt).max(0.);
+        self.jump_recovery = (self.jump_recovery - dt).max(0.);
+        self.landing_recovery = (self.landing_recovery - dt).max(0.);
+        if let Some(age) = &mut self.since_dive {
+            *age += dt;
+        }
+        let Some(dive) = &mut self.dive else { return };
+        dive.elapsed += dt;
+        let Some(remaining) = &mut dive.slide_remaining else {
+            return;
+        };
+        *remaining -= dt;
+        if *remaining <= 0. || velocity.length_squared() < tuning.dive_minimum_speed.powi(2) {
+            self.dive = None;
+            self.recovery = tuning.dive_recovery;
+            self.since_dive = Some(0.);
+            *velocity = Vec3::ZERO;
+        }
+    }
+
+    pub(crate) fn can_dive(
+        &self,
+        player: &Player,
+        sprint: &SprintState,
+        m: &MobilityTuning,
+    ) -> bool {
+        sprint.sprinting
+            && player.grounded
+            && self.stance == Stance::Standing
+            && sprint.continuous_seconds() > m.dive_startup
+            && player.velocity.xz().length_squared() > m.dive_minimum_speed.powi(2)
+            && self.since_dive.is_none_or(|age| age > m.dive_exhaustion)
+    }
+
+    pub(crate) fn launch_dive(&mut self, height: f32) {
+        self.dive = Some(Dive {
+            launch_height: height,
+            elapsed: 0.,
+            slide_remaining: None,
+        });
+        self.airborne = true;
+        self.peak = height;
+        self.fall_speed = 0.;
+    }
+
+    // The map and game mode decide damage before applying the landing slowdown.
+    pub(crate) fn land(
+        &mut self,
+        owner: Entity,
+        position: Vec3,
+        velocity: &mut Vec3,
+        tuning: &Tuning,
+        slick: bool,
+        damage: impl FnOnce(f32, bool) -> u32,
+    ) -> Landing {
+        let height = (self.peak - position.y).max(0.);
+        let impact_height = (self.fall_velocity.powi(2) / (2. * tuning.gravity) + self.fall_origin
+            - position.y)
+            .max(0.);
+        let diving = self.dive.is_some();
+        let damage_percent = damage(impact_height, diving);
+        let (scale, recovery) = physics::landing_response(impact_height, damage_percent, slick);
+        *velocity *= scale;
+        self.landing_recovery = recovery;
+        self.airborne = false;
+        if let Some(dive) = &mut self.dive {
+            dive.slide_remaining = Some(tuning.mobility.dive_slide);
+        }
+        Landing {
+            owner,
+            position,
+            height,
+            impact_height,
+            speed: self.fall_speed,
+            diving,
+            damage_percent,
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.dive.is_some() || self.recovery > 0.
     }

@@ -55,6 +55,39 @@ impl TriggerDefinition {
                 .is_some_and(|flags| flags & 0x80 != 0)
             && !self.audio_sensor()
     }
+    /// Map triggers must stay on the trigger layer. A default-layer
+    /// collider would stop the bullet before it reached later targets.
+    pub(crate) fn spawn<'a>(&self, commands: &'a mut Commands) -> Option<EntityCommands<'a>> {
+        if self.removed_at_spawn() {
+            return None;
+        }
+        let mut entity = commands.spawn((
+            MapTrigger(self.id.clone()),
+            crate::gameplay::SessionEntity,
+            self.collider()?,
+            Sensor,
+            CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
+            self.transform(),
+            TriggerState::from_definition(self),
+        ));
+        if let Some(sensor) = SoundSensor::from_trigger(self) {
+            entity.insert(sensor);
+        }
+        if let Some(volume) = crate::panzer::FlameVolume::from_trigger(self) {
+            entity.insert(volume);
+        }
+        if self
+            .source
+            .get("classname")
+            .is_some_and(|class| class == "trigger_damage")
+        {
+            entity.insert(super::support::DamageTriggerState::from_source(
+                &self.source,
+            ));
+        }
+        Some(entity)
+    }
+
     pub fn collider(&self) -> Option<Collider> {
         match &self.shape {
             TriggerShape::Brush {
@@ -62,21 +95,11 @@ impl TriggerDefinition {
                 triangle_shapes,
                 ..
             } => super::brushes::compound(volumes, triangle_shapes),
-            TriggerShape::Convex { volumes } => {
-                let pieces: Option<Vec<_>> = volumes
-                    .iter()
-                    .map(|v| {
-                        Collider::convex_hull(
-                            &v.vertices
-                                .iter()
-                                .copied()
-                                .map(Vec3::from_array)
-                                .collect::<Vec<_>>(),
-                        )
-                        .map(|shape| (Vec3::from_array(v.position), Quat::IDENTITY, shape))
-                    })
-                    .collect();
-                pieces.filter(|p| !p.is_empty()).map(Collider::compound)
+            TriggerShape::Convex { volumes } => super::brushes::compound(volumes, &[]),
+            TriggerShape::Cylinder { radius, height }
+                if !radius.is_finite() || !height.is_finite() || *radius <= 0. || *height <= 0. =>
+            {
+                None
             }
             TriggerShape::Cylinder { radius, height } => Some(Collider::compound(vec![(
                 Vec3::Y * height * 0.5,
@@ -103,76 +126,182 @@ impl TriggerDefinition {
                 let pose = self.transform();
                 volumes
                     .iter()
-                    .map(|volume| pose.transform_point(volume_center(volume)))
+                    .filter_map(volume_center)
+                    .map(|center| pose.transform_point(center))
                     .chain(triangle_shapes.iter().flat_map(|shape| {
-                        shape.indices.iter().map(move |indices| {
-                            pose.transform_point(
-                                (Vec3::from_array(shape.vertices[indices[0] as usize])
-                                    + Vec3::from_array(shape.vertices[indices[1] as usize])
-                                    + Vec3::from_array(shape.vertices[indices[2] as usize]))
-                                    / 3.,
-                            )
+                        shape.indices.iter().filter_map(move |&indices| {
+                            let [a, b, c] = shape.face(indices)?;
+                            Some(pose.transform_point((a + b + c) / 3.))
                         })
                     }))
                     .collect()
             }
-            TriggerShape::Convex { volumes } => {
-                volumes.iter().map(|v| origin + volume_center(v)).collect()
-            }
+            TriggerShape::Convex { volumes } => volumes
+                .iter()
+                .filter_map(volume_center)
+                .map(|center| origin + center)
+                .collect(),
             TriggerShape::Cylinder { height, .. } => vec![origin + Vec3::Y * height * 0.5],
         }
     }
     pub fn outside_point(&self) -> Vec3 {
-        let max = match &self.shape {
-            TriggerShape::Brush {
-                volumes,
-                triangle_shapes,
-                ..
-            } => {
-                let rotation = self.transform().rotation;
-                volumes
-                    .iter()
-                    .flat_map(|volume| {
-                        volume.vertices.iter().map(move |vertex| {
-                            rotation
-                                * (Vec3::from_array(volume.position) + Vec3::from_array(*vertex))
-                        })
-                    })
-                    .chain(triangle_shapes.iter().flat_map(|shape| {
-                        shape
-                            .vertices
-                            .iter()
-                            .map(|vertex| rotation * Vec3::from_array(*vertex))
-                    }))
-                    .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max)
-            }
-            TriggerShape::Convex { volumes } => volumes
-                .iter()
-                .flat_map(|v| {
-                    v.vertices
+        let max =
+            match &self.shape {
+                TriggerShape::Brush {
+                    volumes,
+                    triangle_shapes,
+                    ..
+                } => {
+                    let rotation = self.transform().rotation;
+                    volumes
                         .iter()
-                        .map(|p| Vec3::from_array(v.position) + Vec3::from_array(*p))
-                })
-                .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max),
-            TriggerShape::Cylinder { radius, height } => Vec3::new(*radius, *height, *radius),
-        };
+                        .flat_map(|volume| {
+                            volume
+                                .vertices
+                                .iter()
+                                .map(move |vertex| rotation * (volume.position + *vertex))
+                        })
+                        .chain(triangle_shapes.iter().flat_map(|shape| {
+                            shape.vertices.iter().map(|vertex| rotation * *vertex)
+                        }))
+                        .reduce(Vec3::max)
+                        .unwrap_or_default()
+                }
+                TriggerShape::Convex { volumes } => volumes
+                    .iter()
+                    .flat_map(|v| v.vertices.iter().map(|p| v.position + *p))
+                    .reduce(Vec3::max)
+                    .unwrap_or_default(),
+                TriggerShape::Cylinder { radius, height } => Vec3::new(*radius, *height, *radius),
+            };
         Vec3::from_array(self.position) + max + Vec3::splat(0.1)
     }
 }
 
-fn volume_center(volume: &VolumeDefinition) -> Vec3 {
-    Vec3::from_array(volume.position)
-        + volume
-            .vertices
-            .iter()
-            .copied()
-            .map(Vec3::from_array)
-            .sum::<Vec3>()
-            / volume.vertices.len() as f32
+fn volume_center(volume: &VolumeDefinition) -> Option<Vec3> {
+    let vertices = &volume.vertices;
+    (!vertices.is_empty())
+        .then(|| volume.position + vertices.iter().sum::<Vec3>() / vertices.len() as f32)
 }
 
 #[derive(Component)]
 pub struct MapTrigger(pub String);
+
+pub(crate) type ActiveVolumes<'w, 's> = Query<'w, 's, (&'static MapTrigger, &'static TriggerState)>;
+
+pub(crate) fn active_target(
+    game: &GameDefinition,
+    volumes: &ActiveVolumes,
+    entity: Entity,
+    name: &str,
+) -> bool {
+    volumes.get(entity).is_ok_and(|(volume, state)| {
+        state.enabled
+            && game
+                .environment
+                .trigger(&volume.0)
+                .and_then(|trigger| trigger.source.get("targetname"))
+                .is_some_and(|target| target == name)
+    })
+}
+
+pub(crate) fn in_volume(
+    game: &GameDefinition,
+    volumes: &ActiveVolumes,
+    spatial: &SpatialQuery,
+    shape: &Collider,
+    position: Vec3,
+    rotation: Quat,
+    name: &str,
+) -> bool {
+    super::any_overlap(
+        spatial,
+        shape,
+        position,
+        rotation,
+        &SpatialQueryFilter::from_mask(TRIGGER_LAYER),
+        |e| active_target(game, volumes, e, name),
+    )
+}
+
+/// Parse passive audio sensors once, when their source trigger is spawned.
+#[derive(Component)]
+pub(crate) enum SoundSensor {
+    Room(AmbientRoom),
+    Capture,
+    Background(String),
+}
+
+pub(crate) struct AmbientRoom {
+    pub name: Option<String>,
+    pub priority: u32,
+    pub indoor: bool,
+}
+
+impl SoundSensor {
+    pub(super) fn from_trigger(trigger: &TriggerDefinition) -> Option<Self> {
+        let source = &trigger.source;
+        match source.get("targetname")?.as_str() {
+            "ambient_package" => Some(Self::Room(AmbientRoom {
+                name: source.get("script_ambientroom").cloned(),
+                priority: source
+                    .get("script_ambientpriority")
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(99),
+                indoor: source
+                    .get("script_noteworthy")
+                    .is_some_and(|s| s == "indoor"),
+            })),
+            "sndCaptureZone" => Some(Self::Capture),
+            "sndBG" => Some(Self::Background(source.get("script_sound")?.clone())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn room(&self) -> Option<&AmbientRoom> {
+        match self {
+            Self::Room(room) => Some(room),
+            _ => None,
+        }
+    }
+}
+
+/// Share one ordered overlap scan between weather, room tone and scripted music.
+#[derive(Resource, Default)]
+pub(crate) struct ListenerContacts(pub Vec<Entity>);
+
+impl ListenerContacts {
+    pub(crate) fn rooms<'a>(
+        &'a self,
+        sensors: &'a Query<&SoundSensor>,
+    ) -> impl Iterator<Item = &'a AmbientRoom> {
+        self.0.iter().filter_map(|&id| sensors.get(id).ok()?.room())
+    }
+}
+
+pub(crate) fn scan_listener(
+    mut contacts: ResMut<ListenerContacts>,
+    player: Query<(&Transform, &Collider), With<Player>>,
+    spatial: SpatialQuery,
+    sensors: Query<(), With<SoundSensor>>,
+) {
+    contacts.0.clear();
+    let Ok((pose, collider)) = player.single() else {
+        return;
+    };
+    spatial.shape_intersections_callback(
+        collider,
+        pose.translation,
+        pose.rotation,
+        &SpatialQueryFilter::from_mask(TRIGGER_LAYER),
+        |entity| {
+            if sensors.contains(entity) {
+                contacts.0.push(entity);
+            }
+            true
+        },
+    );
+}
 
 pub(super) fn spawn(
     mut commands: Commands,
@@ -182,6 +311,7 @@ pub(super) fn spawn(
     if !existing.is_empty() {
         return;
     }
+    let mut ids = TriggerEntities::default();
     for trigger in &game.environment.triggers {
         if trigger
             .source
@@ -198,20 +328,9 @@ pub(super) fn spawn(
         {
             continue;
         }
-        if trigger.removed_at_spawn() {
-            continue;
-        }
-        if let Some(shape) = trigger.collider() {
-            let mut entity = commands.spawn((
-                MapTrigger(trigger.id.clone()),
-                crate::gameplay::SessionEntity,
-                shape,
-                Sensor,
-                CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
-                trigger.transform(),
-                TriggerState::from_definition(trigger),
-                Name::new(trigger.id.clone()),
-            ));
+        if let Some(mut entity) = trigger.spawn(&mut commands) {
+            ids.0.entry(trigger.id.clone()).or_insert(entity.id());
+            entity.insert(Name::new(trigger.id.clone()));
             if let Some(owner) = game
                 .environment
                 .ownership
@@ -223,26 +342,28 @@ pub(super) fn spawn(
                     entity.insert(super::support::ShootableEnvironment);
                 }
             }
-            if trigger
-                .source
-                .get("classname")
-                .is_some_and(|class| class == "trigger_damage")
-            {
-                entity.insert(super::support::DamageTriggerState::from_source(
-                    &trigger.source,
-                ));
-            }
             if let Some(boundary) = super::hazards::boundary(trigger) {
                 entity.insert(boundary);
             }
         }
     }
+    commands.insert_resource(ids);
+}
+
+/// Authored IDs are stable within one session. Consumers still query the
+/// entity, since individual triggers can be consumed or detached from the map.
+#[derive(Resource, Default)]
+pub(crate) struct TriggerEntities(std::collections::HashMap<String, Entity>);
+
+impl TriggerEntities {
+    pub fn get(&self, id: &str) -> Option<Entity> {
+        self.0.get(id).copied()
+    }
 }
 
 #[test]
 fn ambient_rooms_spawn_as_passive_sensors_for_weather_and_reverb() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut rooms: BTreeSet<_> = game
         .environment
         .triggers
@@ -259,11 +380,12 @@ fn ambient_rooms_spawn_as_passive_sensors_for_weather_and_reverb() {
     app.insert_resource(game).add_systems(Startup, spawn);
     app.update();
     let world = app.world_mut();
-    for (trigger, state) in world
-        .query_filtered::<(&MapTrigger, &TriggerState), With<Sensor>>()
+    for (trigger, state, room) in world
+        .query_filtered::<(&MapTrigger, &TriggerState, Option<&SoundSensor>), With<Sensor>>()
         .iter(world)
     {
         if rooms.remove(&trigger.0) {
+            assert!(matches!(room, Some(SoundSensor::Room(_))));
             assert!(state.enabled);
             assert!(!state.automatic);
             assert!(!state.accepts_player(0));
@@ -272,8 +394,17 @@ fn ambient_rooms_spawn_as_passive_sensors_for_weather_and_reverb() {
     assert!(rooms.is_empty(), "missing ambient rooms: {rooms:?}");
 }
 
-pub type TriggerSites<'w, 's> =
-    Query<'w, 's, (Entity, &'static MapTrigger, &'static Transform), Without<Player>>;
+pub(crate) type TriggerSites<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static MapTrigger,
+        &'static Collider,
+        &'static Transform,
+        &'static TriggerState,
+    ),
+>;
 
 #[derive(Component, Clone, Debug)]
 pub struct TriggerActor {
@@ -390,6 +521,15 @@ impl TriggerState {
             delete_on_activation: automatic && spawnflags & 0x40 != 0,
         }
     }
+    pub(crate) fn accepts_use(&self, mode: i32) -> bool {
+        self.accepts_actor(
+            &TriggerActor {
+                contact_mask: 0x200000,
+                ..default()
+            },
+            Some(mode),
+        )
+    }
     pub fn accepts_player(&self, mode: i32) -> bool {
         self.accepts_actor(&TriggerActor::default(), Some(mode))
     }
@@ -432,29 +572,8 @@ pub fn spawn_owned(
     owner: Entity,
     category: super::support::EnvironmentOwner,
 ) -> Option<Entity> {
-    if definition.removed_at_spawn() {
-        return None;
-    }
-    let mut entity = commands.spawn((
-        MapTrigger(definition.id.clone()),
-        OwnedTrigger(owner),
-        crate::gameplay::SessionEntity,
-        definition.collider()?,
-        Sensor,
-        CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
-        definition.transform(),
-        TriggerState::from_definition(definition),
-        category,
-    ));
-    if definition
-        .source
-        .get("classname")
-        .is_some_and(|class| class == "trigger_damage")
-    {
-        entity.insert(super::support::DamageTriggerState::from_source(
-            &definition.source,
-        ));
-    }
+    let mut entity = definition.spawn(commands)?;
+    entity.insert((OwnedTrigger(owner), category));
     Some(entity.id())
 }
 
@@ -707,7 +826,15 @@ pub(super) fn dispatch(world: &mut World) {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.init_resource::<TriggerQueue>()
+    app.init_resource::<TriggerEntities>()
+        .init_resource::<ListenerContacts>()
+        .add_systems(
+            FixedUpdate,
+            scan_listener
+                .after(crate::gameplay::GameStep::Rounds)
+                .run_if(in_state(crate::GameState::Playing)),
+        )
+        .init_resource::<TriggerQueue>()
         .register_required_components::<Player, TriggerActor>()
         .register_required_components_with::<crate::enemies::Zombie, TriggerActor>(
             TriggerActor::sentient,
@@ -732,4 +859,106 @@ pub(super) fn register(app: &mut App) {
 
 pub(crate) fn reset(world: &mut World) {
     world.insert_resource(TriggerQueue::default());
+    world.insert_resource(TriggerEntities::default());
+}
+
+#[test]
+fn authored_trigger_samples_agree_with_their_physics_shapes() {
+    for trigger in &crate::test_support::GAME.environment.triggers {
+        let shape = trigger
+            .collider()
+            .unwrap_or_else(|| panic!("no collider for {}", trigger.id));
+        let pose = trigger.transform();
+        let samples = trigger.interior_points();
+        assert!(!samples.is_empty(), "{}", trigger.id);
+        for point in samples {
+            assert!(
+                shape.contains_point(pose.translation, pose.rotation, point),
+                "missed {} at {point}",
+                trigger.id
+            );
+        }
+        assert!(
+            !shape.contains_point(pose.translation, pose.rotation, trigger.outside_point()),
+            "{}",
+            trigger.id
+        );
+    }
+}
+
+#[test]
+fn malformed_faces_are_rejected_before_physics_and_debug_sampling() {
+    let mut trigger = crate::test_support::GAME.environment.triggers[0].clone();
+    trigger.position = [0.; 3];
+    for indices in [[0, 1, u32::MAX], [1, 1, 2]] {
+        trigger.shape = TriggerShape::Brush {
+            rotation: Quat::IDENTITY.to_array(),
+            volumes: Vec::new(),
+            triangle_shapes: vec![super::brushes::TriangleShape {
+                id: "broken".into(),
+                contents: 1,
+                surface_flags: 0,
+                vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+                indices: vec![indices],
+            }],
+        };
+        assert!(trigger.collider().is_none());
+        assert!(trigger.interior_points().is_empty());
+    }
+    for radius in [-1., 0., f32::NAN] {
+        trigger.shape = TriggerShape::Cylinder { radius, height: 1. };
+        assert!(trigger.collider().is_none());
+    }
+}
+
+#[test]
+fn named_interactions_require_a_live_enabled_trigger_in_the_current_session() {
+    use crate::{
+        interactions::{InteractionSearch, TriggerSearch},
+        test_support::{GAME, fixed_physics_app},
+    };
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = fixed_physics_app();
+    app.init_resource::<InteractionSearch>()
+        .insert_resource(GAME.clone())
+        .add_systems(Startup, spawn);
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let id = &GAME
+        .environment
+        .triggers
+        .iter()
+        .find(|trigger| {
+            trigger
+                .source
+                .get("classname")
+                .is_some_and(|name| name == "trigger_use")
+        })
+        .unwrap()
+        .id;
+    let target = world.resource::<TriggerEntities>().get(id).unwrap();
+    let pose = world.get::<Transform>(target).unwrap();
+    let center = world
+        .get::<Collider>(target)
+        .unwrap()
+        .aabb(pose.translation, pose.rotation, 0.)
+        .center();
+    world.resource_mut::<InteractionSearch>().eye = center;
+    let score = |world: &mut World, mode| {
+        world
+            .run_system_once(move |search: TriggerSearch| search.center(id, mode).map(|(e, _)| e))
+            .unwrap()
+    };
+
+    assert_eq!(score(world, 0), Some(target));
+    assert_eq!(score(world, 7), None);
+    world.get_mut::<TriggerState>(target).unwrap().enabled = false;
+    assert_eq!(score(world, 0), None);
+    world.get_mut::<TriggerState>(target).unwrap().enabled = true;
+    world.despawn(target);
+    assert_eq!(score(world, 0), None);
+    reset(world);
+    assert!(world.resource::<TriggerEntities>().get(id).is_none());
 }

@@ -394,11 +394,9 @@ struct Recoil {
 }
 
 impl Recoil {
-    fn fire(&mut self, weapon: &WeaponViewMotion, inventory: &WeaponInventory, mut seed: u32) {
-        let mut sample = |[low, high]: [f32; 2]| {
-            seed = seed.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
-            low.lerp(high, (seed >> 17) as f32 / 32768.)
-        };
+    fn fire(&mut self, weapon: &WeaponViewMotion, inventory: &WeaponInventory, seed: u32) {
+        let mut random = crate::gameplay::random::NativeRandom(seed);
+        let mut sample = |[low, high]: [f32; 2]| low.lerp(high, random.high() as f32 / 32768.);
         let view = &weapon.kick[usize::from(inventory.ads == 1.)];
         let scale = if inventory.shots_in_run <= view.reduced_shots && view.reduced_shots != 0 {
             view.reduced_scale

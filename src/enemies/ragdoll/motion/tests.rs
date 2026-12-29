@@ -117,33 +117,34 @@ fn supported_hinge_sleeps_wakes_and_resettles() {
 
 fn measure(enabled: bool, hz: usize) -> f32 {
     let dt = Duration::from_secs_f64(1. / hz as f64);
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ))
-    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(dt))
-    .insert_resource(ClientPhysicsClock {
-        delta: dt,
-        ..default()
-    })
-    .add_systems(
-        PhysicsSchedule,
-        (settle.run_if(move || enabled), resist)
-            .chain()
-            .after(PhysicsStepSystems::NarrowPhase)
-            .before(PhysicsStepSystems::Solver),
-    )
-    .add_systems(
-        PhysicsSchedule,
-        collision::ground_resistance
-            .after(SolverSystems::PostSubstep)
-            .before(SolverSystems::Restitution),
-    )
-    .add_systems(PostUpdate, tick.after(PhysicsSystems::Writeback));
+    let mut app = crate::test_support::physics_app();
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(dt))
+        .insert_resource(ClientPhysicsClock {
+            delta: dt,
+            ..default()
+        })
+        .add_systems(
+            PhysicsSchedule,
+            (settle.run_if(move || enabled), resist)
+                .chain()
+                .after(PhysicsStepSystems::NarrowPhase)
+                .before(PhysicsStepSystems::Solver),
+        )
+        .add_systems(
+            PhysicsSchedule,
+            collision::ground_resistance
+                .after(SolverSystems::PostSubstep)
+                .before(SolverSystems::Restitution),
+        )
+        .add_systems(PostUpdate, tick.after(PhysicsSystems::Writeback));
+    // Two limbs run through thousands of solver steps. Dispatching each
+    // step to the task pool costs more than solving this tiny island.
+    let serial = |schedule: &mut Schedule| {
+        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    };
+    app.edit_schedule(PhysicsSchedule, serial)
+        .edit_schedule(SubstepSchedule, serial)
+        .edit_schedule(PostUpdate, serial);
     app.finish();
     let world = app.world_mut();
     world.spawn((

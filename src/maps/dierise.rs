@@ -146,7 +146,7 @@ fn setup(
         ("perk.double_tap", "doubletap", 5.),
         ("pack", "pap", 0.),
     ];
-    let split = session.random() % 2 == 0;
+    let split = session.one_in(2);
     green.swap(0, (session.random() % 2) as usize);
     for i in 1..blue.len() {
         blue.swap(i, session.random() as usize % (i + 1));
@@ -170,19 +170,22 @@ fn setup(
         let name = s.get("script_parameters");
         let body = game.site(&format!("elevator_{name}_body"));
         let mut floors = Vec::new();
-        let mut node = body;
-        while floors.len() < 12 {
+        for node in game.site_chain(body) {
             let i = node
                 .get("script_location")
                 .parse::<usize>()
                 .expect("lift stop index");
+            assert!(
+                i < game.sites.len(),
+                "Die Rise shaft {name} has invalid stop {i}"
+            );
             floors.resize(floors.len().max(i + 1), Vec3::ZERO);
             floors[i] = node.pose.translation;
-            if node.get("target").is_empty() {
+            if floors.len() >= 12 {
                 break;
             }
-            node = game.site(node.get("target"));
         }
+        assert!(floors.len() >= 2, "Die Rise shaft {name} missing stops");
         if name != "bldg3c" {
             floors.push(floors[1]);
         }
@@ -200,12 +203,17 @@ fn setup(
             _ => None,
         };
         let level = forced.unwrap_or(0);
+        assert!(
+            level < floors.len(),
+            "Die Rise shaft {name} missing start {level}"
+        );
         let mut origin = floors[level];
         if matches!(name, "bldg3" | "bldg3b") && level == 1 {
             origin.y -= 1264. * INCH;
         }
         let mut pose = body.pose;
         pose.translation = origin;
+        let stop_count = floors.len();
         let mut shaft = Shaft {
             name: name.into(),
             machine: kind,
@@ -261,13 +269,19 @@ fn setup(
                 break;
             }
         }
-        for button in game.sites.iter().filter(|q| {
-            q.named("elevator_key_console_trigger") && q.get("script_noteworthy") == name
-        }) {
+        for button in game
+            .sites
+            .named("elevator_key_console_trigger")
+            .filter(|q| q.get("script_noteworthy") == name)
+        {
             let floor: usize = button
                 .get("script_parameters")
                 .parse()
                 .expect("console floor");
+            assert!(
+                floor < stop_count,
+                "Die Rise shaft {name} missing console stop {floor}"
+            );
             commands.spawn((
                 SessionEntity,
                 button.pose,
@@ -278,11 +292,7 @@ fn setup(
                 UseSite::new("call elevator").disabled(),
             ));
         }
-        for indicator in game
-            .sites
-            .iter()
-            .filter(|q| q.named(&format!("elevator_{name}_indicator")))
-        {
+        for indicator in game.sites.named(&format!("elevator_{name}_indicator")) {
             indicator.spawn(&mut commands, &game, &server);
         }
     }

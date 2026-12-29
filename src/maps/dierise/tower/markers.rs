@@ -56,13 +56,15 @@ pub(super) fn setup(
             },
         ));
     };
-    for icon in named(&game, "elevator_dragon_icon") {
+    for icon in game.sites.named("elevator_dragon_icon") {
         let name = icon.get("script_noteworthy");
         let index = LIFTS
             .iter()
             .position(|id| *id == name)
             .expect("dragon lift");
-        let lit = named(&game, "elevator_dragon_lit")
+        let lit = game
+            .sites
+            .named("elevator_dragon_lit")
             .find(|s| s.get("script_noteworthy") == format!("{name}_elevator_lit"))
             .expect("lit dragon lift");
         bind(&mut commands, icon, index, true, false, icon.pose);
@@ -73,8 +75,8 @@ pub(super) fn setup(
         .iter()
         .filter(|s| s.get("script_noteworthy") == "atd2_marker_unlit")
         .collect();
-    let lit: Vec<_> = named(&game, "atd2_marker_lit").collect();
-    for (i, site) in named(&game, "trig_atd_drg_puzzle").enumerate() {
+    let lit: Vec<_> = game.sites.named("atd2_marker_lit").collect();
+    for (i, site) in game.sites.named("trig_atd_drg_puzzle").enumerate() {
         let at = unlit
             .iter()
             .position(|s| s.named(site.get("target")))

@@ -39,11 +39,15 @@ fn specular_albedo(roughness: f32, cosine: f32) -> f32 {
             dot(z, vec3<f32>(9.04401, -16.3174, 9.22949)),
             dot(z, vec3<f32>(5.56589, 19.7886, -20.2123))));
     let f0 = select(0.04, 0.02037, roughness < 0.0625);
-    return f0 * max(scale, 0.0) + max(bias, 0.0);
+    return saturate(f0 * max(scale, 0.0) + max(bias, 0.0));
+}
+
+fn can_reproject(current: vec4<f32>, previous: vec4<f32>) -> bool {
+    return min(current.w, previous.w) > 1e-5;
 }
 
 fn motion_vector(current: vec4<f32>, previous: vec4<f32>) -> vec2<f32> {
-    if previous.w <= 0.00001 || current.w <= 0.00001 {
+    if !can_reproject(current, previous) {
         return vec2<f32>(0.0);
     }
     return (current.xy / current.w - previous.xy / previous.w) * vec2<f32>(0.5, -0.5);
@@ -73,13 +77,15 @@ fn fragment(input: Input) -> Output {
     var output: Output;
     var opaque: vec3<f32>;
     @if(!RR) { opaque = textureLoad(before_transparency, pixel, 0).rgb; }
-    var specular_distance = 0.0;
+    var specular_distance = -1.0;
     @if(HYBRID) {
         let traced = textureLoad(traced_scene, pixel, 0);
-        specular_distance = traced.a;
         if traced.a >= 0.0 {
-            opaque = saturate(sqrt(max(traced.rgb, vec3<f32>(0.0))));
+            opaque = sqrt(saturate(traced.rgb));
             if all(abs(opaque - encoded.rgb) <= vec3<f32>(0.501 / 255.0)) {
+                // A particle or glass layer drawn over the reflection moves
+                // with the visible surface, not the virtual hit behind it.
+                specular_distance = traced.a;
                 linear = traced.rgb;
                 opaque = encoded.rgb;
             }
@@ -88,15 +94,15 @@ fn fragment(input: Input) -> Output {
     @if(RR) {
         output.reflected_motion = velocity;
         var material = textureLoad(normal_roughness, pixel, 0);
-        material.w = abs(material.w);
+        material.w = saturate(abs(material.w));
         if z > 0.0 && dot(material.xyz, material.xyz) > 0.5 {
-            let ray = normalize(world.xyz - reprojection.eye.xyz * world.w);
+            let offset = world.xyz - reprojection.eye.xyz * world.w;
+            let ray = offset * inverseSqrt(max(dot(offset, offset), 1e-12));
+            material = vec4<f32>(faceForward(normalize(material.xyz), ray, material.xyz), material.w);
             @if(HYBRID) {
                 if specular_distance >= 0.0 {
                     let index = u32(pixel.y) * u32(reprojection.render_size.x) + u32(pixel.x);
-                    let shaded = unpack4x8unorm(history[index]).a;
-                    let n = faceForward(normalize(material.xyz), ray, material.xyz);
-                    material = vec4<f32>(n, shaded);
+                    material.w = unpack4x8unorm(history[index]).a;
                 }
             }
             let reflectance = specular_albedo(material.w, saturate(abs(dot(material.xyz, ray))));

@@ -483,7 +483,7 @@ fn fire(
             slow.multiplier = 1.;
             continue;
         }
-        let random = session.random() as f32 / u32::MAX as f32;
+        let random = session.fraction();
         let mut damage =
             if upgraded { 60. } else { 40. } * (0.667 + random * (1.5 - 0.667)) * slow.multiplier;
         if slow.damage > 47073. {

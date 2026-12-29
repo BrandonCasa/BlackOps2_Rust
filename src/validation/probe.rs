@@ -225,7 +225,7 @@ fn inspect(
             json!({"feet":(position-offset).to_array(),"velocity":velocity.to_array(),
             "ticks":ticks,"blocked":blocked,"landed":landed.map(Entity::to_bits),
             "staging_feet":staging_feet.to_array(),
-            "clear":slide.spatial_query.shape_intersections(collider,staging,Quat::IDENTITY,&filter).is_empty(),
+            "clear":crate::environment::is_clear(&slide.spatial_query, collider,staging,Quat::IDENTITY,&filter),
             "playable":crate::environment::hazards::playable(&slide.spatial_query,collider,&Transform::from_translation(position),&access,&volumes),
             "takeoff":takeoff,"runup":runup,
             "view_clear":candidate.view.map(|_|view_blocker.is_none()),"view_blocker":view_blocker}),

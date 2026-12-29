@@ -38,9 +38,7 @@ impl Display {
             };
             let Some(scene) = game
                 .content
-                .presentations
-                .iter()
-                .find(|p| p.id == *pickup)
+                .presentation(pickup)
                 .and_then(|p| p.scene.as_ref())
                 .filter(|scene| !scene.trim().is_empty())
             else {

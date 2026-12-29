@@ -113,7 +113,10 @@ impl Plugin for TankPlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 interact
@@ -207,7 +210,7 @@ fn kill_trigger_definition() -> crate::environment::triggers::TriggerDefinition 
             [-1., 1.].into_iter().flat_map(move |y| {
                 [-1., 1.]
                     .into_iter()
-                    .map(move |z| (half * Vec3::new(x, y, z)).to_array())
+                    .map(move |z| half * Vec3::new(x, y, z))
             })
         })
         .collect();
@@ -223,7 +226,7 @@ fn kill_trigger_definition() -> crate::environment::triggers::TriggerDefinition 
         shape: crate::environment::triggers::TriggerShape::Convex {
             volumes: vec![crate::environment::VolumeDefinition {
                 id: "script.tank.kill.box".into(),
-                position: [0., 0., 0.],
+                position: Vec3::ZERO,
                 vertices,
                 contents: crate::environment::triggers::contact_contents(0) | 0x200000,
                 surface_flags: Vec::new(),
@@ -245,23 +248,6 @@ fn follow_triggers(
 }
 fn model_offset() -> Transform {
     Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
-}
-
-pub(crate) fn bind_collision(game: &mut GameDefinition, root: &std::path::Path) {
-    #[derive(serde::Deserialize)]
-    struct Collision {
-        vertices: Vec<[f32; 3]>,
-        triangles: Vec<[u32; 3]>,
-    }
-    let data: Collision =
-        crate::origins::read(&root.join("model_export/veh_t6_dlc_mkiv_tank.collision.json"));
-    // Native model +X maps to body -Z.
-    let vertices = data
-        .vertices
-        .into_iter()
-        .map(|[x, y, z]| Vec3::new(-y, z, -x) * 0.0254)
-        .collect();
-    game.tank_collision = Some(Collider::trimesh(vertices, data.triangles));
 }
 
 fn setup(
@@ -338,9 +324,7 @@ fn rescue_destination(
     let point = Vec3::from_array(node) + Vec3::Y * (0.2032 + height * 0.5);
     let local = tank.rotation.inverse() * (point - tank.translation);
     ((local.x.abs() > 3.2 || local.z < -7.2 || local.z > 4.5)
-        && spatial
-            .shape_intersections(collider, point, Quat::IDENTITY, filter)
-            .is_empty())
+        && crate::environment::is_clear(spatial, collider, point, Quat::IDENTITY, filter))
     .then_some(point)
 }
 
@@ -348,14 +332,7 @@ fn rescue_destination(
 fn tank_rescue_checks_clearance_at_the_players_current_height() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     // A low overhead beam with a non-solid scene sensor underneath it.
     app.world_mut().spawn((
@@ -375,7 +352,7 @@ fn tank_rescue_checks_clearance_at_the_players_current_height() {
     app.world_mut()
         .run_system_once(
             |query: SpatialQuery, sensors: crate::environment::SceneSensors| {
-                let filter = crate::environment::player_solids(&sensors);
+                let filter = crate::environment::player_solids(sensors);
                 let destination = |height| {
                     rescue_destination(
                         &query,
@@ -706,12 +683,7 @@ fn board(
                 .remove::<(TankMotion, TankChase, crate::enemies::EnemyGoal)>();
             continue;
         }
-        let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         if let Some(mut motion) = motion {
@@ -869,8 +841,10 @@ fn board(
                         ));
                 }
             }
-        } else if riders && distance < 12.7 && zombie.completed_emerging() {
-            if let Some(tag) = (3..source::TAGS.len())
+        } else if riders
+            && distance < 12.7
+            && zombie.completed_emerging()
+            && let Some(tag) = (3..source::TAGS.len())
                 .filter(|i| valid_tag(&tank, *i, false) && !claimed.contains(i))
                 .min_by(|a, b| {
                     tag_pose(body, *a)
@@ -878,14 +852,13 @@ fn board(
                         .distance_squared(pose.translation)
                         .total_cmp(&tag_pose(body, *b).0.distance_squared(pose.translation))
                 })
-            {
-                commands.entity(entity).insert(TankChase {
-                    tag,
-                    remaining: 6.,
-                    onboard: false,
-                    previous: *body,
-                });
-            }
+        {
+            commands.entity(entity).insert(TankChase {
+                tag,
+                remaining: 6.,
+                onboard: false,
+                previous: *body,
+            });
         }
     }
 }
@@ -1001,51 +974,14 @@ fn tank_call(
 }
 
 fn select_interaction(
-    search: Res<crate::interactions::InteractionSearch>,
-    spatial: SpatialQuery,
-    game: Res<GameDefinition>,
+    triggers: crate::interactions::TriggerSearch,
     tank: Res<Tank>,
     bodies: Query<Entity, With<TankBody>>,
-    source_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
-    client_modes: Query<&crate::access::TriggerClientMode>,
 ) {
-    let owner = search.owner;
-    let Ok(mode) = client_modes.get(owner) else {
-        return;
-    };
-    if bodies.single().is_err() {
-        return;
-    }
-    for source in &game.environment.triggers {
-        if tank_call(source, &tank).is_none() {
-            continue;
-        }
-        let Some((entity, _, shape, pose, state)) =
-            source_triggers.iter().find(|(_, trigger, _, _, _)| trigger.0 == source.id)
-        else {
-            continue;
-        };
-        if let Some(score) = crate::environment::support::use_candidate(
-            entity,
-            shape,
-            pose,
-            state,
-            &spatial,
-            [owner],
-            mode.0,
-            search.eye,
-            search.forward,
-            crate::environment::support::UseAim::Center,
-            game.tuning.use_radius,
-        ) {
-            search.offer(entity, score, tank.phase != TankPhase::Ready);
-        }
+    if bodies.single().is_ok() {
+        triggers.offer(tank.phase != TankPhase::Ready, |source| {
+            tank_call(source, &tank).is_some()
+        });
     }
 }
 
@@ -1056,13 +992,7 @@ pub(crate) fn interact(
     game: Res<GameDefinition>,
     mut tank: ResMut<Tank>,
     bodies: Query<Entity, With<TankBody>>,
-    source_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    source_triggers: crate::environment::triggers::TriggerSites,
     mut trigger_queue: ResMut<crate::environment::triggers::TriggerQueue>,
     players: Query<(
         Entity,
@@ -1092,13 +1022,10 @@ pub(crate) fn interact(
     let Ok(body) = bodies.single() else {
         return;
     };
-    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok()) else {
+    let Some((entity, source)) = focus.trigger(&game, &source_triggers) else {
         return;
     };
-    let Some(called) = game.environment.triggers.iter()
-        .find(|source| source.id == trigger.0)
-        .and_then(|source| tank_call(source, &tank))
-    else {
+    let Some(called) = tank_call(source, &tank) else {
         return;
     };
     let price = if tank.free_next && !called { 0 } else { 500 };

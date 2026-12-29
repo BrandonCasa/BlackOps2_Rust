@@ -4,6 +4,7 @@
 
 @fragment
 fn fragment(@location(0) uv: vec2<f32>) -> @builtin(frag_depth) f32 {
-    let pixel = min(vec2<u32>(uv * mapping.xy), vec2<u32>(mapping.xy) - vec2<u32>(1u));
-    return textureLoad(level, pixel, 0) * mapping.z;
+    let pixel = clamp(vec2<i32>(uv * mapping.xy), vec2<i32>(0), vec2<i32>(mapping.xy) - 1);
+    // A closer editor near plane can map a foreground sample beyond one.
+    return saturate(textureLoad(level, pixel, 0) * mapping.z);
 }

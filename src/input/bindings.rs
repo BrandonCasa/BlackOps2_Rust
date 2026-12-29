@@ -2,95 +2,57 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    Forward,
-    Backward,
-    Left,
-    Right,
-    Sprint,
-    Crouch,
-    Prone,
-    Jump,
-    Fire,
-    Aim,
-    Melee,
-    Reload,
-    Interact,
-    CycleWeapon,
-    WeaponOne,
-    WeaponTwo,
-    WeaponThree,
-    Lethal,
-    Tactical,
-    Mine,
-    Scoreboard,
-    Pause,
-    Restart,
-    Buildable,
-    StaffSecondary,
-    Drone,
-}
-impl Action {
-    pub const ALL: [Self; 26] = [
-        Self::Forward,
-        Self::Backward,
-        Self::Left,
-        Self::Right,
-        Self::Sprint,
-        Self::Crouch,
-        Self::Prone,
-        Self::Jump,
-        Self::Fire,
-        Self::Aim,
-        Self::Melee,
-        Self::Reload,
-        Self::Interact,
-        Self::CycleWeapon,
-        Self::WeaponOne,
-        Self::WeaponTwo,
-        Self::WeaponThree,
-        Self::Lethal,
-        Self::Tactical,
-        Self::Mine,
-        Self::Scoreboard,
-        Self::Pause,
-        Self::Restart,
-        Self::Buildable,
-        Self::StaffSecondary,
-        Self::Drone,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Forward => "Move forward",
-            Self::Backward => "Move backward",
-            Self::Left => "Move left",
-            Self::Right => "Move right",
-            Self::Sprint => "Sprint",
-            Self::Crouch => "Crouch",
-            Self::Prone => "Prone / dive",
-            Self::Jump => "Jump",
-            Self::Fire => "Fire",
-            Self::Aim => "Aim down sights",
-            Self::Melee => "Melee",
-            Self::Reload => "Reload",
-            Self::Interact => "Interact",
-            Self::CycleWeapon => "Cycle weapon",
-            Self::WeaponOne => "Weapon slot 1",
-            Self::WeaponTwo => "Weapon slot 2",
-            Self::WeaponThree => "Weapon slot 3",
-            Self::Lethal => "Lethal equipment",
-            Self::Tactical => "Tactical equipment",
-            Self::Mine => "Claymore",
-            Self::Scoreboard => "Scoreboard",
-            Self::Pause => "Pause",
-            Self::Restart => "Restart after game over",
-            Self::Buildable => "Buildable equipment",
-            Self::StaffSecondary => "Staff secondary mode",
-            Self::Drone => "Maxis Drone",
+// Keep the array indices, menu order, labels, and default bindings in sync.
+macro_rules! actions {
+    ($($action:ident => $label:literal, [$($binding:expr),+];)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Action { $($action),+ }
+
+        impl Action {
+            pub const ALL: [Self; [$(stringify!($action)),+].len()] = [$(Self::$action),+];
+
+            pub fn label(self) -> &'static str {
+                match self { $(Self::$action => $label),+ }
+            }
+
+            pub(super) fn defaults() -> BTreeMap<Self, Vec<Binding>> {
+                BTreeMap::from([$( (Self::$action, vec![$($binding),+]) ),+])
+            }
         }
-    }
+    };
+}
+
+actions! {
+    Forward => "Move forward", [Binding::Key(KeyCode::KeyW)];
+    Backward => "Move backward", [Binding::Key(KeyCode::KeyS)];
+    Left => "Move left", [Binding::Key(KeyCode::KeyA)];
+    Right => "Move right", [Binding::Key(KeyCode::KeyD)];
+    Sprint => "Sprint", [Binding::Key(KeyCode::ShiftLeft)];
+    Crouch => "Crouch", [Binding::Key(KeyCode::KeyC)];
+    Prone => "Prone / dive", [Binding::Key(KeyCode::ControlLeft)];
+    Jump => "Jump", [Binding::Key(KeyCode::Space)];
+    Fire => "Fire", [Binding::Mouse(MouseButton::Left)];
+    Aim => "Aim down sights", [Binding::Mouse(MouseButton::Right)];
+    Melee => "Melee", [Binding::Key(KeyCode::KeyV)];
+    Reload => "Reload", [Binding::Key(KeyCode::KeyR)];
+    Interact => "Interact", [Binding::Key(KeyCode::KeyF)];
+    CycleWeapon => "Cycle weapon", [Binding::Key(KeyCode::KeyQ), Binding::WheelUp, Binding::WheelDown];
+    WeaponOne => "Weapon slot 1", [Binding::Key(KeyCode::Digit1)];
+    WeaponTwo => "Weapon slot 2", [Binding::Key(KeyCode::Digit2)];
+    WeaponThree => "Weapon slot 3", [Binding::Key(KeyCode::Digit3)];
+    Lethal => "Lethal equipment", [Binding::Key(KeyCode::KeyG)];
+    Tactical => "Tactical equipment", [Binding::Key(KeyCode::KeyT)];
+    Mine => "Claymore", [Binding::Key(KeyCode::Digit4)];
+    Scoreboard => "Scoreboard", [Binding::Key(KeyCode::Tab)];
+    Pause => "Pause", [Binding::Key(KeyCode::Escape)];
+    Restart => "Restart after game over", [Binding::Key(KeyCode::KeyR)];
+    Buildable => "Buildable equipment", [Binding::Key(KeyCode::Digit5)];
+    StaffSecondary => "Staff secondary mode", [Binding::Key(KeyCode::KeyX)];
+    Drone => "Maxis Drone", [Binding::Key(KeyCode::Digit6)];
+}
+
+impl Action {
     pub fn accepts_wheel(self) -> bool {
         matches!(
             self,
@@ -226,43 +188,9 @@ pub struct ControlSettings {
 }
 impl Default for ControlSettings {
     fn default() -> Self {
-        use Action::*;
-        let bindings = [
-            (Forward, KeyCode::KeyW),
-            (Backward, KeyCode::KeyS),
-            (Left, KeyCode::KeyA),
-            (Right, KeyCode::KeyD),
-            (Sprint, KeyCode::ShiftLeft),
-            (Crouch, KeyCode::KeyC),
-            (Prone, KeyCode::ControlLeft),
-            (Jump, KeyCode::Space),
-            (Melee, KeyCode::KeyV),
-            (Reload, KeyCode::KeyR),
-            (Interact, KeyCode::KeyF),
-            (CycleWeapon, KeyCode::KeyQ),
-            (WeaponOne, KeyCode::Digit1),
-            (WeaponTwo, KeyCode::Digit2),
-            (WeaponThree, KeyCode::Digit3),
-            (Lethal, KeyCode::KeyG),
-            (Tactical, KeyCode::KeyT),
-            (Mine, KeyCode::Digit4),
-            (Scoreboard, KeyCode::Tab),
-            (Pause, KeyCode::Escape),
-            (Restart, KeyCode::KeyR),
-            (Buildable, KeyCode::Digit5),
-            (Drone, KeyCode::Digit6),
-            (StaffSecondary, KeyCode::KeyX),
-        ]
-        .into_iter()
-        .map(|(action, key)| (action, vec![Binding::Key(key)]))
-        .chain([
-            (Fire, vec![Binding::Mouse(MouseButton::Left)]),
-            (Aim, vec![Binding::Mouse(MouseButton::Right)]),
-        ])
-        .collect::<BTreeMap<_, _>>();
-        let mut result = Self {
+        Self {
             version: 2,
-            bindings,
+            bindings: Action::defaults(),
             sensitivity: 1.,
             ads_sensitivity: 1.,
             invert_mouse_y: false,
@@ -271,13 +199,7 @@ impl Default for ControlSettings {
             sprint_mode: PressMode::Toggle,
             audio: crate::audio::AudioSettings::default(),
             graphics: default(),
-        };
-        result
-            .bindings
-            .get_mut(&CycleWeapon)
-            .unwrap()
-            .extend([Binding::WheelUp, Binding::WheelDown]);
-        result
+        }
     }
 }
 impl ControlSettings {

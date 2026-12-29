@@ -805,8 +805,8 @@ def _vulture(run):
         run.stage(vendor["position"], entity=vendor["entity"], reach=vendor["reach"])
         run.client.input(10, ("interact",), aim=vendor["position"], label="Buy Vulture Aid")
         run.wait(lambda s: "perk.vulture_aid" in s["player"]["perks"], seconds=10)
-    after = run.wait(lambda s: _game(s)["vulture"]["active"] and
-                     _game(s)["vulture"]["glows"] >= 8, seconds=5)
+    run.wait(lambda s: _game(s)["vulture"]["active"] and _game(s)["vulture"]["glows"] >= 8,
+             seconds=5)
     run.capture("buried_vulture_aid")
     # Follow actual perk carriers. Never set a carrier flag or insert a drop.
     _gear(run, "lsat_upgraded")

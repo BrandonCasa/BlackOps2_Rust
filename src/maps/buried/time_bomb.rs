@@ -14,9 +14,9 @@ use crate::{
     mines::MineInventory,
     movement::{Mobility, Stance},
     origins::{ContentId, WeaponId, ZoneId},
+    perks::PerkInventory,
     player_health::Recovery,
     rounds::{Gait, PopulationKind, SpawnZone},
-    solo_revive::PerkInventory,
     weapons::AmmoSnapshot,
 };
 use avian3d::prelude::SpatialQuery;
@@ -537,7 +537,7 @@ fn trajectory(
                 dir,
                 travel.length(),
                 true,
-                &crate::environment::solids(&actors),
+                &crate::environment::solids(actors),
                 &|hit| !sensors.contains(hit),
             ) {
                 pose.translation += *dir * hit.distance + hit.normal * (1.5 * INCH);
@@ -547,7 +547,8 @@ fn trajectory(
                     .get(hit.entity)
                     .ok()
                     .and_then(|s| {
-                        crate::audio::resolve_alias(&game, &format!("wpn_satchel_plant_{}", s.0))
+                        game.audio
+                            .resolve_alias(&format!("wpn_satchel_plant_{}", s.0))
                     })
                     .unwrap_or("wpn_satchel_plant_default");
                 sound(&mut commands, alias, pose.translation);

@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::environment::{EnvironmentDefinition, brushes::BrushDefinition};
 use bevy::{camera::primitives::Aabb, prelude::*};
 use serde::Deserialize;
 
@@ -68,6 +69,21 @@ struct Surface {
     vertex_reach: u64,
 }
 
+impl Surface {
+    fn binding_key(&self) -> (&str, usize, usize) {
+        (
+            &self.material_file,
+            self.lightmap_index,
+            self.reflection_probe_index,
+        )
+    }
+}
+
+enum BoundMaterial {
+    World(Handle<NativeWorldMaterial>, NativeWorldState, Option<u64>),
+    Water(Handle<NativeWaterMaterial>, NativeWorldState),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BrushModel {
@@ -81,6 +97,7 @@ struct Lightmap {
 }
 
 pub(crate) struct LoadedWorld {
+    lighting: super::model_lighting::ModelLightingSource,
     definition: WorldDrawDefinition,
     projectors: super::projectors::Masks,
     sky: super::native_sky::LoadedSky,
@@ -94,58 +111,69 @@ impl WorldDrawDefinition {
         &self.reflection.probes
     }
 
-    pub(crate) fn load(mut self, root: &Path) -> LoadedWorld {
-        self.reflection.validate();
+    pub(crate) fn placement_count(&self) -> usize {
+        self.static_model_count
+    }
+
+    pub(crate) fn load(
+        mut self,
+        root: &Path,
+        grid: super::light_grid::GridDefinition,
+    ) -> Result<LoadedWorld, String> {
+        let lighting = grid.load(
+            root,
+            self.primary_lights.len(),
+            self.sun_primary_light_index,
+        )?;
+        self.reflection.validate()?;
         let visibility = super::culling::VisibilityWorld::load(
             root,
             self.surfaces.len(),
             self.static_model_count,
             self.reflection.cell_count(),
-        );
-        let read = |path: &str| {
-            std::fs::read(root.join(path))
-                .unwrap_or_else(|error| panic!("Read original world stream {path}: {error}"))
-        };
+        )?;
+        let read = |path: &str| crate::origins::read_bytes(&root.join(path));
         let geometry = NativeWorldGeometry {
-            primary: read(&self.vertex_data_file0).into(),
-            auxiliary: read(&self.vertex_data_file1),
-            indices: read(&self.index_file).into(),
+            primary: read(&self.vertex_data_file0)?.into(),
+            auxiliary: read(&self.vertex_data_file1)?,
+            indices: read(&self.index_file)?.into(),
             vertex_stride: 36,
         };
-        assert_eq!(geometry.indices.len(), self.index_count * 2);
+        require_export!(
+            self.index_count.checked_mul(2) == Some(geometry.indices.len()),
+            "Original world index count"
+        );
         let mut materials = BTreeMap::new();
         for (index, surface) in self.surfaces.iter_mut().enumerate() {
-            assert_eq!(
-                surface.source_surface_index as usize, index,
+            require_export!(
+                surface.source_surface_index as usize == index,
                 "Original shadow lists address source surface order"
             );
-            materials
-                .entry(surface.material_file.clone())
-                .or_insert_with(|| {
-                    MaterialDefinition::read(&root.join(&surface.material_file))
-                        .unwrap_or_else(|error| panic!("{}: {error}", surface.material))
-                });
-            let first = surface.base_index as usize * 2;
-            let end = first + surface.tri_count as usize * 6;
-            assert!(end <= geometry.indices.len(), "Original world index range");
-            let max_vertex = geometry.indices[first..end]
-                .chunks_exact(2)
-                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]) as u64)
-                .max();
-            if let Some(max_vertex) = max_vertex {
-                surface.vertex_reach = max_vertex + 1;
-                assert!(
-                    surface.vertex_data_offset0 + (max_vertex + 1) * 36
+            MaterialDefinition::cache(&mut materials, root, &surface.material_file)?;
+            surface.vertex_reach = u64::from(
+                super::geometry::vertex_reach(
+                    &geometry.indices,
+                    surface.base_index,
+                    surface.tri_count,
+                )
+                .ok_or_else(|| format!("Invalid world surface {index} index range"))?,
+            );
+            require_export!(
+                surface.vertex_reach == 0
+                    || surface
+                        .vertex_data_offset0
+                        .saturating_add(surface.vertex_reach * 36)
                         <= geometry.primary.len() as u64,
-                    "Original world primary vertex range"
-                );
-            }
-            assert!(
-                surface.bounds.iter().flatten().all(|v| v.is_finite())
-                    && (0..3).all(|i| surface.bounds[0][i] <= surface.bounds[1][i]),
+                "Original world primary vertex range"
+            );
+            require_export!(
+                super::culling::valid_bounds(&surface.bounds),
                 "Original world surface bounds"
             );
-            assert!(surface.reflection_probe_index < self.reflection.probes.len());
+            require_export!(
+                surface.reflection_probe_index < self.reflection.probes.len(),
+                "Invalid reflection probe on surface {index}"
+            );
         }
         let mut owned = vec![false; self.surfaces.len()];
         for model in &self.models {
@@ -153,34 +181,33 @@ impl WorldDrawDefinition {
                 continue;
             }
             let first = usize::try_from(model.start_surf_index)
-                .expect("Original world model surface start");
+                .map_err(|_| "Original world model surface start")?;
             let range = owned
-                .get_mut(first..first + model.surface_count)
-                .expect("Original world model surface range");
-            assert!(
+                .get_mut(first..first.saturating_add(model.surface_count))
+                .ok_or("Original world model surface range")?;
+            require_export!(
                 range.iter().all(|owned| !*owned),
                 "Overlapping world models"
             );
             range.fill(true);
         }
-        assert!(
+        require_export!(
             owned.into_iter().all(|owned| owned),
             "Unowned world surfaces"
         );
-        assert_eq!(
-            self.shadow_geometry.len(),
-            self.primary_lights.len(),
+        require_export!(
+            self.shadow_geometry.len() == self.primary_lights.len(),
             "Original primary-light shadow geometry count"
         );
         for geometry in &self.shadow_geometry {
-            assert!(
+            require_export!(
                 geometry
                     .surface_indices
                     .iter()
                     .all(|&index| usize::from(index) < self.surfaces.len()),
                 "Original primary-light shadow surface range"
             );
-            assert!(
+            require_export!(
                 geometry
                     .static_model_indices
                     .iter()
@@ -188,7 +215,7 @@ impl WorldDrawDefinition {
                 "Original primary-light shadow static-model range"
             );
         }
-        self.shadow_volumes.validate();
+        self.shadow_volumes.validate()?;
         let shadow_only = self
             .surfaces
             .iter()
@@ -205,17 +232,18 @@ impl WorldDrawDefinition {
             shadow_only,
             sun_casters, "Validated original world shadow inputs"
         );
-        let sky = self.sky.load(root);
+        let sky = self.sky.load(root)?;
         let projectors =
-            super::projectors::Masks::load(root, &self.primary_lights, &self.light_definitions);
-        LoadedWorld {
+            super::projectors::Masks::load(root, &self.primary_lights, &self.light_definitions)?;
+        Ok(LoadedWorld {
+            lighting,
             definition: self,
             projectors,
             sky,
             geometry,
             materials,
             visibility,
-        }
+        })
     }
 }
 
@@ -393,6 +421,51 @@ pub(crate) fn source_frame() -> Mat4 {
         * Mat4::from_scale(Vec3::splat(crate::assets::SOURCE_UNIT_METERS))
 }
 
+// BSP model zero is fixed terrain. Removed brushes still account for a model,
+// but only active owners get an entity. Preserve the export's entity order.
+fn brush_bindings<'a>(
+    models: &[BrushModel],
+    sources: &'a [BrushDefinition],
+) -> Result<Vec<(usize, &'a BrushDefinition)>, String> {
+    let mut covered = vec![false; models.len()];
+    let mut active = vec![false; models.len()];
+    let mut bindings = Vec::with_capacity(sources.len());
+    for source in sources {
+        let removed = source
+            .initial_state
+            .as_ref()
+            .is_some_and(|state| state.removed);
+        let index = source
+            .source
+            .get("model")
+            .and_then(|part| part.strip_prefix('*'))
+            .and_then(|index| index.parse::<usize>().ok())
+            .filter(|&index| index < models.len());
+        let Some(index) = index else {
+            if removed {
+                continue;
+            }
+            return Err(format!(
+                "Original brush {} has no valid source model",
+                source.id
+            ));
+        };
+        covered[index] = true;
+        if !removed {
+            require_export!(!active[index], "Duplicate original brush owner *{index}");
+            active[index] = true;
+            bindings.push((index, source));
+        }
+    }
+    for (index, model) in models.iter().enumerate().skip(1) {
+        require_export!(
+            model.surface_count == 0 || covered[index],
+            "Original world brush *{index} has no gameplay owner"
+        );
+    }
+    Ok(bindings)
+}
+
 impl LoadedWorld {
     pub(crate) fn spawn(
         self,
@@ -402,9 +475,32 @@ impl LoadedWorld {
         materials: &mut Assets<NativeWorldMaterial>,
         water_materials: &mut Assets<NativeWaterMaterial>,
         sun: &SunLightDefinition,
-        environment: &crate::environment::EnvironmentDefinition,
-    ) {
+        environment: &EnvironmentDefinition,
+    ) -> Result<(), String> {
         let world = self.definition;
+        let bindings = brush_bindings(&world.models, &environment.brush_entities)?;
+        for &(index, _) in &bindings {
+            let brush = &world.models[index];
+            if index == 0 || brush.surface_count == 0 {
+                continue;
+            }
+            let first = brush.start_surf_index as usize;
+            for surface in &world.surfaces[first..first + brush.surface_count] {
+                let source = &self.materials[&surface.material_file];
+                require_export!(
+                    surface.flags & 8 == 0 || !source.world_shadow_only(),
+                    "Shadow-only brush *{index} requires its transform owner"
+                );
+                require_export!(
+                    !matches!(
+                        source.technique_set(),
+                        "wpc_sw4_3d_unlit_1layer_8691j77q"
+                            | "wpc_sw4_3d_unlit_3layer_normal_script_q1z1f6w1"
+                    ),
+                    "Parallax entity *{index} requires its original scriptVector0 override owner"
+                );
+            }
+        }
         let lightmaps: Vec<_> = world
             .lightmaps
             .iter()
@@ -416,110 +512,92 @@ impl LoadedWorld {
             .iter()
             .map(|probe| super::material::image(server, &probe.reflection_image))
             .collect();
-        let mut bound = BTreeMap::new();
-        let mut bound_water = BTreeMap::new();
+        let mut bound = HashMap::new();
         let mut refraction = Vec::new();
-        let mut missing = BTreeMap::<String, String>::new();
+        let mut missing = BTreeMap::new();
         let mut images = HashMap::new();
-        let sky_image = self.sky.install(commands, server, geometries);
-        images.insert(sky_image.id(), sky_image);
-        for surface in &world.surfaces {
-            let source = &self.materials[&surface.material_file];
-            if source.world_debug_only() {
-                continue;
-            }
-            if surface.flags & 8 != 0 && source.world_shadow_only() {
-                continue;
-            }
-            let key = (
-                surface.material_file.clone(),
-                surface.lightmap_index,
-                surface.reflection_probe_index,
-            );
-            if bound.contains_key(&key)
-                || bound_water.contains_key(&key)
-                || missing.contains_key(&surface.material_file)
-            {
-                continue;
-            }
-            if source.technique_set() == "wpc_cod7water_we876z2f" {
-                let Some(lightmap) = lightmaps.get(surface.lightmap_index) else {
-                    missing.insert(
-                        surface.material_file.clone(),
-                        "Original water requires its directional lightmap".to_owned(),
-                    );
-                    continue;
+        let mut water_indices = Vec::new();
+        let mut bind =
+            |surface: &Surface, source: &MaterialDefinition| -> Result<BoundMaterial, String> {
+                let probe = probes[surface.reflection_probe_index].clone();
+                let lightmap = lightmaps.get(surface.lightmap_index).cloned();
+                if source.technique_set() == "wpc_cod7water_we876z2f" {
+                    let lightmap =
+                        lightmap.ok_or("Original water requires its directional lightmap")?;
+                    let (material, state) = source.water(server, lightmap, probe)?;
+                    for (image, _) in &material.textures {
+                        images.entry(image.id()).or_insert_with(|| image.clone());
+                    }
+                    return Ok(BoundMaterial::Water(water_materials.add(material), state));
+                }
+                let (material, state) = source.world(server, lightmap, probe)?;
+                let resolved = match &material {
+                    NativeWorldMaterial::Map(map) => map.resolved_slot,
+                    _ => None,
                 };
-                match source.water(
-                    server,
-                    lightmap.clone(),
-                    probes[surface.reflection_probe_index].clone(),
-                ) {
-                    Ok((material, state)) => {
-                        for image in material.images() {
-                            images.entry(image.id()).or_insert_with(|| image.clone());
-                        }
-                        bound_water.insert(key, (water_materials.add(material), state));
-                    }
-                    Err(error) => {
-                        missing.insert(surface.material_file.clone(), error);
+                for (index, image) in material.images().enumerate() {
+                    if Some(index) != resolved {
+                        images.entry(image.id()).or_insert_with(|| image.clone());
                     }
                 }
+                let stride = material.auxiliary_stride();
+                let handle = materials.add(material);
+                if let Some(slot) = resolved {
+                    refraction.push((handle.id(), slot));
+                }
+                Ok(BoundMaterial::World(handle, state, stride))
+            };
+        for surface in &world.surfaces {
+            use std::collections::hash_map::Entry;
+            let source = &self.materials[&surface.material_file];
+            if source.world_debug_only() || surface.flags & 8 != 0 && source.world_shadow_only() {
                 continue;
             }
-            match source.world(
-                server,
-                lightmaps.get(surface.lightmap_index).cloned(),
-                probes[surface.reflection_probe_index].clone(),
-            ) {
-                Ok((material, state)) => {
-                    let resolved = match &material {
-                        NativeWorldMaterial::Map(map) => map.resolved_slot,
-                        _ => None,
-                    };
-                    for (index, image) in material.images().enumerate() {
-                        if Some(index) != resolved {
-                            images.entry(image.id()).or_insert_with(|| image.clone());
+            let material = match bound.entry(surface.binding_key()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    if missing.contains_key(&surface.material_file) {
+                        continue;
+                    }
+                    match bind(surface, source) {
+                        Ok(material) => entry.insert(material),
+                        Err(error) => {
+                            missing.insert(surface.material_file.clone(), error);
+                            continue;
                         }
                     }
-                    let handle = materials.add(material);
-                    if let Some(slot) = resolved {
-                        refraction.push((handle.id(), slot));
-                    }
-                    bound.insert(key, (handle, state));
                 }
-                Err(error) => {
-                    missing.insert(surface.material_file.clone(), error);
+            };
+            match material {
+                BoundMaterial::Water(..) => water_indices.push(surface.primary_light_index),
+                BoundMaterial::World(_, _, Some(stride)) => {
+                    require_export!(
+                        surface
+                            .vertex_data_offset1
+                            .saturating_add(surface.vertex_reach * *stride)
+                            <= self.geometry.auxiliary.len() as u64,
+                        "Original auxiliary vertex range for {}",
+                        surface.material
+                    );
                 }
+                _ => {}
             }
         }
-        assert!(
-            missing.is_empty(),
-            "Original full-map world rendering is incomplete:\n{}",
-            missing
-                .iter()
-                .map(|(path, error)| format!("{path}: {error}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-
+        super::material::check_bindings("world", missing)?;
         let water_lights = NativeWaterLights::from_source(
             &world.primary_lights,
             world.sun_primary_light_index,
             sun,
             &world.light_definitions,
             &world.water_techniques,
-            world
-                .surfaces
-                .iter()
-                .filter(|surface| {
-                    self.materials[&surface.material_file].technique_set()
-                        == "wpc_cod7water_we876z2f"
-                })
-                .map(|surface| surface.primary_light_index),
+            water_indices,
             server,
         )
-        .unwrap_or_else(|error| panic!("Original water lighting: {error}"));
+        .map_err(|error| format!("Original water lighting: {error}"))?;
+
+        let sky_image = self.sky.install(commands, server, geometries);
+        images.insert(sky_image.id(), sky_image);
+        commands.insert_resource(self.lighting);
         commands.insert_resource(self.projectors);
         commands.insert_resource(crate::native_fx::lighting::Source {
             primary: world.primary_lights,
@@ -564,7 +642,6 @@ impl LoadedWorld {
                 Name::new("Origins original brushes"),
             ))
             .id();
-        let auxiliary_len = self.geometry.auxiliary.len() as u64;
         let mut decal_world = crate::native_fx::decal::World {
             primary: self.geometry.primary.clone(),
             indices: self.geometry.indices.clone(),
@@ -572,19 +649,12 @@ impl LoadedWorld {
         };
         let geometry = geometries.add(self.geometry);
         let frame = Transform::from_matrix(source_frame());
-        let mut brush_owners = BTreeMap::new();
-        for source in &environment.brush_entities {
-            if source
-                .initial_state
-                .as_ref()
-                .is_some_and(|state| state.removed)
-            {
-                continue;
-            }
-            let part = source
-                .source
-                .get("model")
-                .unwrap_or_else(|| panic!("Original brush {} has no source model", source.id));
+        let mut brush_owners = vec![None; world.models.len()];
+        let mut ownership = HashMap::with_capacity(environment.ownership.len());
+        for item in &environment.ownership {
+            ownership.entry(item.id.as_str()).or_insert(item);
+        }
+        for (index, source) in bindings {
             let owner = commands
                 .spawn((
                     ChildOf(brushes),
@@ -598,15 +668,9 @@ impl LoadedWorld {
                 owner,
                 source,
                 source.visual_meshes,
-                environment
-                    .ownership
-                    .iter()
-                    .find(|item| item.id == source.id),
+                ownership.get(source.id.as_str()).copied(),
             );
-            assert!(
-                brush_owners.insert(part.as_str(), owner).is_none(),
-                "Duplicate original brush owner {part}"
-            );
+            brush_owners[index] = Some(owner);
         }
         let mut shadow_rays =
             super::hybrid::enabled().then(|| super::hybrid::scene::Mesh::new(geometry.id()));
@@ -616,30 +680,18 @@ impl LoadedWorld {
             }
             let owner = if index == 0 {
                 root
+            } else if let Some(owner) = brush_owners[index] {
+                owner
             } else {
-                let part = format!("*{index}");
-                if environment
-                    .brush_entities
-                    .iter()
-                    .find(|source| source.source.get("model") == Some(&part))
-                    .and_then(|source| source.initial_state.as_ref())
-                    .is_some_and(|state| state.removed)
-                {
-                    continue;
-                }
-                *brush_owners
-                    .get(part.as_str())
-                    .unwrap_or_else(|| panic!("Original world brush {part} has no gameplay owner"))
+                continue;
             };
             let first = model.start_surf_index as usize;
             let mut decal_receivers = Vec::new();
             let mut rays =
                 super::hybrid::enabled().then(|| super::hybrid::scene::Mesh::new(geometry.id()));
             for surface in &world.surfaces[first..first + model.surface_count] {
-                if surface.flags & 8 != 0
-                    && self.materials[&surface.material_file].world_shadow_only()
-                {
-                    assert_eq!(index, 0, "Shadow-only brush requires its transform owner");
+                let source = &self.materials[&surface.material_file];
+                if surface.flags & 8 != 0 && source.world_shadow_only() {
                     if surface.flags & 1 != 0
                         && let Some(rays) = &mut shadow_rays
                     {
@@ -654,23 +706,10 @@ impl LoadedWorld {
                     }
                     continue;
                 }
-                assert!(
-                    index == 0
-                        || !matches!(
-                            self.materials[&surface.material_file].technique_set(),
-                            "wpc_sw4_3d_unlit_1layer_8691j77q"
-                                | "wpc_sw4_3d_unlit_3layer_normal_script_q1z1f6w1"
-                        ),
-                    "Parallax entity requires its original scriptVector0 override owner"
-                );
-                if self.materials[&surface.material_file].world_debug_only() {
+                if source.world_debug_only() {
                     continue;
                 }
-                let key = (
-                    surface.material_file.clone(),
-                    surface.lightmap_index,
-                    surface.reflection_probe_index,
-                );
+                let binding = &bound[&surface.binding_key()];
                 let sh = &world.reflection.probes[surface.reflection_probe_index].lighting_sh;
                 let mut entity = commands.spawn((
                     ChildOf(owner),
@@ -690,19 +729,20 @@ impl LoadedWorld {
                         surface.source_surface_index,
                     ));
                 }
-                let pass = self.materials[&surface.material_file].world_pass();
+                let pass = source.world_pass();
                 if let Some(rays) = &mut rays
-                    && (pass != NativeWorldPass::Translucent || bound_water.contains_key(&key))
+                    && (pass != NativeWorldPass::Translucent
+                        || matches!(binding, BoundMaterial::Water(..)))
                 {
                     use super::hybrid::materials::MaterialKey;
-                    let material = if let Some((material, state)) = bound_water.get(&key) {
-                        (MaterialKey::Water(material.id()), state.alpha_cutoff)
-                    } else {
-                        let (material, state) = &bound[&key];
-                        (
+                    let material = match binding {
+                        BoundMaterial::Water(material, state) => {
+                            (MaterialKey::Water(material.id()), state.alpha_cutoff)
+                        }
+                        BoundMaterial::World(material, state, _) => (
                             MaterialKey::World(material.id(), state.alpha_cutoff),
                             state.alpha_cutoff,
-                        )
+                        ),
                     };
                     if index == 0 && surface.tri_count != 0 {
                         entity.insert(rays.next_bsp_surface(owner));
@@ -716,54 +756,44 @@ impl LoadedWorld {
                         Some(material),
                     );
                 }
-                if let Some((material, state)) = bound_water.get(&key) {
-                    entity.insert(NativeWaterSurface {
-                        geometry: geometry.clone(),
-                        material: material.clone(),
-                        state: *state,
-                        primary_light_index: surface.primary_light_index,
-                        primary_byte_offset: surface.vertex_data_offset0,
-                        first_index: surface.base_index,
-                        index_count: surface.tri_count * 3,
-                        sort_key: (u64::from(surface.primary_light_index) << 44)
-                            | u64::from(surface.source_surface_index),
-                    });
-                } else {
-                    let (material, state) = &bound[&key];
-                    if let Some(stride) = materials
-                        .get(material)
-                        .expect("bound original world material")
-                        .auxiliary_stride()
-                    {
-                        assert!(
-                            surface.vertex_data_offset1 + surface.vertex_reach * stride
-                                <= auxiliary_len,
-                            "Original auxiliary vertex range for {}",
-                            surface.material
-                        );
+                match binding {
+                    BoundMaterial::Water(material, state) => {
+                        entity.insert(NativeWaterSurface {
+                            geometry: geometry.clone(),
+                            material: material.clone(),
+                            state: *state,
+                            primary_light_index: surface.primary_light_index,
+                            primary_byte_offset: surface.vertex_data_offset0,
+                            first_index: surface.base_index,
+                            index_count: surface.tri_count * 3,
+                            sort_key: (u64::from(surface.primary_light_index) << 44)
+                                | u64::from(surface.source_surface_index),
+                        });
                     }
-                    entity.insert(NativeWorldSurface {
-                        pass,
-                        sort_key: (surface.material_draw_surf & 0xfff0_0fff_fe00_ffff)
-                            | (u64::from(surface.primary_light_index) << 44),
-                        source_surface_index: surface.source_surface_index,
-                        geometry: geometry.clone(),
-                        material: material.clone(),
-                        state: *state,
-                        primary_byte_offset: surface.vertex_data_offset0,
-                        auxiliary_byte_offset: surface.vertex_data_offset1,
-                        first_index: surface.base_index,
-                        index_count: surface.tri_count * 3,
-                    });
+                    BoundMaterial::World(material, state, _) => {
+                        entity.insert(NativeWorldSurface {
+                            pass,
+                            sort_key: (surface.material_draw_surf & 0xfff0_0fff_fe00_ffff)
+                                | (u64::from(surface.primary_light_index) << 44),
+                            source_surface_index: surface.source_surface_index,
+                            geometry: geometry.clone(),
+                            material: material.clone(),
+                            state: *state,
+                            primary_byte_offset: surface.vertex_data_offset0,
+                            auxiliary_byte_offset: surface.vertex_data_offset1,
+                            first_index: surface.base_index,
+                            index_count: surface.tri_count * 3,
+                        });
+                    }
                 }
-                if self.materials[&surface.material_file].receives_marks() {
+                if source.receives_marks() {
                     decal_receivers.push(crate::native_fx::decal::Receiver {
                         entity: entity.id(),
                         bounds: surface.bounds.map(Vec3::from_array),
                         vertex_offset: surface.vertex_data_offset0 as usize,
                         first_index: surface.base_index as usize,
                         index_count: surface.tri_count as usize * 3,
-                        surface_type_bits: self.materials[&surface.material_file].surface_type_bits,
+                        surface_type_bits: source.surface_type_bits,
                         lightmap_index: surface.lightmap_index,
                         probe_index: surface.reflection_probe_index,
                         primary_light_index: surface.primary_light_index,
@@ -791,6 +821,7 @@ impl LoadedWorld {
         commands.insert_resource(world.reflection);
         commands.insert_resource(self.visibility);
         commands.insert_resource(decal_world);
+        Ok(())
     }
 }
 
@@ -925,4 +956,29 @@ fn world_readiness_tracks_only_loaded_image_dependencies() {
     assert!(world.images_ready(server));
     world.images.push(handle);
     assert!(!world.images_ready(server));
+}
+
+#[test]
+fn brush_owners_must_cover_visible_models_once_in_export_order() {
+    let models: [_; 4] = std::array::from_fn(|_| BrushModel {
+        start_surf_index: 0,
+        surface_count: 1,
+    });
+    let brush = |part: &str, removed: bool| {
+        serde_json::from_value::<BrushDefinition>(serde_json::json!({
+            "id":part,"position":[0,0,0],"rotation":[0,0,0,1],"bounds":[[0,0,0],[1,1,1]],
+            "source":{"model":part},"volumes":[],"visual_meshes":1,
+            "initial_state":{"removed":removed,"visible":true,"solid":true}
+        }))
+        .unwrap()
+    };
+    let mut sources = vec![brush("*3", false), brush("*2", true), brush("*1", false)];
+    let active = brush_bindings(&models, &sources).unwrap();
+    assert_eq!(active.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [3, 1]);
+    assert!(brush_bindings(&models, &sources[..2]).is_err());
+    for invalid in ["*1", "*4", "bad"] {
+        sources.push(brush(invalid, false));
+        assert!(brush_bindings(&models, &sources).is_err());
+        sources.pop();
+    }
 }

@@ -16,15 +16,16 @@ def distance(a, b):
 def capture(client, name):
     receipt = client.send({"op": "capture", "name": name}, label=f"Capture: {name}")
     path = client.report / f"{name}.png"
-    deadline = time.monotonic() + 10
-    while not path.exists() and time.monotonic() < deadline:
-        time.sleep(0.1)
-    data = path.read_bytes()
+    # Executed means the complete file is already in the report directory.
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise ValidationFailure(f"Cannot read capture {path}: {exc}") from exc
     end_chunk = b"\0\0\0\0IEND" + bytes.fromhex("ae426082")
-    if len(data) < 64 or data[:8] != b"\x89PNG\r\n\x1a\n" or not data.endswith(end_chunk):
+    if len(data) < 64 or not data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") or not data.endswith(end_chunk):
         raise ValidationFailure(f"Missing PNG signature or end chunk: {path}")
     width, height = struct.unpack(">II", data[16:24])
-    if (width, height) != (receipt["after"]["width"], receipt["after"]["height"]):
+    if not width or not height or (width, height) != (receipt["after"]["width"], receipt["after"]["height"]):
         raise ValidationFailure("Capture dimensions disagree with game receipt")
     return {"path": str(path), "width": width, "height": height}
 

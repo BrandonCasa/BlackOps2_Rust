@@ -1,6 +1,6 @@
 import package::rendering::native_fx::{
     NativeFxFrame, NativeFxObject, NativeFxVertexInput, NativeFxVaryings,
-    native_fx_vertex, native_fx_fragment,
+    native_fx_vertex, native_fx_fragment, particle_fade,
 };
 
 struct NativeEffectTransform {
@@ -159,8 +159,7 @@ fn vertex_additive_feather(input: AdditiveInput) -> AdditiveVaryings {
 fn fragment_additive_feather(input: AdditiveVaryings) -> @location(0) vec4<f32> {
     let uv = input.position.xy * frame.render_target_size.zw;
     let sampled_depth = textureSample(float_z, float_z_sampler, uv).x;
-    let depth = frame.z_near.x / max(abs(sampled_depth), 1e-8);
-    let fade = clamp((depth - input.uv_depth.z) * material.feather_parms.x, 0.0, 1.0);
+    let fade = particle_fade(sampled_depth, frame.z_near.x, input.uv_depth.z, material.feather_parms.x);
     let color = textureSample(color_map, color_sampler, input.uv_depth.xy) * input.color;
     let alpha = fade * color.a;
     return vec4<f32>(alpha * color.rgb, alpha);
@@ -216,11 +215,10 @@ fn vertex_outdoor_feather(input: VertexInput) -> OutdoorVaryings {
 fn fragment_outdoor_feather(input: OutdoorVaryings) -> @location(0) vec4<f32> {
     let uv = input.position.xy * frame.render_target_size.zw;
     let sampled_depth = textureSample(float_z, float_z_sampler, uv).x;
-    let depth = frame.z_near.x / max(abs(sampled_depth), 1e-8);
-    let fade = clamp((depth - input.uv_depth.z) * material.feather_parms.x, 0.0, 1.0);
+    let fade = particle_fade(sampled_depth, frame.z_near.x, input.uv_depth.z, material.feather_parms.x);
     let color = textureSample(color_map, color_sampler, input.uv_depth.xy) * input.color;
     let height = textureSample(outdoor_map, outdoor_sampler, input.outdoor.xy).a;
-    let outdoor_fade = clamp((input.outdoor.z - height) * 8.0, 0.0, 1.0);
+    let outdoor_fade = saturate((input.outdoor.z - height) * 8.0);
     let alpha = outdoor_fade * (fade * color.a);
     return vec4<f32>(alpha * color.rgb, alpha);
 }
@@ -294,7 +292,7 @@ fn fragment_outdoor_fog_feather(input: OutdoorFogVaryings) -> @location(0) vec4<
     let result = native_fx_fragment(source, input.position, frame, source_object(),
         color_map, color_sampler, float_z, float_z_sampler, false);
     let height = textureSample(outdoor_map, outdoor_sampler, input.outdoor.xy).a;
-    let outdoor_fade = clamp((input.outdoor.z - height) * 8.0, 0.0, 1.0);
+    let outdoor_fade = saturate((input.outdoor.z - height) * 8.0);
     let alpha = outdoor_fade * result.a;
     if !(alpha > 0.0) { discard; }
     return vec4<f32>(result.rgb, alpha);

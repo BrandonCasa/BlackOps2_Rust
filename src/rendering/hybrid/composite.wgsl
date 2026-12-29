@@ -9,5 +9,7 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let linear = textureLoad(radiance, vec2i(position.xy), 0).rgb;
-    return vec4f(sqrt(max(linear, vec3f(0.0))), 1.0);
+    // Match the UNORM value reconstructed by dlss_inputs when it tests
+    // whether transparency changed this pixel. HDR stays in radiance.
+    return vec4f(sqrt(saturate(linear)), 1.0);
 }

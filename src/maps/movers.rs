@@ -80,17 +80,56 @@ struct Surface {
 struct Geometry {
     vertices: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
+    #[serde(default)]
     parts: Vec<Surface>,
+}
+
+impl Geometry {
+    fn load(path: &Path) -> Result<Self, String> {
+        let mesh: Self = crate::origins::try_read(path)?;
+        if mesh.triangles.is_empty()
+            || !mesh.vertices.iter().flatten().all(|v| v.is_finite())
+            || mesh
+                .triangles
+                .iter()
+                .flatten()
+                .any(|&i| i as usize >= mesh.vertices.len())
+            || mesh
+                .parts
+                .iter()
+                .any(|p| p.start >= p.end || p.end > mesh.triangles.len())
+        {
+            return Err(format!(
+                "Invalid model collision geometry in {}",
+                path.display()
+            ));
+        }
+        Ok(mesh)
+    }
 }
 
 #[derive(Clone, Default)]
 pub(crate) struct MoverShapes(BTreeMap<String, Geometry>);
 
 impl MoverShapes {
-    pub(crate) fn load(root: &Path) -> Self {
+    pub(crate) fn tank(root: &Path) -> Result<Collider, String> {
+        let data = Geometry::load(&root.join("model_export/veh_t6_dlc_mkiv_tank.collision.json"))?;
+        // The tank's local frame rotates model +X onto body -Z.
+        let vertices = data
+            .vertices
+            .into_iter()
+            .map(|[x, y, z]| Vec3::new(-y, z, -x) * INCH)
+            .collect();
+        Collider::try_trimesh(vertices, data.triangles)
+            .map_err(|e| format!("Tank collision: {e:?}"))
+    }
+
+    pub(crate) fn load(root: &Path) -> Result<Self, String> {
         let mut shapes = BTreeMap::new();
-        for file in std::fs::read_dir(root.join("model_export")).expect("native model directory") {
-            let path = file.expect("model entry").path();
+        let directory = root.join("model_export");
+        let error = |e| format!("Read {}: {e}", directory.display());
+        for file in std::fs::read_dir(&directory).map_err(error)? {
+            let path = file.map_err(error)?.path();
             let Some(name) = path
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -98,16 +137,13 @@ impl MoverShapes {
             else {
                 continue;
             };
-            let geo: Geometry = crate::origins::read(&path);
-            assert!(
-                geo.parts
-                    .iter()
-                    .all(|s| s.start < s.end && s.end <= geo.triangles.len()),
-                "bad collision range for {name}"
-            );
+            let geo = Geometry::load(&path)?;
+            if geo.parts.is_empty() {
+                return Err(format!("Missing collision parts for {name}"));
+            }
             shapes.insert(name.to_owned(), geo);
         }
-        Self(shapes)
+        Ok(Self(shapes))
     }
 
     pub fn collider(&self, name: &str, include: impl Fn(&str) -> bool) -> Option<Collider> {
@@ -128,6 +164,39 @@ impl MoverShapes {
         }
         (!triangles.is_empty()).then(|| Collider::trimesh(vertices, triangles))
     }
+}
+
+#[test]
+fn exported_model_collisions_validate_faces_and_keep_the_tank_in_body_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("model_export");
+    std::fs::create_dir(&models).unwrap();
+    let name = "veh_t6_dlc_mkiv_tank";
+    let file = models.join(format!("{name}.collision.json"));
+    let mut mesh = serde_json::json!({
+        "vertices": [[1,2,3],[4,5,6],[7,2,3],[100,0,0]],
+        "triangles": [[0,1,2],[0,1,3]],
+        "parts": [{"bone":"body","start":0,"end":1},{"bone":"hatch","start":1,"end":2}]
+    });
+    let write = |mesh: &serde_json::Value| std::fs::write(&file, mesh.to_string()).unwrap();
+    write(&mesh);
+    let tank = MoverShapes::tank(dir.path()).unwrap();
+    assert_eq!(
+        tank.shape().as_trimesh().unwrap().vertices()[0],
+        Vec3::new(-2., 3., -1.) * INCH
+    );
+    let shapes = MoverShapes::load(dir.path()).unwrap();
+    let body = shapes.collider(name, |bone| bone != "hatch").unwrap();
+    let vertices = body.shape().as_trimesh().unwrap().vertices();
+    assert_eq!(vertices.len(), 3);
+    assert_eq!(vertices[0], Vec3::new(1., 3., -2.) * INCH);
+    mesh["triangles"][1][2] = 4.into();
+    write(&mesh);
+    assert!(MoverShapes::tank(dir.path()).is_err());
+    mesh["triangles"][1][2] = 3.into();
+    mesh["parts"][1]["end"] = 3.into();
+    write(&mesh);
+    assert!(MoverShapes::load(dir.path()).is_err());
 }
 
 pub(crate) fn platform(collider: Collider) -> impl Bundle {
@@ -182,9 +251,7 @@ pub(super) fn animate(
             .0
             .path()
             .and_then(|p| p.path().to_str())
-            .and_then(|path| game.scene_animations.get(path))
-            .and_then(|tracks| tracks.get(&script.name))
-            .and_then(|p| p.as_deref())
+            .and_then(|path| game.scene_clip(path, &script.name).flatten())
         else {
             continue;
         };

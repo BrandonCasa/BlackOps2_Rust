@@ -4,13 +4,14 @@ use crate::{
     gameplay::GameStep,
     life::*,
     origins::{PerkId, WeaponId},
+    perks::PerkInventory,
     player::Player,
     player_health::{HealthUpdate, PlayerDeath, Recovery},
     weapons::WeaponInventory,
 };
 use bevy::prelude::*;
 use serde::Deserialize;
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 #[derive(Clone, Deserialize)]
 pub struct SoloReviveProfile {
@@ -47,39 +48,6 @@ impl SoloReviveProfile {
         }
         best.filter(|p| p.rank > self.pistol_replace_below)
             .map_or(&self.downed_weapon, |p| &p.weapon)
-    }
-}
-#[derive(Component, Default)]
-pub struct PerkInventory {
-    pub owned: BTreeSet<PerkId>,
-    pub solo_purchases: u32,
-    pub earned_slots: u32,
-}
-impl PerkInventory {
-    pub fn purchase_limit(&self) -> usize {
-        (4 + self.earned_slots.min(4)) as usize
-    }
-    pub fn can_buy_solo(
-        &self,
-        profile: &SoloReviveProfile,
-    ) -> Result<(), crate::interactions::InteractionRejection> {
-        use crate::interactions::InteractionRejection;
-        if self.owned.contains(&profile.perk) {
-            return Err(InteractionRejection::Duplicate);
-        }
-        if self.solo_purchases >= profile.maximum_purchases {
-            return Err(InteractionRejection::Unavailable);
-        }
-        Ok(())
-    }
-    pub fn buy_solo(
-        &mut self,
-        profile: &SoloReviveProfile,
-    ) -> Result<(), crate::interactions::InteractionRejection> {
-        self.can_buy_solo(profile)?;
-        self.owned.insert(profile.perk.clone());
-        self.solo_purchases += 1;
-        Ok(())
     }
 }
 #[derive(Message, Clone)]
@@ -122,18 +90,16 @@ pub struct SoloEpisode {
     bleedout: BleedoutClock,
     remote: Option<(Entity, ReviveMethod)>,
 }
-pub(crate) fn reset(world: &mut World) {
-    world.resource_mut::<Messages<RemoteRevive>>().clear();
-    world.resource_mut::<Messages<PlayerRevived>>().clear();
-    world.insert_resource(crate::player_health::HealthEvidence::default());
-    world.insert_resource(crate::perks::PerkEvidence::default());
-}
 pub struct SoloRevivePlugin;
 impl Plugin for SoloRevivePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             crate::session::SessionTeardown,
-            (reset, crate::session::clear::<PlayerDowned>),
+            (
+                crate::session::clear::<PlayerDowned>,
+                crate::session::clear::<RemoteRevive>,
+                crate::session::clear::<PlayerRevived>,
+            ),
         );
         app.add_message::<PlayerDowned>()
             .add_message::<RemoteRevive>()
@@ -192,9 +158,7 @@ pub(crate) fn begin(
         let weapon_id = profile.choose_weapon(&inventory);
         let weapon = definition
             .content
-            .weapons
-            .iter()
-            .find(|w| &w.id == weapon_id)
+            .weapon(weapon_id)
             .expect("validated downed weapon");
         let (downed, given_ammo) = inventory.last_stand(
             weapon,
@@ -286,17 +250,11 @@ pub(crate) fn finish(
         }
         let maximum = definition.player_health.maximum;
         health
-            .complete_self_revive(
-                entity,
-                episode.token,
-                ReviveRestoration::new(maximum, maximum).expect("Source player maximum is valid"),
-            )
+            .complete_self_revive(entity, episode.token, ReviveRestoration::full(maximum))
             .expect("Revival belongs to the current downed episode");
         let weapon = definition
             .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == episode.downed_weapon)
+            .weapon(&episode.downed_weapon)
             .expect("Downed weapon remains in the source weapon catalog");
         let remaining = inventory.total_ammunition(weapon);
         let used = episode.given_ammo.saturating_sub(remaining);
@@ -327,15 +285,7 @@ fn retire(mut commands: Commands, players: Query<(Entity, &Vitality, &SoloEpisod
 
 #[test]
 fn a_remote_revive_allows_buying_quick_revive_again() {
-    use std::path::Path;
-
-    #[derive(Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let mut game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/weapons.json"));
-    game.content.weapons = catalog.weapons;
+    let game = crate::test_support::armed_game();
     let mut perks = PerkInventory::default();
     perks.buy_solo(&game.solo_revive).unwrap();
     assert!(perks.can_buy_solo(&game.solo_revive).is_err());
@@ -354,16 +304,7 @@ fn a_remote_revive_allows_buying_quick_revive_again() {
     let player = app
         .world_mut()
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                height: 1.8,
-                eye_height: 1.62,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                velocity: Vec3::ZERO,
-            },
+            crate::test_support::standing_player(1.8, 1.62),
             health,
             perks,
             WeaponInventory::default(),

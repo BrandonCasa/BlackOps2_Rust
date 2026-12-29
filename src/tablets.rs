@@ -108,7 +108,10 @@ impl Plugin for TabletPlugin {
                     .after(crate::damage::reward_deaths)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 interact
@@ -209,10 +212,7 @@ fn track(
     game: Res<crate::assets::GameDefinition>,
     server: Res<AssetServer>,
     spatial: SpatialQuery,
-    volumes: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    volumes: crate::environment::triggers::ActiveVolumes,
     enemies: Query<(&Transform, &Collider), With<crate::enemies::Zombie>>,
     mut players: Query<
         (
@@ -268,24 +268,15 @@ fn track(
         } else {
             "oneinchpunch_bunker_volume"
         };
-        let inside = spatial
-            .shape_intersections(
-                shape,
-                pose.translation,
-                pose.rotation,
-                &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
-            )
-            .iter()
-            .filter_map(|e| volumes.get(*e).ok())
-            .filter(|(_, state)| state.enabled)
-            .map(|(volume, _)| volume)
-            .any(|v| {
-                game.environment
-                    .triggers
-                    .iter()
-                    .find(|t| t.id == v.0)
-                    .is_some_and(|t| t.source.get("targetname").is_some_and(|n| n == name))
-            });
+        let inside = crate::environment::triggers::in_volume(
+            &game,
+            &volumes,
+            &spatial,
+            shape,
+            pose.translation,
+            pose.rotation,
+            name,
+        );
         if inside {
             crate::quests::soul_effect(
                 &mut commands,
@@ -356,53 +347,10 @@ fn tablet_target(
     }
 }
 
-fn select_interaction(
-    search: Res<crate::interactions::InteractionSearch>,
-    spatial: SpatialQuery,
-    game: Res<crate::assets::GameDefinition>,
-    players: Query<&Tablet>,
-    source_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
-    client_modes: Query<&crate::access::TriggerClientMode>,
-) {
-    let owner = search.owner;
-    let Ok(mode) = client_modes.get(owner) else {
-        return;
-    };
-    let Ok(tablet) = players.get(owner) else {
-        return;
-    };
-    for source in &game.environment.triggers {
-        if tablet_target(source, tablet).is_none() {
-            continue;
-        }
-        let Some((entity, _, shape, pose, state)) =
-            source_triggers.iter().find(|(_, trigger, _, _, _)| trigger.0 == source.id)
-        else {
-            continue;
-        };
-        if let Some(score) = crate::environment::support::use_candidate(
-            entity,
-            shape,
-            pose,
-            state,
-            &spatial,
-            [owner],
-            mode.0,
-            search.eye,
-            search.forward,
-            crate::environment::support::UseAim::Center,
-            game.tuning.use_radius,
-        ) {
-            let pending = matches!(tablet.stage, 2 | 5)
-                || tablet.stage == 6 && tablet.beacon.is_none();
-            search.offer(entity, score, pending);
-        }
+fn select_interaction(triggers: crate::interactions::TriggerSearch, players: Query<&Tablet>) {
+    if let Ok(tablet) = players.get(triggers.search.owner) {
+        let pending = matches!(tablet.stage, 2 | 5) || tablet.stage == 6 && tablet.beacon.is_none();
+        triggers.offer(pending, |source| tablet_target(source, tablet).is_some());
     }
 }
 
@@ -414,13 +362,7 @@ pub(crate) fn interact(
     mut focus: ResMut<InteractionFocus>,
     game: Res<crate::assets::GameDefinition>,
     mut progress: ResMut<TabletProgress>,
-    source_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    source_triggers: crate::environment::triggers::TriggerSites,
     mut trigger_queue: ResMut<crate::environment::triggers::TriggerQueue>,
     mut players: Query<(
         Entity,
@@ -437,30 +379,18 @@ pub(crate) fn interact(
     if !input.use_held {
         latch.held = false;
     }
-    let Ok((
-        owner,
-        _,
-        _,
-        health,
-        inventory,
-        mut tablet,
-        mut tactical,
-        drinking,
-        reservation,
-    )) = players.single_mut()
+    let Ok((owner, _, _, health, inventory, mut tablet, mut tactical, drinking, reservation)) =
+        players.single_mut()
     else {
         return;
     };
     if tablet.stage == 7 || health.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok()) else {
+    let Some((entity, source)) = focus.trigger(&game, &source_triggers) else {
         return;
     };
-    let Some(target) = game.environment.triggers.iter()
-        .find(|source| source.id == trigger.0)
-        .and_then(|source| tablet_target(source, &tablet))
-    else {
+    let Some(target) = tablet_target(source, &tablet) else {
         return;
     };
     let action = match (target, tablet.stage) {
@@ -500,12 +430,7 @@ pub(crate) fn interact(
             let Some(beacon) = tablet.beacon else {
                 return;
             };
-            let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id.0 == "weapon.beacon_zm")
-            else {
+            let Some(weapon) = game.content.weapon_named("weapon.beacon_zm") else {
                 return;
             };
             if tactical.receive(weapon).is_err() {
@@ -551,10 +476,7 @@ fn bombard(
     server: Res<AssetServer>,
     access: Res<crate::access::ZoneAccess>,
     spatial: SpatialQuery,
-    volumes: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    volumes: crate::environment::triggers::ActiveVolumes,
     zones: Query<&crate::access::ZoneSensor>,
     mut progress: ResMut<TabletProgress>,
     mut grenades: Query<
@@ -584,34 +506,28 @@ fn bombard(
             continue;
         }
         let Some(mut barrage) = barrage else {
-            let touching = spatial.shape_intersections(
+            let valid = crate::environment::any_overlap(
+                &spatial,
                 &Collider::sphere(0.1),
                 pose.translation,
                 Quat::IDENTITY,
                 &SpatialQueryFilter::from_mask(
                     crate::environment::triggers::TRIGGER_LAYER | crate::access::ZONE_SENSOR_LAYER,
                 ),
-            );
-            let valid = touching.iter().any(|entity| {
-                zones
-                    .get(*entity)
-                    .is_ok_and(|zone| access.reachable.contains(&zone.zone))
-                    || volumes.get(*entity).is_ok_and(|(volume, state)| {
-                        state.enabled
-                            && quest.enabled
+                |entity| {
+                    zones
+                        .get(entity)
+                        .is_ok_and(|zone| access.reachable.contains(&zone.zone))
+                        || (quest.enabled
                             && quest.stage == crate::quests::QuestStage::BreakSeal
-                            && game
-                                .environment
-                                .triggers
-                                .iter()
-                                .find(|t| t.id == volume.0)
-                                .is_some_and(|t| {
-                                    t.source
-                                        .get("targetname")
-                                        .is_some_and(|n| n == "fire_link_damage")
-                                })
-                    })
-            });
+                            && crate::environment::triggers::active_target(
+                                &game,
+                                &volumes,
+                                entity,
+                                "fire_link_damage",
+                            ))
+                },
+            );
             if !valid {
                 grenade.lure_active = false;
                 grenade.remaining = 100.;

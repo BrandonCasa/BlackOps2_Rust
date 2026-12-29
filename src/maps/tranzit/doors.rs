@@ -75,25 +75,18 @@ fn setup(
 ) {
     let mut owners = BTreeMap::new();
     for (entity, brush, mut pose, children) in &mut brushes {
-        let Some(index) = brush
-            .id
-            .strip_prefix("brush.native.")
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
+        let Some(site) = brush.native_id().and_then(|id| game.sites.by_id(id)) else {
             continue;
         };
-        let Some(site) = game.sites.iter().find(|s| s.id == index) else {
-            continue;
-        };
-        owners.insert(index, entity);
+        owners.insert(site.id, entity);
         if site.named("bridge_section") {
             *pose = site.pose;
         }
         if site.named("diner_hatch_collision")
             || game
                 .sites
-                .iter()
-                .any(|s| s.named("town_bunker_door") && s.get("target") == site.get("targetname"))
+                .named("town_bunker_door")
+                .any(|s| s.get("target") == site.get("targetname"))
         {
             for child in children
                 .into_iter()
@@ -110,8 +103,7 @@ fn setup(
     }
     let sections = game
         .sites
-        .iter()
-        .filter(|s| s.named("bridge_section"))
+        .named("bridge_section")
         .map(|s| {
             (
                 owners[&s.id],
@@ -129,7 +121,7 @@ fn setup(
         },
     ));
     commands.spawn((SessionEntity, Trip(Volume::new(game.site("zone_prr")))));
-    for source in &game.sites {
+    for source in game.sites.iter() {
         let input = match source.get("script_noteworthy") {
             "local_electric_door" => Input::Turbine,
             "electric_door" => Input::Mains,
@@ -190,7 +182,7 @@ fn setup(
         let parts: Vec<_> = if vault {
             vec![source]
         } else {
-            game.sites.iter().filter(|s| s.named(target)).collect()
+            game.sites.named(target).collect()
         };
         for part in parts {
             let (visual, blocker) = match part.class() {
@@ -427,11 +419,7 @@ fn collapse(
                 Rumble::explosion(
                     &mut commands,
                     pose.translation,
-                    [
-                        0.5 + 0.5 * (session.random() as f32 / u32::MAX as f32),
-                        1.5,
-                        1000. * INCH,
-                    ],
+                    [0.5 + 0.5 * session.fraction(), 1.5, 1000. * INCH],
                 );
             }
         }

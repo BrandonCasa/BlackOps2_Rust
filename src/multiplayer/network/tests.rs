@@ -423,3 +423,50 @@ fn paused_consumer_keeps_the_last_input_when_the_backlog_is_full() {
     assert!(inputs.len() <= 128);
     assert_eq!(inputs.last(), Some(&159));
 }
+
+#[test]
+fn a_pending_snapshot_keeps_its_bytes_when_the_host_publishes_again() {
+    use channel::{Encoder, SNAPSHOT, encode};
+    let mut frames = Encoder::default();
+    let waiting = frames.encode(SNAPSHOT, &"old world").unwrap();
+    let current = frames.encode(SNAPSHOT, &"next").unwrap();
+    assert_eq!(waiting, encode(SNAPSHOT, &"old world").unwrap());
+    assert_eq!(current, encode(SNAPSHOT, &"next").unwrap());
+    drop(current);
+    assert!(
+        frames
+            .encode(SNAPSHOT, &"x".repeat(channel::MAX_SNAPSHOT))
+            .is_err()
+    );
+    assert_eq!(
+        frames.encode(SNAPSHOT, &42).unwrap(),
+        encode(SNAPSHOT, &42).unwrap()
+    );
+    assert_eq!(waiting, encode(SNAPSHOT, &"old world").unwrap());
+}
+
+#[test]
+fn split_headers_and_bodies_never_leak_bytes_from_the_last_snapshot() {
+    use channel::{Channel, MAX_SNAPSHOT, SNAPSHOT, encode};
+    let listener = std::net::TcpListener::bind(loopback()).unwrap();
+    let mut sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    sender.set_nodelay(true).unwrap();
+    let mut receiver = Channel::new(listener.accept().unwrap().0).unwrap();
+    let mut previous = Vec::new();
+    for id in 1..=12 {
+        let value = "x".repeat(20 - id);
+        let frame = encode(SNAPSHOT, &value).unwrap();
+        sender.write_all(&frame[..id]).unwrap();
+        assert!(receiver.next(MAX_SNAPSHOT).unwrap().is_none());
+        sender.write_all(&frame[id..]).unwrap();
+        wait_until(|| {
+            let Some((kind, body)) = receiver.next(MAX_SNAPSHOT).unwrap() else {
+                return false;
+            };
+            assert_eq!(kind, SNAPSHOT);
+            assert_eq!(serde_json::from_slice::<String>(body).unwrap(), value);
+            std::mem::swap(&mut previous, body);
+            true
+        });
+    }
+}

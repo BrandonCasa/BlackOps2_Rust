@@ -3,7 +3,7 @@ use avian3d::collider_tree::ColliderTrees;
 use bevy::ecs::system::RunSystemOnce;
 
 fn game() -> GameDefinition {
-    crate::origins::read(std::path::Path::new("gameplay/origins/game.json"))
+    crate::test_support::GAME.clone()
 }
 
 #[test]
@@ -159,13 +159,7 @@ fn two_survivors_at_the_same_exit_pay_once_and_lose_the_door_prompt() {
                 .then_some((site, connection.clone()))
         })
         .unwrap();
-    game.spawn = game
-        .content
-        .placements
-        .iter()
-        .find(|p| p.id == site.placement)
-        .unwrap()
-        .position;
+    game.spawn = game.content.placement(&site.placement).unwrap().position;
     let mut world = World::new();
     let blocker = world.spawn(DoorBlocker(door.clone())).id();
     let players = [0, 1].map(|id| world.spawn(Survivor::spawn(id, id.to_string(), &game)).id());
@@ -209,7 +203,7 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
     use crate::origins::InteractionAction;
 
     let mut game = game();
-    let weapons = crate::weapons::test_weapons();
+    let weapons = crate::test_support::weapons();
     game.content.weapons = weapons.to_vec();
     let mut world = World::new();
     world.init_resource::<Survival>();
@@ -227,12 +221,7 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
         let site = game.content.interactions.iter().find(|site| {
             matches!(&site.action, InteractionAction::Weapon {weapon, ..} if weapon.0 == name)
         }).unwrap();
-        let placement = game
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == site.placement)
-            .unwrap();
+        let placement = game.content.placement(&site.placement).unwrap();
         Vec3::from_array(placement.position) + Vec3::Y * (game.tuning.standing_height * 0.5)
     };
     let [semtex, mine, rifle] = [
@@ -269,14 +258,36 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
 }
 
 #[test]
+fn survival_aim_button_fires_the_left_pistol_without_spending_right_ammo() {
+    let game = crate::test_support::armed_game();
+    let gun = crate::test_support::weapon("weapon.fivesevendw_zm");
+    let mut world = World::new();
+    world.init_resource::<ColliderTrees>();
+    world.init_resource::<Time<Fixed>>();
+    world.init_resource::<Survival>();
+    let mut player = world.spawn(Survivor::spawn(0, "Guest".into(), &game));
+    player.get_mut::<Input>().unwrap().0.ads = true;
+    player.get_mut::<Survivor>().unwrap().inventory = WeaponInventory::temporary(gun, 2);
+    let id = player.id();
+    world.insert_resource(game);
+    world.run_system_once(survivors::shoot).unwrap();
+    let inventory = &world.get::<Survivor>(id).unwrap().inventory;
+    let held = inventory.active().unwrap();
+    assert_eq!(held.left_magazine, Some(gun.magazine - 1));
+    assert_eq!(held.magazine, gun.magazine);
+    assert_eq!(inventory.ads, 0.);
+}
+
+#[test]
 fn one_shell_can_hit_a_walker_four_times_but_only_kill_it_once() {
-    let gun = crate::weapons::test_weapons()
+    let gun = crate::test_support::weapons()
         .iter()
         .find(|w| w.id.0 == "weapon.870mcs_zm")
         .unwrap();
     let damage = gun.damage * gun.mechanics.pellets;
-    for health in [damage + 1, gun.damage] {
+    for (health, torso_bonus) in [(damage + 1, 10), (gun.damage, 10), (gun.damage, 37)] {
         let mut game = game();
+        game.tuning.combat_points[3] = torso_bonus;
         game.spawn = [0.; 3];
         game.yaw = 0.;
         game.content.weapons.push(gun.clone());
@@ -318,9 +329,51 @@ fn one_shell_can_hit_a_walker_four_times_but_only_kill_it_once() {
             assert_eq!(world.resource::<Survival>().remaining, 1);
         } else {
             assert!(world.get_entity(target).is_err());
-            assert_eq!(shooter.points - points, 60);
+            assert_eq!(shooter.points - points, 50 + torso_bonus);
             assert_eq!(shooter.kills, 1);
             assert_eq!(world.resource::<Survival>().remaining, 0);
         }
     }
+}
+
+#[test]
+fn changing_helpers_resets_progress_and_bleedout_resumes_when_released() {
+    use crate::life::{LifeState, ResolvedDamage};
+    let game = game();
+    let mut world = World::new();
+    let [target, first, second] = [0, 1, crate::multiplayer::network::MAX_ZOMBIES_PLAYERS - 1]
+        .map(|id| world.spawn(Survivor::spawn(id, id.to_string(), &game)).id());
+    world
+        .get_mut::<Vitality>(target)
+        .unwrap()
+        .apply(ResolvedDamage::new(game.player_health.maximum).unwrap())
+        .unwrap();
+    world.insert_resource(game);
+    world.init_resource::<Survival>();
+    let mut clock = Time::<Fixed>::default();
+    clock.advance_by(std::time::Duration::from_secs(1));
+    world.insert_resource(clock);
+    let mut tick = Schedule::default();
+    tick.add_systems(survivors::revive);
+    world.get_mut::<Input>(first).unwrap().0.interact = true;
+    tick.run(&mut world);
+    tick.run(&mut world);
+    assert_eq!(world.get::<Survivor>(target).unwrap().revive, 2.);
+    world.get_mut::<Input>(first).unwrap().0.interact = false;
+    world.get_mut::<Input>(second).unwrap().0.interact = true;
+    tick.run(&mut world);
+    assert_eq!(world.get::<Survivor>(target).unwrap().revive, 1.);
+    world.get_mut::<Input>(second).unwrap().0.interact = false;
+    tick.run(&mut world);
+    let survivor = world.get::<Survivor>(target).unwrap();
+    assert_eq!((survivor.revive, survivor.downed), (0., 1.));
+    world.get_mut::<Input>(first).unwrap().0.interact = true;
+    for _ in 0..3 {
+        tick.run(&mut world);
+    }
+    let life = world.get::<Vitality>(target).unwrap();
+    assert_eq!(life.state(), LifeState::Standing);
+    assert_eq!(life.current(), Some(life.maximum()));
+    assert!(life.teammate_revive().is_none());
+    assert_eq!(world.get::<Recovery>(target).unwrap().immunity, 1.);
 }

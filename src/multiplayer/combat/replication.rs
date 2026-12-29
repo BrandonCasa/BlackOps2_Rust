@@ -14,7 +14,7 @@ use crate::{
     multiplayer::{
         MatchConfig,
         arsenal::Loadout,
-        network::{Client, Event, InputBuffer, MAX_NAME, MAX_PLAYERS, Server, valid_name},
+        network::{Client, Event, InputBuffer, MAX_PLAYERS, Server, valid_pose},
         rules::{MatchRules, valid_streaks},
     },
     player::{Player, PreviousEye},
@@ -281,13 +281,14 @@ fn index_actors<'a>(
 
 impl Actor<'_> {
     fn valid(&self, rules: &MatchRules) -> bool {
-        valid_name(&self.name, MAX_NAME)
-            && self.position.is_finite()
-            && self.velocity.is_finite()
-            && self.height.iter().all(|&h| (0.1..=2.5).contains(&h))
-            && self.angles.iter().all(|v| v.is_finite())
-            && self.hp <= 100
-            && (0. ..=1.).contains(&self.playback.ads)
+        valid_pose(
+            &self.name,
+            self.position,
+            self.velocity,
+            self.angles,
+            self.height,
+        ) && self.hp <= 100
+            && self.playback.valid()
             && rules
                 .player(self.id)
                 .is_some_and(|player| player.team < rules.settings.team_count)

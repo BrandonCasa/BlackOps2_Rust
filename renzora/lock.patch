@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 0eaa5ba..4821ff5 100644
+index 0eaa5ba..d4b2718 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -131,9 +131,9 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
@@ -1305,7 +1305,7 @@ index 0eaa5ba..4821ff5 100644
   "renzora_particles_editor",
   "renzora_physics",
   "renzora_physics_editor",
-@@ -7902,6 +8630,49 @@ dependencies = [
+@@ -7902,6 +8630,50 @@ dependencies = [
   "renzora_oit",
  ]
  
@@ -1330,6 +1330,7 @@ index 0eaa5ba..4821ff5 100644
 + "renzora_svg",
 + "serde",
 + "serde_json",
++ "tempfile",
 + "tracing",
 + "wgpu 31.0.1",
 +]

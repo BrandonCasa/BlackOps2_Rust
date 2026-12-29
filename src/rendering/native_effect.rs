@@ -1,6 +1,7 @@
 use super::native::NativeWorldScene;
+use super::uniform_group::{Bindings, Group};
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
+    asset::RenderAssetUsages,
     camera::visibility::{self, VisibilityClass},
     core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d},
     ecs::{
@@ -379,12 +380,9 @@ impl Plugin for NativeEffectPlugin {
             ));
         load_shader_library!(app, "native_fx.wesl");
         load_shader_library!(app, "native_cloud.wesl");
-        embedded_asset!(app, "native_fx_entry.wesl");
-        let shader = load_embedded_asset!(app, "native_fx_entry.wesl");
-        embedded_asset!(app, "native_cloud_entry.wesl");
-        let cloud_shader = load_embedded_asset!(app, "native_cloud_entry.wesl");
-        embedded_asset!(app, "native_fx_source.wesl");
-        let source_shader = load_embedded_asset!(app, "native_fx_source.wesl");
+        let shader = shader_entry!(app, "native_fx_entry.wesl");
+        let cloud_shader = shader_entry!(app, "native_cloud_entry.wesl");
+        let source_shader = shader_entry!(app, "native_fx_source.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -553,21 +551,14 @@ impl EffectPipeline {
         cloud_shader: Handle<Shader>,
         source_shader: Handle<Shader>,
     ) -> Self {
+        use super::material_group::{material_layout, sampled_layout, uniform};
+        let shared = ShaderStages::VERTEX_FRAGMENT;
         let scene_layouts = [false, true].map(effect_scene_layout);
         Self {
             shader,
             cloud_shader,
             source_shader,
-            resolved_layout: BindGroupLayoutDescriptor::new(
-                "native resolved post-sun image",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
+            resolved_layout: material_layout("native resolved post-sun image", [0], None, []),
             scene_layouts,
             object_layout: BindGroupLayoutDescriptor::new(
                 "native effect transform",
@@ -583,29 +574,14 @@ impl EffectPipeline {
                     uniform_buffer::<NativeCloudObject>(true),
                 ),
             ),
-            material_layout: BindGroupLayoutDescriptor::new(
+            material_layout: sampled_layout(
                 "native effect material",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        uniform_buffer::<NativeEffectConstants>(false),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
+                shared,
+                [0, 3],
+                None,
+                [uniform::<NativeEffectConstants>(2, shared)],
             ),
-            cloud_material_layout: BindGroupLayoutDescriptor::new(
-                "native cloud material",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
+            cloud_material_layout: material_layout("native cloud material", [0], None, []),
         }
     }
 }
@@ -912,8 +888,8 @@ impl RenderAsset for PreparedEffectMaterial {
 
 #[derive(Resource, Default)]
 struct EffectObjectGroup {
-    packed: Option<(BufferId, BindGroup)>,
-    cloud: Option<(BufferId, BindGroup)>,
+    packed: Group,
+    cloud: Group,
 }
 
 #[derive(Component)]
@@ -922,7 +898,7 @@ pub struct PreparedEffectView {
     depth_view: TextureViewId,
     sampler: SamplerDescriptor<'static>,
     pub(crate) bind_group: BindGroup,
-    resolved_scene: Option<(TextureViewId, BindGroup)>,
+    resolved_scene: Group<TextureViewId>,
 }
 
 #[derive(Component)]
@@ -951,38 +927,13 @@ fn prepare_effect_groups(
     )>,
     mut object_group: ResMut<EffectObjectGroup>,
 ) {
-    if let (Some(buffer), Some(binding)) = (objects.buffer(), objects.binding()) {
-        if object_group
-            .packed
-            .as_ref()
-            .is_none_or(|(id, _)| *id != buffer.id())
-        {
-            object_group.packed = Some((
-                buffer.id(),
-                device.create_bind_group(
-                    "native effect transforms",
-                    &cache.get_bind_group_layout(&pipeline.object_layout),
-                    &BindGroupEntries::single(binding),
-                ),
-            ));
-        }
-    }
-    if let (Some(buffer), Some(binding)) = (clouds.buffer(), clouds.binding()) {
-        if object_group
-            .cloud
-            .as_ref()
-            .is_none_or(|(id, _)| *id != buffer.id())
-        {
-            object_group.cloud = Some((
-                buffer.id(),
-                device.create_bind_group(
-                    "native cloud constants",
-                    &cache.get_bind_group_layout(&pipeline.cloud_object_layout),
-                    &BindGroupEntries::single(binding),
-                ),
-            ));
-        }
-    }
+    let bindings = Bindings(&device, &cache);
+    bindings.uniform(&mut object_group.packed, &pipeline.object_layout, &objects);
+    bindings.uniform(
+        &mut object_group.cloud,
+        &pipeline.cloud_object_layout,
+        &clouds,
+    );
     let (Some(buffer), Some(binding)) = (frames.buffer(), frames.binding()) else {
         return;
     };

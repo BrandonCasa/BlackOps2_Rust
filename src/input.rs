@@ -10,7 +10,9 @@ use bevy::{
 };
 use std::collections::HashSet;
 mod bindings;
+mod preferences;
 pub(crate) use bindings::{DlssMode, GraphicsSettings};
+pub(crate) use preferences::{Setting, SettingsMenu};
 pub(crate) mod menu;
 pub mod settings;
 pub use bindings::{Action, Binding, ControlSettings, PressMode};
@@ -22,22 +24,26 @@ pub struct ActionState {
     pub released: bool,
     toggled: bool,
 }
-#[derive(Resource)]
+impl ActionState {
+    fn transition(&mut self, action: Action, held: bool) {
+        if held != self.held {
+            if held {
+                self.pressed = true;
+                self.toggled = action == Action::Sprint || !self.toggled;
+            } else {
+                self.released = true;
+            }
+            self.held = held;
+        }
+    }
+}
+
+#[derive(Resource, Default)]
 pub struct Actions {
     states: [ActionState; Action::ALL.len()],
     physical: HashSet<Binding>,
     suppressed: HashSet<Binding>,
     settings: ControlSettings,
-}
-impl Default for Actions {
-    fn default() -> Self {
-        Self {
-            states: [ActionState::default(); Action::ALL.len()],
-            physical: default(),
-            suppressed: default(),
-            settings: ControlSettings::default(),
-        }
-    }
 }
 impl Actions {
     pub(crate) fn clear_press(&mut self, action: Action) {
@@ -57,18 +63,6 @@ impl Actions {
             state.held || state.pressed
         }
     }
-    fn transition(&mut self, action: Action, held: bool) {
-        let state = &mut self.states[action as usize];
-        if held != state.held {
-            if held {
-                state.pressed = true;
-                state.toggled = action == Action::Sprint || !state.toggled;
-            } else {
-                state.released = true;
-            }
-            state.held = held;
-        }
-    }
     fn event(&mut self, binding: Binding, pressed: bool) {
         if pressed && self.suppressed.contains(&binding) {
             return;
@@ -79,11 +73,12 @@ impl Actions {
             self.physical.remove(&binding);
             self.suppressed.remove(&binding);
         }
-        for action in Action::ALL {
-            let held = self.settings.bindings[&action]
-                .iter()
-                .any(|b| self.physical.contains(b));
-            self.transition(action, held);
+        // Several bindings can drive one action and Reload and Restart can share a key.
+        for (&action, bindings) in &self.settings.bindings {
+            if bindings.contains(&binding) {
+                let held = pressed || bindings.iter().any(|key| self.physical.contains(key));
+                self.states[action as usize].transition(action, held);
+            }
         }
     }
     fn reset(
@@ -175,15 +170,9 @@ impl Plugin for GameInputPlugin {
             crate::session::SessionTeardown,
             (reset, crate::session::clear::<RestartGame>),
         );
-        let path = settings::local_path();
-        let (settings, store) = settings::SettingsStore::load(path);
-        if let Some(error) = &store.error {
-            warn!("{error}");
-        }
-        app.insert_resource(settings)
-            .insert_resource(store)
-            .init_resource::<Actions>();
-        app.init_resource::<GameInput>()
+        settings::install(app, settings::local_path());
+        app.init_resource::<Actions>()
+            .init_resource::<GameInput>()
             .add_message::<RestartGame>()
             .add_systems(
                 PreUpdate,
@@ -197,8 +186,7 @@ impl Plugin for GameInputPlugin {
                     .after(crate::gameplay::GameStep::Rounds)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(Startup, settings::apply_audio)
-            .add_systems(Last, (settings::capture_audio, settings::save).chain());
+            .add_systems(Last, settings::save);
         menu::install(app);
     }
 }
@@ -253,10 +241,11 @@ pub(crate) fn collect(
     }
     let active =
         **state == GameState::Playing && windows.single().is_ok_and(|window| window.focused);
-    let mappings_changed = settings.bindings != actions.settings.bindings
-        || settings.aim_mode != actions.settings.aim_mode
-        || settings.crouch_mode != actions.settings.crouch_mode
-        || settings.sprint_mode != actions.settings.sprint_mode;
+    let mappings_changed = (settings.is_changed() || actions.is_added())
+        && (settings.bindings != actions.settings.bindings
+            || settings.aim_mode != actions.settings.aim_mode
+            || settings.crouch_mode != actions.settings.crouch_mode
+            || settings.sprint_mode != actions.settings.sprint_mode);
     if mappings_changed {
         actions.settings = settings.clone();
     }
@@ -303,11 +292,9 @@ pub(crate) fn collect(
         actions.event(binding, false);
     }
     actions.suppressed.retain(|b| b.held(&keys, &mouse));
-    let dual = inventories.single().is_ok_and(|inventory| {
-        inventory
-            .active()
-            .is_some_and(|weapon| weapon.left_magazine.is_some())
-    });
+    let dual = inventories
+        .single()
+        .is_ok_and(crate::weapons::WeaponInventory::dual_wielding);
     write_actions(&mut actions, &mut input, dual);
     for event in motion.read() {
         input.look += event.delta;
@@ -353,14 +340,10 @@ pub(crate) fn scripted_tick(world: &mut World, held: &[Action], look: Vec2) {
     let dual = world
         .query_filtered::<&crate::weapons::WeaponInventory, With<crate::player::Player>>()
         .single(world)
-        .is_ok_and(|inventory| {
-            inventory
-                .active()
-                .is_some_and(|weapon| weapon.left_magazine.is_some())
-        });
+        .is_ok_and(crate::weapons::WeaponInventory::dual_wielding);
     world.resource_scope(|world, mut actions: Mut<Actions>| {
         for action in Action::ALL {
-            actions.transition(action, held.contains(&action));
+            actions.states[action as usize].transition(action, held.contains(&action));
         }
         let mut input = world.resource_mut::<GameInput>();
         write_actions(&mut actions, &mut input, dual);
@@ -421,6 +404,24 @@ pub(crate) fn finish_tick(mut actions: ResMut<Actions>, mut input: ResMut<GameIn
         state.pressed = false;
         state.released = false;
     }
+}
+
+#[cfg(all(test, not(feature = "renzora")))]
+#[test]
+fn a_left_trigger_tap_never_toggles_aim_on_the_next_weapon() {
+    use crate::{multiplayer::combat::Control, test_support::weapon, weapons::WeaponInventory};
+    let mut actions = Actions::default();
+    actions.settings.aim_mode = PressMode::Toggle;
+    let mut input = GameInput::default();
+    let dual = WeaponInventory::temporary(weapon("weapon.fivesevendw_zm"), 2);
+    let button = Binding::Mouse(MouseButton::Right);
+    actions.event(button, true);
+    actions.event(button, false);
+    // A multiplayer world can have several inventories in the input query.
+    write_actions(&mut actions, &mut input, false);
+    assert!(Control::sample(&mut input, &mut actions, &dual, 0., 0.).ads);
+    assert!(!actions.active(Action::Aim));
+    assert!(!input.ads);
 }
 
 pub(crate) fn pause_and_restart(
@@ -530,4 +531,28 @@ fn only_the_game_window_controls_pause_and_cursor_lock() {
         NextState::Pending(GameState::Paused)
     ));
     assert!(app.world().get::<CursorOptions>(other).unwrap().visible);
+}
+
+#[test]
+fn shared_bindings_and_multiple_keys_keep_independent_edges() {
+    let mut actions = Actions::default();
+    for (i, action) in Action::ALL.into_iter().enumerate() {
+        assert_eq!(action as usize, i);
+        assert!(!actions.settings.bindings[&action].is_empty());
+    }
+    let reload = Binding::Key(KeyCode::KeyR);
+    actions.event(reload, true);
+    for action in [Action::Reload, Action::Restart] {
+        assert!(actions.state(action).pressed);
+    }
+    let cycle = Binding::Key(KeyCode::KeyQ);
+    actions.event(cycle, true);
+    actions.clear_press(Action::CycleWeapon);
+    actions.event(Binding::WheelDown, true);
+    actions.event(Binding::WheelDown, false);
+    let state = actions.state(Action::CycleWeapon);
+    assert!(state.held && !state.pressed && !state.released);
+    actions.event(cycle, false);
+    assert!(actions.state(Action::CycleWeapon).released);
+    assert!(actions.state(Action::Reload).held);
 }

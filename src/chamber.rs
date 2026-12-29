@@ -130,9 +130,7 @@ fn setup(
     };
     let scene = game
         .content
-        .presentations
-        .iter()
-        .find(|p| p.id.0 == "actor.p6_zm_tm_elm_divider")
+        .presentation_named("actor.p6_zm_tm_elm_divider")
         .and_then(|p| p.scene.as_ref());
     for (index, degrees) in [270_f32, 0., 180., 90.].into_iter().enumerate() {
         let mut entity = commands.spawn((

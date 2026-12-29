@@ -1,18 +1,18 @@
+use super::uniform_group::{Bindings, Group};
 use std::{collections::BTreeMap, sync::Arc};
 
+use super::material::MaterialTexture;
 use super::native::{
     NativeObjectOffset, NativeObjectUniforms, NativeWorldGeometry, NativeWorldObject,
     NativeWorldScene, NativeWorldState, PreparedNativeGeometry,
 };
 use super::native_effect::NativeEffectView;
 use bevy::{
-    asset::{embedded_asset, load_embedded_asset},
     camera::visibility::{self, VisibilityClass},
     ecs::{
         query::QueryItem,
         system::{SystemParamItem, lifetimeless::SRes},
     },
-    mesh::VertexBufferLayout,
     prelude::*,
     render::{
         Render, RenderApp, RenderSystems,
@@ -20,7 +20,7 @@ use bevy::{
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::{PrepareAssetError, RenderAsset, RenderAssetPlugin, RenderAssets},
         render_resource::{
-            binding_types::{sampler, texture_2d, texture_cube, uniform_buffer},
+            binding_types::{sampler, texture_2d, uniform_buffer},
             *,
         },
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
@@ -49,25 +49,8 @@ pub struct NativeWaterConstants {
 #[derive(Asset, TypePath, Clone)]
 pub struct NativeWaterMaterial {
     pub constants: NativeWaterConstants,
-    pub normal_map00: Handle<Image>,
-    pub normal_sampler00: SamplerDescriptor<'static>,
-    pub normal_map01: Handle<Image>,
-    pub normal_sampler01: SamplerDescriptor<'static>,
-    pub lightmap_secondary: Handle<Image>,
-    pub lightmap_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
-}
-
-impl NativeWaterMaterial {
-    pub fn images(&self) -> [&Handle<Image>; 4] {
-        [
-            &self.normal_map00,
-            &self.normal_map01,
-            &self.lightmap_secondary,
-            &self.reflection_probe,
-        ]
-    }
+    /// Two normal maps, the directional lightmap, then the reflection cube.
+    pub textures: [MaterialTexture; 4],
 }
 
 #[derive(Clone, Deserialize)]
@@ -460,7 +443,8 @@ pub struct WaterScene {
     pub(crate) world: NativeWorldScene,
     game_time: Vec4,
     z_near: Vec4,
-    render_target_size: Vec4,
+    // Active viewport extent and inverse full attachment extent.
+    pub(super) render_target_size: Vec4,
 }
 
 #[derive(Component)]
@@ -542,8 +526,7 @@ impl Plugin for NativeWaterPlugin {
             RenderAssetPlugin::<PreparedWaterMaterial, GpuImage>::default(),
         ));
         load_shader_library!(app, "native_water.wesl");
-        embedded_asset!(app, "native_water_entry.wesl");
-        let shader = load_embedded_asset!(app, "native_water_entry.wesl");
+        let shader = shader_entry!(app, "native_water_entry.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -570,6 +553,8 @@ pub(crate) struct WaterPipeline {
 
 impl WaterPipeline {
     fn new(shader: Handle<Shader>) -> Self {
+        use super::material_group::{material_layout, sampled_layout, uniform};
+        let shared = ShaderStages::VERTEX_FRAGMENT;
         Self {
             shader,
             scene_layout: BindGroupLayoutDescriptor::new(
@@ -592,22 +577,12 @@ impl WaterPipeline {
                     uniform_buffer::<NativeWorldObject>(true),
                 ),
             ),
-            material_layout: BindGroupLayoutDescriptor::new(
+            material_layout: sampled_layout(
                 "T6 water material",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        uniform_buffer::<NativeWaterConstants>(false),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_cube(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
+                shared,
+                [1, 3, 5],
+                Some(7),
+                [uniform::<NativeWaterConstants>(0, shared)],
             ),
             light_layout: BindGroupLayoutDescriptor::new(
                 "T6 water primary light",
@@ -616,16 +591,11 @@ impl WaterPipeline {
                     uniform_buffer::<WaterLightConstants>(false),
                 ),
             ),
-            cookie_layout: BindGroupLayoutDescriptor::new(
+            cookie_layout: material_layout(
                 "T6 water projected light cookie",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        uniform_buffer::<WaterLightConstants>(false),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
+                [1],
+                None,
+                [uniform::<WaterLightConstants>(0, ShaderStages::FRAGMENT)],
             ),
         }
     }
@@ -641,6 +611,7 @@ pub(crate) struct WaterPipelineKey {
 impl SpecializedRenderPipeline for WaterPipeline {
     type Key = WaterPipelineKey;
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        use super::vertex::*;
         let mut layout = vec![
             self.scene_layout.clone(),
             self.object_layout.clone(),
@@ -659,27 +630,10 @@ impl SpecializedRenderPipeline for WaterPipeline {
             vertex: VertexState {
                 shader: self.shader.clone(),
                 entry_point: Some("vertex".into()),
-                buffers: vec![VertexBufferLayout {
-                    array_stride: 36,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: vec![
-                        VertexAttribute {
-                            format: VertexFormat::Float32x3,
-                            offset: 0,
-                            shader_location: 0,
-                        },
-                        VertexAttribute {
-                            format: VertexFormat::Unorm8x4,
-                            offset: 16,
-                            shader_location: 1,
-                        },
-                        VertexAttribute {
-                            format: VertexFormat::Unorm16x2,
-                            offset: 32,
-                            shader_location: 2,
-                        },
-                    ],
-                }],
+                buffers: vec![buffer(
+                    36,
+                    vec![POSITION3, COLOR, attribute(2, 32, VertexFormat::Unorm16x2)],
+                )],
                 ..default()
             },
             fragment: Some(super::hybrid::gbuffer::fragment(
@@ -693,24 +647,7 @@ impl SpecializedRenderPipeline for WaterPipeline {
                 super::hybrid::enabled(),
                 true,
             )),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                front_face: key.state.front_face,
-                cull_mode: key.state.cull_mode,
-                ..default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: super::frame::NATIVE_DEPTH_FORMAT,
-                depth_write_enabled: Some(key.state.depth_write),
-                depth_compare: Some(key.state.depth_compare),
-                stencil: default(),
-                bias: key.state.depth_bias(),
-            }),
-            multisample: MultisampleState {
-                count: key.samples,
-                ..default()
-            },
-            ..default()
+            ..key.state.raster_pipeline(key.samples)
         }
     }
 }
@@ -722,7 +659,6 @@ impl RenderAsset for PreparedWaterMaterial {
     type SourceAsset = NativeWaterMaterial;
     type Param = (
         SRes<RenderDevice>,
-        SRes<RenderQueue>,
         SRes<PipelineCache>,
         SRes<WaterPipeline>,
         SRes<RenderAssets<GpuImage>>,
@@ -730,54 +666,25 @@ impl RenderAsset for PreparedWaterMaterial {
     fn prepare_asset(
         source: Self::SourceAsset,
         _: AssetId<Self::SourceAsset>,
-        (device, queue, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
+        (device, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
         _: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
-        let Some(gpu): Option<Vec<_>> = source
-            .images()
-            .iter()
-            .map(|image| images.get(image.id()))
-            .collect()
-        else {
+        let Some(group) = super::material_group::create(
+            "T6 water material",
+            device,
+            &cache.get_bind_group_layout(&pipeline.material_layout),
+            images,
+            [1, 3, 5, 7].into_iter().zip(&source.textures),
+            |out| out.bind(0, &source.constants),
+        ) else {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
-        assert!(
-            gpu.iter()
-                .all(|image| !super::is_srgb(image.texture_descriptor.format)),
-            "Water requires original UNORM normal/lightmap/probe reads"
-        );
-        let samplers = [
-            &source.normal_sampler00,
-            &source.normal_sampler01,
-            &source.lightmap_sampler,
-            &source.reflection_sampler,
-        ]
-        .map(|sampler| device.create_sampler(sampler));
-        let mut constants = UniformBuffer::from(source.constants);
-        constants.write_buffer(device, queue);
-        let group = device.create_bind_group(
-            "T6 water material",
-            &cache.get_bind_group_layout(&pipeline.material_layout),
-            &BindGroupEntries::sequential((
-                constants
-                    .binding()
-                    .expect("uploaded original water constants"),
-                &gpu[0].texture_view,
-                &samplers[0],
-                &gpu[1].texture_view,
-                &samplers[1],
-                &gpu[2].texture_view,
-                &samplers[2],
-                &gpu[3].texture_view,
-                &samplers[3],
-            )),
-        );
         Ok(Self { group })
     }
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct WaterObjectGroup(Option<(BufferId, BindGroup)>);
+pub(crate) struct WaterObjectGroup(Group);
 
 struct PreparedWaterLight {
     buffer: UniformBuffer<WaterLightConstants>,
@@ -866,13 +773,10 @@ fn prepare_water(
     surfaces: Query<&NativeWaterSurface, With<NativeWorldObject>>,
     mut object_group: ResMut<WaterObjectGroup>,
 ) {
-    let (Some(scene_buffer), Some(scene_binding), Some(object_buffer), Some(object_binding)) = (
-        scenes.buffer(),
-        scenes.binding(),
-        objects.buffer(),
-        objects.binding(),
-    ) else {
-        object_group.0 = None;
+    Bindings(&device, &cache).uniform(&mut object_group.0, &pipeline.object_layout, &objects);
+    let (Some(scene_buffer), Some(scene_binding), Some(_)) =
+        (scenes.buffer(), scenes.binding(), &object_group.0)
+    else {
         for (entity, _, _, _, _, previous) in &mut views {
             if previous.is_some() {
                 commands.entity(entity).remove::<PreparedWaterView>();
@@ -880,20 +784,6 @@ fn prepare_water(
         }
         return;
     };
-    if object_group
-        .0
-        .as_ref()
-        .is_none_or(|(id, _)| *id != object_buffer.id())
-    {
-        object_group.0 = Some((
-            object_buffer.id(),
-            device.create_bind_group(
-                "T6 water object",
-                &cache.get_bind_group_layout(&pipeline.object_layout),
-                &BindGroupEntries::single(object_binding),
-            ),
-        ));
-    }
     for (entity, view, visible, _target, msaa, previous) in &mut views {
         let (Some(depth), Some(scene)) =
             (images.get(view.float_z), images.get(view.resolved_post_sun))

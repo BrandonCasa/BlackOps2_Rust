@@ -551,7 +551,7 @@ fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
     for x in [-10., 10.] {
         for y in [-2., 2.] {
             for z in [-10., 10.] {
-                vertices.push([x, y, z]);
+                vertices.push(Vec3::new(x, y, z));
             }
         }
     }
@@ -560,7 +560,7 @@ fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
         zone: zone.clone(),
         volume: VolumeDefinition {
             id: "start".into(),
-            position: floor.into(),
+            position: floor,
             vertices,
             contents: 0,
             surface_flags: Vec::new(),
@@ -597,8 +597,7 @@ fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
 fn origins_spawn_room_accepts_edits_and_routes_zombies_through_the_detour() {
     // Full exported graph and production solver. A local flat test floor
     // stands in for the proprietary collision GLB during clean-checkout CI.
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     let base = Graph::from_game(&game).unwrap();
     assert_eq!(base.points.len(), game.content.navigation_nodes.len());
     assert_eq!(

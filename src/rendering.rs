@@ -2,9 +2,29 @@ use crate::{GameState, assets::GameDefinition, player::Player};
 use bevy::prelude::*;
 #[cfg(feature = "renzora")]
 use renzora_scene_api::{DefaultCamera, SceneCamera, UiViewCamera};
+
+// Bevy resolves embedded assets relative to the calling module. Register and
+// load each entry in one place, retaining the handle for the pipeline's lifetime.
+macro_rules! shader_entry {
+    ($app:expr,$path:literal) => {{
+        bevy::asset::embedded_asset!($app, $path);
+        bevy::asset::load_embedded_asset!($app, $path)
+    }};
+}
+
+// A broken export must reach the caller even from an IO task.
+macro_rules! require_export {
+    ($valid:expr, $($message:tt)+) => {
+        if !$valid {
+            return Err(format!($($message)+));
+        }
+    };
+}
+
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
+pub(crate) mod geometry;
 pub(crate) use dlss::{GraphicsSupport, reset_history};
 pub(crate) mod fog;
 pub(crate) mod frame;
@@ -14,6 +34,7 @@ pub(crate) mod hybrid;
 pub(crate) mod light_grid;
 pub(crate) mod lighting;
 pub(crate) mod material;
+mod material_group;
 pub(crate) mod model_lighting;
 pub(crate) mod models;
 pub mod native;
@@ -34,6 +55,8 @@ mod projectors;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
 pub(crate) mod skinning;
+mod uniform_group;
+mod vertex;
 pub(crate) mod world;
 pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
 #[derive(Component, Clone, Copy, Default)]
@@ -50,8 +73,7 @@ fn apply_amplifier_charge(
     >,
 ) {
     for (charge, mut inputs) in &mut crystals {
-        inputs.script_vectors[0] = [charge.0.clamp(0., 1.), 0., 0., 0.];
-        inputs.script_available |= 1;
+        inputs.vectors[0] = Vec4::new(charge.0.clamp(0., 1.), 0., 0., 0.);
     }
 }
 
@@ -441,19 +463,13 @@ fn source_camera_constants(
         let mut scene = native::NativeWorldScene {
             view_projection_rows: rows,
             inverse_view_rows: source_inverse_view_rows(rotation),
-            fog_color: Vec4::ZERO,
-            fog_consts: Vec4::ZERO,
-            fog_consts2: Vec4::ZERO,
-            sun_fog_dir: Vec4::ZERO,
-            sun_fog_color: Vec4::ZERO,
-            sun_fog: Vec4::ZERO,
-            hdr_control0: Vec4::ZERO,
             game_time: native::shader_game_time(clock.milliseconds(&time) as f32 * 0.001),
             sun_position: sun.dir.extend(0.0),
             sun_diffuse: sun.diffuse_color,
             omni_lights: submissions.view(eye_native),
             camera_origin: eye_native,
             texture_mip_scale: 1.0,
+            ..default()
         };
         fog.write_scene(
             &world,

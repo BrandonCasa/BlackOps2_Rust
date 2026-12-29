@@ -1,5 +1,5 @@
+import package::rendering::native_world::{unit_direction, sample_material, parallax_ray, layer_uv};
 import package::rendering::native_gbuffer::{NativeOutput, native_output};
-import package::rendering::native_world::sample_material;
 import package::rendering::native_weapon_model_optic::native_optic_fragment;
 import package::rendering::native_weapon_model_staff::native_staff_fragment;
 import package::rendering::native_character_model::{NativeSourceCharacterConstants,
@@ -13,7 +13,7 @@ import package::rendering::native_scripted_model::{
     native_model_player_icon_fragment,
     NativeClanTagConstants, native_model_clan_tag_fragment, NativeModelEmissiveConstants, NativeScriptedVaryings, NativeEyeVaryings,
     native_scripted_model_vertex, native_scripted_model_vertex_lighting, native_model_crystal_fragment, native_model_phong_emissive_fragment,
-    native_model_emissive_multi_fragment, native_model_phong_fragment, native_model_eye_vertex, native_model_eye_fragment, native_scripted_layer_uv, native_scripted_bitangent,
+    native_model_emissive_multi_fragment, native_model_phong_fragment, native_model_eye_vertex, native_model_eye_fragment, emissive_probe, native_scripted_bitangent,
     native_scripted_parallax_basis, native_scripted_three_layer_uvs,
 };
 import package::rendering::native_camo::{NativeModelCamoParameters, native_model_camo_fragment};
@@ -149,29 +149,14 @@ fn shade_eyes(input: EyeVaryings) -> vec4<f32> {
         input.eye_fog, input.uv), scene, scripts, input0, sampler0);
 }
 
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
-
 @fragment
 fn fragment_crystal(input: ParallaxVaryings) -> NativeOutput { return native_output(shade_crystal(input)); }
 @fragment
-fn fragment_crystal_srgb(input: ParallaxVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_crystal(input)); }
-@fragment
 fn fragment_camo(input: Varyings) -> NativeOutput { return native_output(shade_camo(input)); }
-@fragment
-fn fragment_camo_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_camo(input)); }
 @fragment
 fn fragment_disc(input: Varyings) -> NativeOutput { return native_output(shade_disc(input)); }
 @fragment
-fn fragment_disc_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_disc(input)); }
-@fragment
 fn fragment_eyes(input: EyeVaryings) -> NativeOutput { return native_output(shade_eyes(input)); }
-@fragment
-fn fragment_eyes_srgb(input: EyeVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_eyes(input)); }
 
 fn shade_emissive(input: Varyings, transparent: bool) -> vec4<f32> {
     return native_model_phong_emissive_fragment(source(input), scene, lit_view(input.eye_fog.xyz),
@@ -181,8 +166,6 @@ fn shade_emissive(input: Varyings, transparent: bool) -> vec4<f32> {
 }
 @fragment
 fn fragment_emissive(input: Varyings) -> NativeOutput { return native_output(shade_emissive(input, false)); }
-@fragment
-fn fragment_emissive_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive(input, false)); }
 
 @vertex
 fn vertex_scripted_mlv(input: VertexInput, @location(5) vertex_light: vec4<f32>) -> Varyings {
@@ -196,8 +179,6 @@ fn vertex_scripted_mlv(input: VertexInput, @location(5) vertex_light: vec4<f32>)
 
 @fragment
 fn fragment_emissive_transparent(input: Varyings) -> NativeOutput { return native_output(shade_emissive(input, true)); }
-@fragment
-fn fragment_emissive_transparent_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive(input, true)); }
 
 @vertex
 fn vertex_crystal_mlv(input: VertexInput, @location(5) vertex_light: vec4<f32>) -> ParallaxVaryings {
@@ -231,16 +212,13 @@ fn four_vertex(input: FourInput, vertex_alpha: f32, fog: bool) -> FourVaryings {
     let result = native_scripted_model_vertex(NativeModelVertexInput(input.position,
         vec4<f32>(1.0), input.uv, input.packed_normal.xyz, input.packed_tangent.xyz), scene, object);
     let bitangent = -native_scripted_bitangent(result.normal, result.tangent_sign);
-    let eye = -result.eye_fog.xyz * inverseSqrt(dot(result.eye_fog.xyz, result.eye_fog.xyz));
-    let facing = dot(eye, result.normal);
-    let divided = -vec2<f32>(dot(eye, result.tangent_sign.xyz), dot(eye, bitangent)) / facing;
-    let ray = bitcast<vec2<f32>>(bitcast<vec2<u32>>(divided) & vec2<u32>(select(0u, 0xffffffffu, facing > 0.0)));
+    let ray = parallax_ray(result.eye_fog.xyz, result.normal, result.tangent_sign.xyz, bitangent);
     let c = four.source;
     let epsilon = 0.000009999999747378752;
-    let uv1 = native_scripted_layer_uv(input.uv, ray, c[0].xy, c[0].zw, c[1].xy, c[8].xy, c[5].zw, c[8].z + epsilon, view.game_time.w);
-    let uv2 = native_scripted_layer_uv(input.uv, ray, c[1].zw, c[2].zw, c[2].xy, c[7].zw, c[6].xy, c[8].w + epsilon, view.game_time.w);
-    let uv3 = native_scripted_layer_uv(input.uv, ray, c[3].xy, c[3].zw, c[4].xy, c[7].xy, c[6].zw, c[9].x + epsilon, view.game_time.w);
-    let uv4 = native_scripted_layer_uv(input.uv, ray, c[10].xy, c[10].zw, c[11].xy, c[11].zw, c[12].zw, c[12].y + epsilon, view.game_time.w);
+    let uv1 = layer_uv(input.uv, ray, c[0].xy, c[0].zw, c[1].xy, c[8].xy, c[5].zw, c[8].z + epsilon, view.game_time.w);
+    let uv2 = layer_uv(input.uv, ray, c[1].zw, c[2].zw, c[2].xy, c[7].zw, c[6].xy, c[8].w + epsilon, view.game_time.w);
+    let uv3 = layer_uv(input.uv, ray, c[3].xy, c[3].zw, c[4].xy, c[7].xy, c[6].zw, c[9].x + epsilon, view.game_time.w);
+    let uv4 = layer_uv(input.uv, ray, c[10].xy, c[10].zw, c[11].xy, c[11].zw, c[12].zw, c[12].y + epsilon, view.game_time.w);
     let correction = vec3<f32>(fma(vertex_alpha, epsilon, result.reflection_correction.x), result.reflection_correction.yz);
     return FourVaryings(result.clip_position, vec4<f32>(result.eye_fog.xyz, select(1.0, result.eye_fog.w, fog)),
         result.normal, select(vec3<f32>(0.0), result.fog_color, fog), correction, vec4<f32>(uv1, uv2), vec4<f32>(uv3, uv4));
@@ -274,12 +252,8 @@ fn shade_four(input: FourVaryings, fog: bool) -> vec4<f32> {
     }
     gamma *= c[5].y;
     let emission = gamma * gamma;
-    let normal = input.normal * inverseSqrt(dot(input.normal, input.normal));
-    let eye = input.eye_fog.xyz * inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz));
-    let direction = fma(normal, vec3<f32>(-2.0 * dot(eye, normal)), eye);
-    let reflection = textureSampleLevel(probe, probe_sampler, direction, fma(-4.0, c[9].y, 4.0));
-    let decoded = reflection.rgb * (1.0 / (reflection.a + 9.999999974752427e-07));
-    let reflected = (decoded * clamp(fma(0.25, c[9].y, 0.75), 0.0, 1.0)) * c[9].z;
+    let normal = unit_direction(input.normal);
+    let reflected = emissive_probe(input.eye_fog.xyz, normal, c[9].y, probe, probe_sampler) * c[9].z;
     var lit = fma(reflected, input.reflection_correction, emission);
     if fog { lit = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color); }
     return vec4<f32>(sqrt(lit * scene.world.hdr_control0.x), 1.0);
@@ -287,11 +261,7 @@ fn shade_four(input: FourVaryings, fog: bool) -> vec4<f32> {
 @fragment
 fn fragment_four_fog(input: FourVaryings) -> NativeOutput { return native_output(shade_four(input, true)); }
 @fragment
-fn fragment_four_fog_srgb(input: FourVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_four(input, true)); }
-@fragment
 fn fragment_four_nofog(input: FourVaryings) -> NativeOutput { return native_output(shade_four(input, false)); }
-@fragment
-fn fragment_four_nofog_srgb(input: FourVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_four(input, false)); }
 
 struct FalloffVaryings {
     @builtin(position) position: vec4<f32>,
@@ -343,7 +313,7 @@ fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
             if !(alpha > 0.0) { discard; }
         }
     }
-    let eye = input.eye_fog.xyz * inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz));
+    let eye = unit_direction(input.eye_fog.xyz);
     let facing = clamp(dot(-eye, basis.normal), 0.0, 1.0);
     var emission_scale = c[9].z;
     if mode != 3u {
@@ -351,10 +321,7 @@ fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
         emission_scale = falloff * emission_scale;
     }
     let gamma = emission_scale * color;
-    let direction = fma(basis.normal, vec3<f32>(-2.0 * dot(eye, basis.normal)), eye);
-    let reflection = textureSampleLevel(probe, probe_sampler, direction, fma(-4.0, c[9].y, 4.0));
-    let decoded = reflection.rgb * (1.0 / (reflection.a + 9.999999974752427e-07));
-    let reflected = (decoded * clamp(fma(0.25, c[9].y, 0.75), 0.0, 1.0)) * c[9].w;
+    let reflected = emissive_probe(input.eye_fog.xyz, basis.normal, c[9].y, probe, probe_sampler) * c[9].w;
     var lit = fma(reflected, input.reflection_correction, gamma * gamma);
     // Fog color would brighten the background under additive blending.
     if mode != 1u {
@@ -365,11 +332,7 @@ fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
 @fragment
 fn fragment_falloff(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 0u)); }
 @fragment
-fn fragment_falloff_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 0u)); }
-@fragment
 fn fragment_falloff_coverage(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 1u)); }
-@fragment
-fn fragment_falloff_coverage_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 1u)); }
 
 fn shade_cloth(input: Varyings) -> vec4<f32> {
     return native_model_phong_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts.vectors[0].x, vec3<f32>(1.0), false,
@@ -378,8 +341,6 @@ fn shade_cloth(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment_cloth(input: Varyings) -> NativeOutput { return native_output(shade_cloth(input)); }
-@fragment
-fn fragment_cloth_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_cloth(input)); }
 
 fn shade_player_icon(input: Varyings) -> vec4<f32> {
     return native_model_player_icon_fragment(source(input), scene, lit_view(input.eye_fog.xyz), phong_controls.xyz,
@@ -388,8 +349,6 @@ fn shade_player_icon(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment_player_icon(input: Varyings) -> NativeOutput { return native_output(shade_player_icon(input)); }
-@fragment
-fn fragment_player_icon_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_player_icon(input)); }
 
 fn shade_viewmodel_transparent(input: Varyings) -> vec4<f32> {
     return native_model_phong_fragment(source(input), scene, lit_view(input.eye_fog.xyz), 0.0, phong_controls.xyz, true,
@@ -398,8 +357,6 @@ fn shade_viewmodel_transparent(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment_viewmodel_transparent(input: Varyings) -> NativeOutput { return native_output(shade_viewmodel_transparent(input)); }
-@fragment
-fn fragment_viewmodel_transparent_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_viewmodel_transparent(input)); }
 
 fn shade_flicker(input: Varyings) -> vec4<f32> {
     return native_model_flicker_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts, flicker,
@@ -408,8 +365,6 @@ fn shade_flicker(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment_flicker(input: Varyings) -> NativeOutput { return native_output(shade_flicker(input)); }
-@fragment
-fn fragment_flicker_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_flicker(input)); }
 
 fn shade_emissive_multi(input: Varyings, alpha_test: bool) -> vec4<f32> {
     return native_model_emissive_multi_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts, disc, alpha_test,
@@ -419,21 +374,13 @@ fn shade_emissive_multi(input: Varyings, alpha_test: bool) -> vec4<f32> {
 @fragment
 fn fragment_emissive_multi(input: Varyings) -> NativeOutput { return native_output(shade_emissive_multi(input, true)); }
 @fragment
-fn fragment_emissive_multi_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive_multi(input, true)); }
-@fragment
 fn fragment_emissive_multi_opaque(input: Varyings) -> NativeOutput { return native_output(shade_emissive_multi(input, false)); }
-@fragment
-fn fragment_emissive_multi_opaque_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive_multi(input, false)); }
 
 @fragment
 fn fragment_falloff_alpha(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 2u)); }
-@fragment
-fn fragment_falloff_alpha_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 2u)); }
 
 @fragment
 fn fragment_three_alpha(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 3u)); }
-@fragment
-fn fragment_three_alpha_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 3u)); }
 
 @group(2) @binding(19) var<uniform> clan_tag: NativeClanTagConstants;
 fn shade_clan_tag(input: Varyings) -> vec4<f32> {
@@ -443,8 +390,6 @@ fn shade_clan_tag(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment_clan_tag(input: Varyings) -> NativeOutput { return native_output(shade_clan_tag(input)); }
-@fragment
-fn fragment_clan_tag_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_clan_tag(input)); }
 
 fn shade_cloth_reveal(input: Varyings, alpha_test: bool) -> vec4<f32> {
     return native_model_cloth_reveal_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts, cloth_reveal, alpha_test,
@@ -454,11 +399,7 @@ fn shade_cloth_reveal(input: Varyings, alpha_test: bool) -> vec4<f32> {
 @fragment
 fn fragment_cloth_reveal(input: Varyings) -> NativeOutput { return native_output(shade_cloth_reveal(input, false)); }
 @fragment
-fn fragment_cloth_reveal_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_cloth_reveal(input, false)); }
-@fragment
 fn fragment_cloth_reveal_cutout(input: Varyings) -> NativeOutput { return native_output(shade_cloth_reveal(input, true)); }
-@fragment
-fn fragment_cloth_reveal_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_cloth_reveal(input, true)); }
 
 @group(2) @binding(26) var<uniform> source_character: NativeSourceCharacterConstants;
 fn shade_source_hair(input: Varyings) -> vec4<f32> {
@@ -491,31 +432,17 @@ fn shade_source_reveal_emission(input: Varyings, cutout: bool) -> vec4<f32> {
 @fragment
 fn fragment_source_hair(input: Varyings) -> NativeOutput { return native_output(shade_source_hair(input)); }
 @fragment
-fn fragment_source_hair_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_hair(input)); }
-@fragment
 fn fragment_skin(input: Varyings) -> NativeOutput { return native_output(shade_source_skin(input, false)); }
-@fragment
-fn fragment_skin_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_skin(input, false)); }
 @fragment
 fn fragment_source_skin_cutout(input: Varyings) -> NativeOutput { return native_output(shade_source_skin(input, true)); }
 @fragment
-fn fragment_source_skin_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_skin(input, true)); }
-@fragment
 fn fragment_source_cloth_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_character_emission(input)); }
-@fragment
-fn fragment_source_cloth_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_character_emission(input)); }
 @fragment
 fn fragment_source_skin_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_skin_emission(input)); }
 @fragment
-fn fragment_source_skin_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_skin_emission(input)); }
-@fragment
 fn fragment_source_reveal_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_reveal_emission(input, false)); }
 @fragment
-fn fragment_source_reveal_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_reveal_emission(input, false)); }
-@fragment
 fn fragment_source_reveal_emission_cutout(input: Varyings) -> NativeOutput { return native_output(shade_source_reveal_emission(input, true)); }
-@fragment
-fn fragment_source_reveal_emission_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_reveal_emission(input, true)); }
 
 @group(2) @binding(27) var character_reveal: texture_2d<f32>;
 @group(2) @binding(28) var character_reveal_sampler: sampler;
@@ -552,11 +479,7 @@ fn vertex_source_glass(input: VertexInput) -> CharacterExtendedVaryings {
     let data = native_scripted_model_vertex(NativeModelVertexInput(input.position, input.color,
         input.uv, input.packed_normal.xyz, input.packed_tangent.xyz), scene, object);
     let bitangent = native_scripted_bitangent(data.normal, data.tangent_sign);
-    let eye = inverseSqrt(dot(-data.eye_fog.xyz, -data.eye_fog.xyz)) * -data.eye_fog.xyz;
-    let facing = dot(eye, data.normal);
-    let divided = -vec2<f32>(dot(eye, data.tangent_sign.xyz), dot(eye, bitangent)) / facing;
-    let mask = select(0u, 0xffffffffu, facing > 0.0);
-    let ray = bitcast<vec2<f32>>(bitcast<vec2<u32>>(divided) & vec2<u32>(mask));
+    let ray = parallax_ray(data.eye_fog.xyz, data.normal, data.tangent_sign.xyz, bitangent);
     let emission_uv = fma(ray, vec2<f32>(source_character.source[0].z + 9.999999747378752e-06), data.uv);
     return character_extended(data, vec4<f32>(emission_uv, 0.0, 0.0));
 }
@@ -574,11 +497,7 @@ fn shade_source_glass(input: CharacterExtendedVaryings) -> vec4<f32> {
 @fragment
 fn fragment_source_ember(input: CharacterExtendedVaryings) -> NativeOutput { return native_output(shade_source_ember(input)); }
 @fragment
-fn fragment_source_ember_srgb(input: CharacterExtendedVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_ember(input)); }
-@fragment
 fn fragment_source_glass(input: CharacterExtendedVaryings) -> NativeOutput { return native_output(shade_source_glass(input)); }
-@fragment
-fn fragment_source_glass_srgb(input: CharacterExtendedVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_glass(input)); }
 
 fn shade_source_fritz(input: Varyings, cutout: bool) -> vec4<f32> {
     return native_character_fritz(source(input), scene, lit_view(input.eye_fog.xyz), scripts, source_character, cutout,
@@ -589,11 +508,7 @@ fn shade_source_fritz(input: Varyings, cutout: bool) -> vec4<f32> {
 @fragment
 fn fragment_source_fritz(input: Varyings) -> NativeOutput { return native_output(shade_source_fritz(input, false)); }
 @fragment
-fn fragment_source_fritz_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_fritz(input, false)); }
-@fragment
 fn fragment_source_fritz_cutout(input: Varyings) -> NativeOutput { return native_output(shade_source_fritz(input, true)); }
-@fragment
-fn fragment_source_fritz_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_fritz(input, true)); }
 
 struct CorneaVertexInput {
     @location(0) position: vec4<f32>, @location(2) uv: vec2<f32>,
@@ -621,8 +536,6 @@ fn shade_source_cornea(input: CorneaVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_source_cornea(input: CorneaVaryings) -> NativeOutput { return native_output(shade_source_cornea(input)); }
-@fragment
-fn fragment_source_cornea_srgb(input: CorneaVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_cornea(input)); }
 
 fn shade_staff(input: ParallaxVaryings) -> vec4<f32> {
     return native_staff_fragment(source_parallax(input), scene, view, scripts, parallax, staff_emission_on.x,
@@ -630,7 +543,6 @@ fn shade_staff(input: ParallaxVaryings) -> vec4<f32> {
         weapon_normal, weapon_normal_sampler, probe, probe_sampler);
 }
 @fragment fn fragment_staff(input: ParallaxVaryings) -> NativeOutput { return native_output(shade_staff(input)); }
-@fragment fn fragment_staff_srgb(input: ParallaxVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_staff(input)); }
 
 @group(2) @binding(24) var<uniform> optic_controls: vec4<f32>;
 struct NativeModelSingleLayerConstants { source: array<vec4<f32>, 4> }
@@ -641,29 +553,21 @@ fn shade_optic(input: Varyings) -> vec4<f32> {
         model_lighting_sampler, probe, probe_sampler);
 }
 @fragment fn fragment_optic(input: Varyings) -> NativeOutput { return native_output(shade_optic(input)); }
-@fragment fn fragment_optic_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_optic(input)); }
 @vertex fn vertex_single(input: FourInput) -> FourVaryings {
     let result = native_scripted_model_vertex(NativeModelVertexInput(input.position,
         vec4<f32>(1.0), input.uv, input.packed_normal.xyz, input.packed_tangent.xyz), scene, object);
     let bitangent = -native_scripted_bitangent(result.normal, result.tangent_sign);
-    let eye = -result.eye_fog.xyz * inverseSqrt(dot(result.eye_fog.xyz, result.eye_fog.xyz));
-    let facing = dot(eye, result.normal);
-    let divided = -vec2<f32>(dot(eye, result.tangent_sign.xyz), dot(eye, bitangent)) / facing;
-    let ray = bitcast<vec2<f32>>(bitcast<vec2<u32>>(divided) & vec2<u32>(select(0u, 0xffffffffu, facing > 0.0)));
+    let ray = parallax_ray(result.eye_fog.xyz, result.normal, result.tangent_sign.xyz, bitangent);
     let c = single.source;
-    let uv = native_scripted_layer_uv(input.uv, ray, c[0].xy, c[0].zw, c[1].xy,
+    let uv = layer_uv(input.uv, ray, c[0].xy, c[0].zw, c[1].xy,
         c[2].zw, c[2].xy, c[3].x + 0.000009999999747378752, view.game_time.w);
     return FourVaryings(result.clip_position, vec4<f32>(result.eye_fog.xyz, 0.0), result.normal,
         vec3<f32>(0.0), result.reflection_correction, vec4<f32>(uv, 0.0, 0.0), vec4<f32>(0.0));
 }
 fn shade_single(input: FourVaryings) -> vec4<f32> {
     let c = single.source;
-    let normal = input.normal * inverseSqrt(dot(input.normal, input.normal));
-    let eye = input.eye_fog.xyz * inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz));
-    let direction = fma(normal, vec3<f32>(-2.0 * dot(eye, normal)), eye);
-    let reflection = textureSampleLevel(probe, probe_sampler, direction, fma(-4.0, c[3].y, 4.0));
-    let decoded = reflection.rgb * (1.0 / (reflection.a + 9.999999974752427e-07));
-    let reflected = (decoded * clamp(fma(0.25, c[3].y, 0.75), 0.0, 1.0)) * c[3].z;
+    let normal = unit_direction(input.normal);
+    let reflected = emissive_probe(input.eye_fog.xyz, normal, c[3].y, probe, probe_sampler) * c[3].z;
     let layer = sample_material(scene.world.texture_mip_scale, input0, sampler0, input.uv12.xy);
     let emission = (layer.a * layer.rgb) * c[1].w;
     let lit = fma(reflected, input.reflection_correction, emission * emission);
@@ -672,4 +576,3 @@ fn shade_single(input: FourVaryings) -> vec4<f32> {
     return vec4<f32>(sqrt(lit * scene.world.hdr_control0.x), alpha);
 }
 @fragment fn fragment_single(input: FourVaryings) -> NativeOutput { return native_output(shade_single(input)); }
-@fragment fn fragment_single_srgb(input: FourVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_single(input)); }

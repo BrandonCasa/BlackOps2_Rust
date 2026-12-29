@@ -84,7 +84,10 @@ pub(super) fn search(
         state.trips += 1;
         state.searched = 0;
         let mut models = VICTIS;
-        let mut locations = sites(&game, "sq_tpo_corpse_spawn_location").collect::<Vec<_>>();
+        let mut locations = game
+            .sites
+            .named("sq_tpo_corpse_spawn_location")
+            .collect::<Vec<_>>();
         crate::economy::source_shuffle(&mut models, &mut session);
         crate::economy::source_shuffle(&mut locations, &mut session);
         for (spot, model) in locations.into_iter().zip(models) {

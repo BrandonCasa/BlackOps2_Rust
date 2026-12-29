@@ -180,8 +180,7 @@ pub(super) fn deliver(
     for piece in actor.carry.drain(..) {
         let pose = game
             .sites
-            .iter()
-            .find(|s| s.id == piece.source)
+            .by_id(piece.source)
             .map_or(Transform::from_translation(point), |s| s.pose);
         assembly::spawn_part(commands, server, game, piece, pose);
     }

@@ -1,19 +1,20 @@
 """Run multiplayer gameplay checks against a dev-tools executable on loopback."""
 
 import argparse
-from functools import partial
 import http.client
 import json
 import os
-from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
 import traceback
+from functools import partial
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MAP = "mp_nuketown_2020"
+SURVIVAL_MAPS = ("origins", "tranzit", "dierise", "buried")
 
 
 class Game:
@@ -59,9 +60,11 @@ class Game:
         return self
 
     def __exit__(self, exc_type, *_):
-        if exc_type and self.last:
-            self.save("failure", self.last)
-        self.stop()
+        try:
+            if exc_type and self.last:
+                self.save("failure", self.last)
+        finally:
+            self.stop()
 
     def save(self, label, state):
         (self.directory / f"{label}.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -73,7 +76,7 @@ class Game:
         headless = "--headless" in self.args or "--dedicated" in self.args
         try:
             self.call("quit")
-        except (OSError, RuntimeError, http.client.HTTPException):
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException):
             if self.process.poll() is not None:
                 return
         try:
@@ -81,7 +84,11 @@ class Game:
         except subprocess.TimeoutExpired:
             if self.process.poll() is None:
                 self.process.terminate()
-                self.process.wait(timeout=30)
+                try:
+                    self.process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
 
     def rpc(self, method, params=None):
         code = self.process.poll()
@@ -100,10 +107,12 @@ class Game:
             reply = json.loads(response.read())
         finally:
             connection.close()
-        if reply.get("error"):
-            raise RuntimeError(f"{method} failed {reply['error']}")
-        if reply.get("id") != self.seq:
+        if not isinstance(reply, dict) or reply.get("id") != self.seq:
             raise RuntimeError("Mismatched BRP response")
+        if "error" in reply:
+            raise RuntimeError(f"{method} failed {reply['error']}")
+        if "result" not in reply:
+            raise RuntimeError(f"{method} missing BRP result")
         return reply["result"]
 
     def call(self, method, **kwargs):
@@ -197,6 +206,8 @@ def test_level(game, zone):
 
 
 def main(argv=None):
+    from modes import SCENARIOS, mode_args, test_mode, test_modifiers
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "target/debug/origins.exe")
     parser.add_argument("--log-dir", type=Path, default=ROOT / "target/reports/mp" / time.strftime("%Y%m%d-%H%M%S"))
@@ -205,7 +216,7 @@ def main(argv=None):
     parser.add_argument("--suite", nargs="+", choices=suites)
     parser.add_argument("--arena", action="store_true",
                         help="Use a generated test floor for headless multiplayer and survival checks")
-    parser.add_argument("--mode", nargs="+")
+    parser.add_argument("--mode", nargs="+", choices=[*SCENARIOS, "modifiers"])
     parser.add_argument("--map", nargs="+")
     parser.add_argument("--stop-on-failure", action="store_true")
     options = parser.parse_args(argv)
@@ -218,6 +229,18 @@ def main(argv=None):
     selected = options.suite or (arena_suites if options.arena else suites)
     if options.arena and (options.map or not set(selected).issubset(arena_suites)):
         parser.error(f"--arena supports {', '.join(arena_suites)} without --map")
+    # Zone IDs double as report subdirectories. Validate them before
+    # touching disk and route mixed filters only to their own game type.
+    zones = [entry["id"] for entry in json.loads((ROOT / "gameplay/multiplayer/maps.json").read_bytes())]
+    mp_filter = [name for name in options.map or [] if name in zones]
+    survival_filter = [name for name in options.map or [] if name in SURVIVAL_MAPS]
+    if options.map:
+        if len(mp_filter) + len(survival_filter) != len(options.map):
+            parser.error("Unknown map ID")
+        if {"maps", "render"}.intersection(selected) and not mp_filter:
+            parser.error("The maps and render suites require a multiplayer zone ID")
+        if {"zombies", "coop_render"}.intersection(selected) and not survival_filter:
+            parser.error("The survival suites require a Zombies map name")
     options.log_dir.mkdir(parents=True, exist_ok=True)
     arena = None
     if options.arena:
@@ -227,10 +250,10 @@ def main(argv=None):
     start_game = partial(Game, options.exe, asset_root=arena)
     results = {}
 
-    def check(name, test):
+    def check(name, test, *args):
         start = time.monotonic()
         try:
-            evidence = test()
+            evidence = test(*args)
             result = {"passed": True, "evidence": evidence}
         except Exception as err:
             traceback.print_exc()
@@ -244,64 +267,64 @@ def main(argv=None):
         if not result["passed"] and options.stop_on_failure:
             sys.exit(1)
 
-    def local(name, args, test, paused=True):
-        with start_game(args, options.log_dir, name=name, paused=paused) as game:
-            result = test(game)
-            game.save("end", game.state())
-            return result
+    def local(name, args, test, *params, paused=True):
+        def run():
+            with start_game(args, options.log_dir, name=name, paused=paused) as game:
+                result = test(game, *params)
+                game.save("end", game.state())
+                return result
+        check(name, run)
 
     for suite in selected:
         if suite == "maps":
-            catalog = json.loads((ROOT / "gameplay/multiplayer/maps.json").read_text(encoding="utf-8"))
-            for zone in options.map or [entry["id"] for entry in catalog]:
-                check(zone, lambda: local(zone, dedicated(zone, "tdm"), lambda game: test_level(game, zone)))
+            for zone in mp_filter or zones:
+                local(zone, dedicated(zone, "tdm"), test_level, zone)
         elif suite == "modes":
-            from modes import SCENARIOS, mode_args, test_mode, test_modifiers
-            if not options.mode or "modifiers" in options.mode:
-                check("modifiers", lambda: local("modifiers", dedicated(DEFAULT_MAP, "tdm", bots=6)
-                                                 + mode_args("modifiers"), test_modifiers))
-            for mode in options.mode or SCENARIOS:
+            for mode in options.mode or ["modifiers", *SCENARIOS]:
                 if mode == "modifiers":
-                    continue
-                check(mode, lambda: local(mode, dedicated(DEFAULT_MAP, mode) + mode_args(mode),
-                                          lambda game: test_mode(game, mode)))
+                    local(mode, dedicated(DEFAULT_MAP, "tdm", bots=6) + mode_args(mode), test_modifiers)
+                else:
+                    local(mode, dedicated(DEFAULT_MAP, mode) + mode_args(mode), test_mode, mode)
         elif suite == "combat":
-            from combat import (test_bot_sightlines, test_bots, test_combat, test_equipment,
-                                test_scope_reload, test_streaks)
-            check(suite, lambda: local(suite, dedicated(DEFAULT_MAP, "tdm"), test_combat))
-            check("scope_reload", lambda: local("scope_reload", dedicated(DEFAULT_MAP, "tdm", bots=2),
-                                                test_scope_reload))
-            check("equipment", lambda: local("equipment", dedicated(DEFAULT_MAP, "tdm"), test_equipment))
-            check("bot_sightlines", lambda: local("bot_sightlines", dedicated(DEFAULT_MAP, "tdm", bots=4),
-                                                 test_bot_sightlines))
-            check("streaks", lambda: local("streaks", dedicated(DEFAULT_MAP, "tdm")
-                                          + ["--time-limit", "1800", "--score-limit", "500"], test_streaks))
+            from combat import (
+                test_bot_sightlines,
+                test_bots,
+                test_combat,
+                test_equipment,
+                test_scope_reload,
+                test_streaks,
+            )
+            local(suite, dedicated(DEFAULT_MAP, "tdm"), test_combat)
+            local("scope_reload", dedicated(DEFAULT_MAP, "tdm", bots=2), test_scope_reload)
+            local("equipment", dedicated(DEFAULT_MAP, "tdm"), test_equipment)
+            local("bot_sightlines", dedicated(DEFAULT_MAP, "tdm", bots=4), test_bot_sightlines)
+            local("streaks", dedicated(DEFAULT_MAP, "tdm")
+                  + ["--time-limit", "1800", "--score-limit", "500"], test_streaks)
             for name, mode in (("bots", "tdm"), ("bot_tags", "conf")):
-                check(name, lambda: local(name, dedicated(DEFAULT_MAP, mode, bots=8)
-                                          + ["--time-limit", "240", "--score-limit", "8"], test_bots))
+                local(name, dedicated(DEFAULT_MAP, mode, bots=8)
+                      + ["--time-limit", "240", "--score-limit", "8"], test_bots)
         elif suite == "arsenal":
             from arsenal import validate
-            check(suite, lambda: local(suite, dedicated(DEFAULT_MAP, "tdm")
-                                       + ["--time-limit", "3600", "--score-limit", "1000"], validate))
+            local(suite, dedicated(DEFAULT_MAP, "tdm")
+                  + ["--time-limit", "3600", "--score-limit", "1000"], validate)
         elif suite == "menu":
             from menu import test_menu
-            check(suite, lambda: local(suite, ["--menu"], test_menu, False))
+            local(suite, ["--menu"], test_menu, paused=False)
         elif suite == "network":
             from network import test_network
-            check(suite, lambda: test_network(start_game, options.log_dir))
+            check(suite, test_network, start_game, options.log_dir)
         elif suite == "zombies":
             from zombies import test_survival
-            zones = ["origins"] if arena else options.map or ["origins", "tranzit", "dierise", "buried"]
-            for zone in zones:
+            for zone in (["origins"] if arena else survival_filter or SURVIVAL_MAPS):
                 label = "survival-arena" if arena else f"survival-{zone}"
-                check(label, lambda: test_survival(start_game, options.log_dir, zone))
+                check(label, test_survival, start_game, options.log_dir, zone)
         elif suite == "coop_render":
             from network import test_coop_render
-            for zone in options.map or ["origins"]:
-                check(f"coop-render-{zone}", lambda: test_coop_render(start_game, options.log_dir, zone))
+            for zone in survival_filter or ["origins"]:
+                check(f"coop-render-{zone}", test_coop_render, start_game, options.log_dir, zone)
         elif suite == "coop_doors":
             from network import test_coop_doors
-            check(suite, lambda: test_coop_doors(start_game, options.log_dir))
+            check(suite, test_coop_doors, start_game, options.log_dir)
         elif suite == "render":
             from menu import test_match_menu
             from modes import test_objective_render
@@ -318,17 +341,17 @@ def main(argv=None):
                 test_match_menu(game)
                 return str(image)
 
-            zones = options.map or [DEFAULT_MAP, "mp_raid"]
-            for zone in zones:
-                check(f"render-{zone}", lambda: local(f"render-{zone}", ["--mp", "--map", zone], capture, False))
-            if DEFAULT_MAP in zones:
-                from first_person import validate as first_person
+            render_zones = mp_filter or [DEFAULT_MAP, "mp_raid"]
+            for zone in render_zones:
+                local(f"render-{zone}", ["--mp", "--map", zone], capture, paused=False)
+            if DEFAULT_MAP in render_zones:
                 from arsenal_visual import validate as coated_weapon
+                from first_person import validate as first_person
                 args = ["--mp", "--mode", "tdm", "--map", DEFAULT_MAP, "--bots", "5"]
-                check("render-weapons", lambda: local("render-weapons", args, first_person))
-                check("render-camo", lambda: local("render-camo", args, coated_weapon))
-                check("render-ctf", lambda: local("render-ctf", ["--mp", "--mode", "ctf", "--map",
-                                                       DEFAULT_MAP, "--bots", "5"], test_objective_render))
+                local("render-weapons", args, first_person)
+                local("render-camo", args, coated_weapon)
+                local("render-ctf", ["--mp", "--mode", "ctf", "--map", DEFAULT_MAP, "--bots", "5"],
+                      test_objective_render)
     print(f"{sum(row['passed'] for row in results.values())}/{len(results)} passed in {options.log_dir}")
     return 0 if results and all(row["passed"] for row in results.values()) else 1
 

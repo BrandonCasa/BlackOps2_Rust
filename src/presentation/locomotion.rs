@@ -126,16 +126,8 @@ fn interrupts_movement(
 
 #[test]
 fn ignored_weapon_inputs_keep_the_sprint_and_crawl_exit_delay() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let dual = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
-        .unwrap();
+    let weapons = crate::test_support::weapons();
+    let dual = crate::test_support::weapon("weapon.fivesevendw_zm");
     let mut inventory = WeaponInventory::default();
     inventory.grant(dual).unwrap();
     let interrupts = |actions: &TickActions, inventory: &WeaponInventory| {
@@ -152,12 +144,7 @@ fn ignored_weapon_inputs_keep_the_sprint_and_crawl_exit_delay() {
         assert!(!interrupts(&input, &inventory));
     }
     inventory
-        .grant(
-            weapons
-                .iter()
-                .find(|w| w.id.0 == "weapon.ak74u_zm")
-                .unwrap(),
-        )
+        .grant(crate::test_support::weapon("weapon.ak74u_zm"))
         .unwrap();
     assert!(!interrupts(&input, &inventory));
     input.weapon_slot = None;
@@ -172,12 +159,12 @@ fn ignored_weapon_inputs_keep_the_sprint_and_crawl_exit_delay() {
             secondary_pressed: left,
             ..default()
         };
-        guns.tick(0., shot(left), &weapons);
-        guns.tick(dual.fire_interval, default(), &weapons);
+        guns.tick(0., shot(left), weapons);
+        guns.tick(dual.fire_interval, default(), weapons);
         input.fire = left;
         input.secondary_fire = !left;
         assert!(!interrupts(&input, &guns));
-        guns.tick(0., shot(!left), &weapons);
+        guns.tick(0., shot(!left), weapons);
         assert!(interrupts(&input, &guns));
     }
 }
@@ -223,7 +210,10 @@ fn update(
     };
     if life.state() != LifeState::Standing
         || inventory.action != WeaponAction::Ready && !actions.sprint
-        || matches!(inventory.signal, WeaponSignal::Fire | WeaponSignal::Rechamber)
+        || matches!(
+            inventory.signal,
+            WeaponSignal::Fire | WeaponSignal::Rechamber
+        )
         || lethal.busy()
         || tactical.busy()
         || mines.busy()

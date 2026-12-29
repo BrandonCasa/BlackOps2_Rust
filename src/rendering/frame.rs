@@ -1,7 +1,7 @@
 use super::native_effect::NativeEffectView;
 use super::native_water::{PreparedWaterView, render_water};
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
+    asset::RenderAssetUsages,
     camera::{CameraOutputMode, CameraUpdateSystems},
     core_pipeline::{
         Core3dSystems, FullscreenShader,
@@ -128,10 +128,8 @@ impl Plugin for NativeFramePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ExtractComponentPlugin::<NativeRenderView>::default())
             .add_systems(PostUpdate, maintain_float_z.after(CameraUpdateSystems));
-        embedded_asset!(app, "depth_resolve.wesl");
-        embedded_asset!(app, "scene_output.wesl");
-        let depth_shader = load_embedded_asset!(app, "depth_resolve.wesl");
-        let output_shader = load_embedded_asset!(app, "scene_output.wesl");
+        let depth_shader = shader_entry!(app, "depth_resolve.wesl");
+        let output_shader = shader_entry!(app, "scene_output.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -1011,12 +1009,11 @@ fn encode_scene(
         let Some(inputs) = dlss.filter(|inputs| inputs.rendered_input.is_some()) else {
             return;
         };
-        let weapon = inputs.weapon_detail.as_ref().filter(|_| {
-            // Neural Rendering can replace this texture after the upscale.
-            inputs.rendered_input == Some(target.main_texture_other_view().id())
-                && models.weapon_ready(&cache)
-                && cache.get_render_pipeline(encode.pipelines[1]).is_some()
-        });
+        // Neural Rendering can replace this texture after the upscale.
+        let weapon = (inputs.rendered_input == Some(target.main_texture_other_view().id())
+            && models.weapon_ready(&cache)
+            && cache.get_render_pipeline(encode.pipelines[1]).is_some())
+        .then_some(&inputs.weapon_detail);
         let Some(pipeline) =
             cache.get_render_pipeline(encode.pipelines[usize::from(weapon.is_some())])
         else {

@@ -185,7 +185,7 @@ fn setup(
         },
         effects::Show::new(&game),
     ));
-    for site in game.sites.iter().filter(|s| s.named("screecher_escape")) {
+    for site in game.sites.named("screecher_escape") {
         let i = fog::AREAS
             .iter()
             .position(|&k| k == site.get("script_noteworthy"))

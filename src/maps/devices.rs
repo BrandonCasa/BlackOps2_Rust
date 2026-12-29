@@ -262,16 +262,14 @@ fn deploy(
         inventory.owned.insert("riotshield_zm".into());
         inventory.equipped = Some("riotshield_zm".into());
     }
-    if !has_shield || inventory.shield_health == 0 {
-        if inventory.owned.remove("riotshield_zm") {
-            inventory.shield_held = false;
-            inventory.shield_health = 0;
-            inventory.equipped = None;
-            if has_shield {
-                assembly.equipment = None;
-                assembly.durability = 0.;
-                sound(&mut commands, "wpn_riotshield_zm_destroy", body.translation);
-            }
+    if (!has_shield || inventory.shield_health == 0) && inventory.owned.remove("riotshield_zm") {
+        inventory.shield_held = false;
+        inventory.shield_health = 0;
+        inventory.equipped = None;
+        if has_shield {
+            assembly.equipment = None;
+            assembly.durability = 0.;
+            sound(&mut commands, "wpn_riotshield_zm_destroy", body.translation);
         }
     }
     if !input.buildable || life.state() != LifeState::Standing {

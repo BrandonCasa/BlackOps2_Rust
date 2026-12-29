@@ -1,8 +1,10 @@
-use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity, origins::ContentId};
+use crate::{
+    GameState, assets::GameDefinition, gameplay::SessionEntity, input::ControlSettings,
+    origins::ContentId,
+};
 use bevy::{prelude::*, transform::helper::TransformHelper};
 use serde::{Deserialize, Serialize};
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, atomic::Ordering},
 };
@@ -14,6 +16,7 @@ mod gameplay;
 mod master;
 mod narrative;
 mod obstruction;
+mod playback;
 #[cfg(not(feature = "renzora"))]
 use device as output;
 #[cfg(feature = "renzora")]
@@ -296,6 +299,77 @@ pub struct AudioDefinition {
     pub master: Option<MasterDefinition>,
 }
 impl AudioDefinition {
+    // Origins predates the per-map ambient room declarations.
+    fn fallback_room(&self) -> &str {
+        if self.default_room.is_empty() {
+            "tomb_outdoor"
+        } else {
+            &self.default_room
+        }
+    }
+
+    fn contexts_for(
+        &self,
+        room: &str,
+        player: Option<&crate::player::Player>,
+    ) -> impl Fn(u32) -> u32 + Copy {
+        let room = self.room_contexts.get(room).or_else(|| {
+            if self.ambient.contains_key(room) {
+                // A declared room can intentionally have no overrides.
+                None
+            } else {
+                self.room_contexts.get(self.fallback_room())
+            }
+        });
+        let stance = self
+            .stance
+            .zip(player)
+            .map(|([key, stand, crouch, prone], player)| {
+                (
+                    key,
+                    if player.prone {
+                        prone
+                    } else if player.crouched {
+                        crouch
+                    } else {
+                        stand
+                    },
+                )
+            });
+        move |key| {
+            room.and_then(|overrides| overrides.get(&key).copied())
+                .or_else(|| stance.filter(|(k, _)| *k == key).map(|(_, value)| value))
+                .or_else(|| self.contexts.get(&key).copied())
+                .unwrap_or(0)
+        }
+    }
+
+    pub(crate) fn resolve_alias(&self, name: &str) -> Option<&str> {
+        let name = match name {
+            "purchase" => "zmb_cha_ching",
+            "music_chest" => "zmb_music_box",
+            other => other,
+        };
+        if let Some((key, _)) = self.named_alias(name) {
+            return Some(key);
+        }
+        if let Some(alias) = self.bindings.get(name) {
+            return self.named_alias(alias).map(|(key, _)| key);
+        }
+        if let Some(alias) = self.absent_alias(name) {
+            return Some(alias);
+        }
+        self.aliases
+            .iter()
+            .find(|(_, alias)| {
+                alias
+                    .native
+                    .iter()
+                    .any(|sound| sound.sound.as_ref().is_some_and(|id| id.0 == name))
+            })
+            .map(|(name, _)| name.as_str())
+    }
+
     fn named_alias(&self, name: &str) -> Option<(&str, &Alias)> {
         self.aliases
             .get_key_value(name)
@@ -317,7 +391,7 @@ impl AudioDefinition {
             .map(String::as_str)
     }
 }
-#[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
     pub master: f32,
@@ -361,22 +435,13 @@ pub struct SurfaceSound(pub String);
 #[derive(Resource, Default)]
 pub(crate) struct Mixer {
     clock: f32,
-    native_random: Option<u32>,
+    random: crate::gameplay::random::NativeRandom,
     native_previous: BTreeMap<String, usize>,
     native_played: BTreeSet<(String, usize)>,
     native_frame: u64,
     entity_random: Vec<Option<(u32, f32)>>,
 }
 impl Mixer {
-    fn random(&mut self) -> u32 {
-        let next = self
-            .native_random
-            .unwrap_or(1)
-            .wrapping_mul(0x343fd)
-            .wrapping_add(0x269ec3);
-        self.native_random = Some(next);
-        next >> 16 & 32767
-    }
     fn entity_fraction(&mut self, key: u32) -> f32 {
         if self.entity_random.is_empty() {
             self.entity_random.resize(136, None);
@@ -424,20 +489,20 @@ impl Mixer {
         name: &str,
         alias: &Alias,
         source: SoundSource,
-        contexts: &BTreeMap<u32, u32>,
+        context: impl Fn(u32) -> u32,
     ) -> Option<usize> {
-        let available = alias
-            .native
-            .iter()
-            .take(64)
-            .enumerate()
-            .filter_map(|(index, sound)| {
-                (sound.context[0] == 0
-                    || sound.context[1] == 0
-                    || contexts.get(&sound.context[0]).copied().unwrap_or(0) == sound.context[1])
-                    .then_some(index)
-            })
-            .collect::<Vec<_>>();
+        // The source selector considers at most 64 layers. Keep their original
+        // indices, since the previous choice is a rank within the filtered set.
+        let mut indices = [0; 64];
+        let mut len = 0;
+        for (index, sound) in alias.native.iter().take(indices.len()).enumerate() {
+            let [key, value] = sound.context;
+            if key == 0 || value == 0 || context(key) == value {
+                indices[len] = index;
+                len += 1;
+            }
+        }
+        let available = &indices[..len];
         if available.is_empty() {
             return None;
         }
@@ -452,14 +517,18 @@ impl Mixer {
                 choice %= available.len();
             } else {
                 for _ in 0..100 {
-                    choice = self.random() as usize % available.len();
+                    choice = self.random.crt() as usize % available.len();
                     if available.len() <= 2 || self.native_previous.get(name) != Some(&choice) {
                         break;
                     }
                 }
             }
         }
-        self.native_previous.insert(name.into(), choice);
+        if let Some(previous) = self.native_previous.get_mut(name) {
+            *previous = choice;
+        } else {
+            self.native_previous.insert(name.into(), choice);
+        }
         Some(available[choice])
     }
 }
@@ -542,29 +611,42 @@ impl Default for SoundControl {
     }
 }
 pub fn emit(commands: &mut Commands, alias: impl Into<String>, source: SoundSource) -> Entity {
-    commands
-        .spawn((
-            SessionEntity,
-            SoundRequest {
-                alias: alias.into(),
-                source,
-                looping: false,
-            },
-        ))
-        .id()
+    request(commands, alias.into(), source, false)
 }
 pub fn emit_loop(commands: &mut Commands, alias: impl Into<String>, source: SoundSource) -> Entity {
+    request(commands, alias.into(), source, true)
+}
+
+fn request(commands: &mut Commands, alias: String, source: SoundSource, looping: bool) -> Entity {
     commands
         .spawn((
             SessionEntity,
             SoundRequest {
-                alias: alias.into(),
+                alias,
                 source,
-                looping: true,
+                looping,
             },
         ))
         .id()
 }
+
+pub(crate) fn fade_in_loop(
+    commands: &mut Commands,
+    alias: impl Into<String>,
+    source: SoundSource,
+    duration: f32,
+) -> Entity {
+    let sound = emit_loop(commands, alias, source);
+    if duration > 0. {
+        commands.entity(sound).insert(SoundFade {
+            remaining: duration,
+            duration,
+            out: false,
+        });
+    }
+    sound
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct StoryReservation(pub Option<Entity>);
 #[derive(Resource, Default)]
@@ -946,32 +1028,6 @@ impl Drop for SemanticPlayback {
 }
 #[derive(Component)]
 struct PendingRoom(Handle<AudioSource>);
-pub(crate) fn resolve_alias<'a>(game: &'a GameDefinition, name: &str) -> Option<&'a str> {
-    let name = match name {
-        "purchase" => "zmb_cha_ching",
-        "music_chest" => "zmb_music_box",
-        other => other,
-    };
-    if let Some((key, _)) = game.audio.named_alias(name) {
-        return Some(key);
-    }
-    if let Some(alias) = game.audio.bindings.get(name) {
-        return game.audio.named_alias(alias).map(|(key, _)| key);
-    }
-    if let Some(alias) = game.audio.absent_alias(name) {
-        return Some(alias);
-    }
-    game.audio
-        .aliases
-        .iter()
-        .find(|(_, alias)| {
-            alias
-                .native
-                .iter()
-                .any(|sound| sound.sound.as_ref().is_some_and(|id| id.0 == name))
-        })
-        .map(|(name, _)| name.as_str())
-}
 #[derive(Component, Clone)]
 pub struct SoundFade {
     pub remaining: f32,
@@ -1094,74 +1150,6 @@ fn spatial_gains(emitter: Vec3, left_ear: Vec3, right_ear: Vec3) -> [f32; 2] {
 }
 #[derive(Component)]
 pub(crate) struct RetiringSound;
-struct NativeVoice<'a> {
-    entity: Entity,
-    alias: &'a str,
-    source: SoundSource,
-    priority: f32,
-    started: f32,
-    frame: u64,
-    voice_limit: bool,
-    announcer: bool,
-}
-fn dialogue_speaker(alias: &str) -> Option<&str> {
-    alias
-        .strip_prefix("vox_")?
-        .split_once('_')
-        .map(|(speaker, _)| speaker)
-}
-
-fn native_limit(
-    limit: NativeLimit,
-    voices: &[&NativeVoice<'_>],
-    priority: f32,
-    frame: Option<u64>,
-) -> Result<Option<Entity>, ()> {
-    if limit.policy == 0 {
-        return Ok(None);
-    }
-    if frame.is_some_and(|frame| voices.iter().any(|voice| voice.frame == frame)) {
-        return Err(());
-    }
-    if voices.len() < limit.count as usize {
-        return Ok(None);
-    }
-    match limit.policy {
-        1 => Ok(voices
-            .iter()
-            .min_by(|a, b| a.started.total_cmp(&b.started))
-            .map(|voice| voice.entity)),
-        2 => Err(()),
-        3 => voices
-            .iter()
-            .min_by(|a, b| a.priority.total_cmp(&b.priority))
-            .filter(|voice| priority > voice.priority + 3.)
-            .map(|voice| Some(voice.entity))
-            .ok_or(()),
-        _ => Err(()),
-    }
-}
-#[test]
-fn simultaneous_footsteps_at_different_points_do_not_share_an_entity_limit() {
-    let left = SoundSource::World(Vec3::NEG_X);
-    let right = SoundSource::World(Vec3::X);
-    assert_eq!(left.key(), right.key());
-    assert!(!left.same_emitter(right));
-    assert!(left.same_emitter(left));
-
-    let a = Entity::from_raw_u32(1).unwrap();
-    let b = Entity::from_raw_u32(4097).unwrap();
-    let source = SoundSource::attached(a);
-    let other = SoundSource::attached(b);
-    assert_eq!(source.key(), other.key());
-    assert!(!source.same_emitter(other));
-    assert!(source.same_emitter(SoundSource::Entity {
-        entity: a,
-        offset: Vec3::Y
-    }));
-    assert!(!source.same_emitter(right));
-}
-
 pub struct GameAudioPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AudioPlayback;
@@ -1170,7 +1158,7 @@ impl Plugin for GameAudioPlugin {
         app.init_asset::<AudioSource>()
             .init_asset_loader::<bevy::audio::AudioLoader>()
             .add_systems(Last, output::submit);
-        app.init_resource::<AudioSettings>()
+        app.init_resource::<ControlSettings>()
             .init_resource::<Subtitle>()
             .init_resource::<Mixer>()
             .init_resource::<StoryReservation>()
@@ -1187,7 +1175,7 @@ impl Plugin for GameAudioPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (play, route, lifecycle, subtitles, maintain)
+                (playback::play, route, lifecycle, subtitles, maintain)
                     .chain()
                     .after(crate::presentation::CameraPose)
                     .before(bevy::transform::TransformSystems::Propagate)
@@ -1210,7 +1198,7 @@ impl Plugin for GameAudioPlugin {
 fn settings(
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<State<GameState>>,
-    mut settings: ResMut<AudioSettings>,
+    mut settings: ResMut<ControlSettings>,
 ) {
     if **state != GameState::Paused {
         return;
@@ -1221,406 +1209,19 @@ fn settings(
         0.1
     };
     if keys.just_pressed(KeyCode::F6) {
-        settings.master = (settings.master + step).clamp(0., 1.);
+        settings.audio.master = (settings.audio.master + step).clamp(0., 1.);
     }
     if keys.just_pressed(KeyCode::F7) {
-        settings.music = (settings.music + step).clamp(0., 1.);
+        settings.audio.music = (settings.audio.music + step).clamp(0., 1.);
     }
     if keys.just_pressed(KeyCode::F8) {
-        settings.effects = (settings.effects + step).clamp(0., 1.);
+        settings.audio.effects = (settings.audio.effects + step).clamp(0., 1.);
     }
     if keys.just_pressed(KeyCode::F9) {
-        settings.dialogue = (settings.dialogue + step).clamp(0., 1.);
+        settings.audio.dialogue = (settings.audio.dialogue + step).clamp(0., 1.);
     }
     if keys.just_pressed(KeyCode::F10) {
-        settings.subtitles = !settings.subtitles;
-    }
-}
-fn play(
-    mut commands: Commands,
-    game: Option<Res<GameDefinition>>,
-    server: Res<AssetServer>,
-    state: Res<State<GameState>>,
-    time: MixTime,
-    requests: Query<(Entity, &SoundRequest, Option<&SoundControl>)>,
-    playing: Query<(Entity, &PlayingSound, &SemanticPlayback)>,
-    camera: Query<Entity, With<crate::rendering::GameCamera>>,
-    transforms: TransformHelper,
-    mut mixer: ResMut<Mixer>,
-    mut subtitle: ResMut<Subtitle>,
-    (music, generators, weather, players): (
-        Res<MusicOverride>,
-        Res<crate::generators::Generators>,
-        Res<crate::environment::weather::Weather>,
-        Query<&crate::player::Player>,
-    ),
-    mut events: MessageWriter<PlaybackEvent>,
-    mut lifetimes: ResMut<Lifetimes>,
-) {
-    let Some(game) = game else { return };
-    mixer.clock += time.delta_secs();
-    if **state == GameState::Paused {
-        return;
-    }
-    if !matches!(
-        **state,
-        GameState::Playing | GameState::GameOver | GameState::Ending | GameState::StartingSession
-    ) {
-        for (entity, ..) in &requests {
-            commands.entity(entity).try_despawn();
-        }
-        return;
-    }
-    mixer.native_frame = mixer.native_frame.wrapping_add(1);
-    if requests.is_empty() {
-        return;
-    }
-    let mut contexts = game.audio.contexts.clone();
-    if let Some([key, stand, crouch, prone]) = game.audio.stance
-        && let Ok(player) = players.single()
-    {
-        contexts.insert(
-            key,
-            if player.prone {
-                prone
-            } else if player.crouched {
-                crouch
-            } else {
-                stand
-            },
-        );
-    }
-    if let Some(room) = game
-        .audio
-        .room_contexts
-        .get(&weather.ambient_room)
-        .or_else(|| game.audio.room_contexts.get("tomb_outdoor"))
-    {
-        contexts.extend(room.iter().map(|(kind, value)| (*kind, *value)));
-    }
-    let listener = camera
-        .single()
-        .ok()
-        .and_then(|e| transforms.compute_global_transform(e).ok())
-        .map_or(Vec3::ZERO, |t| t.translation());
-    let mut native_voices = Vec::new();
-    for (entity, sound, semantic) in &playing {
-        if semantic.completed || semantic.finished() {
-            continue;
-        }
-        let native = &game.audio.aliases[&sound.alias].native[sound.native];
-        native_voices.push(NativeVoice {
-            entity,
-            alias: &sound.alias,
-            source: sound.source,
-            priority: sound.priority,
-            started: sound.started,
-            frame: sound.frame,
-            voice_limit: native.voice_limit,
-            announcer: native.announcer,
-        });
-    }
-    let mut pending: VecDeque<_> = requests
-        .iter()
-        .map(|(entity, request, control)| (entity, Cow::Borrowed(request), control.copied()))
-        .collect();
-    while let Some((entity, mut request, control)) = pending.pop_front() {
-        if let Some(resolved) = resolve_alias(&game, &request.alias)
-            && request.alias != resolved
-        {
-            request.to_mut().alias = resolved.to_owned();
-        }
-        if **state == GameState::GameOver && request.alias != "mus_zombie_game_over" {
-            commands.entity(entity).try_despawn();
-            continue;
-        }
-        let Some((alias_name, alias)) = game.audio.aliases.get_key_value(&request.alias) else {
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: if game.audio.absent.contains(&request.alias) {
-                    PlaybackStatus::Completed
-                } else {
-                    PlaybackStatus::Rejected
-                },
-            });
-            continue;
-        };
-        if request.looping
-            && let Some(origin) = request.source.position(&transforms)
-            && !alias.native.is_empty()
-            && alias.native.iter().all(|entry| {
-                entry.spatial
-                    && !entry.ignore_max_distance
-                    && entry.sound_index.is_some_and(|i| {
-                        listener.distance_squared(origin)
-                            > entry.range(game.content.sounds[i].distance).powi(2)
-                    })
-            })
-        {
-            continue;
-        }
-        let Some(native_index) = mixer.select(&request.alias, alias, request.source, &contexts)
-        else {
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: PlaybackStatus::Completed,
-            });
-            continue;
-        };
-        let native = &alias.native[native_index];
-        let speaking = native.channel == Channel::Dialogue
-            && dialogue_speaker(&request.alias).is_some_and(|speaker| {
-                native_voices.iter().any(|voice| {
-                    voice.source.same_emitter(request.source)
-                        && dialogue_speaker(voice.alias) == Some(speaker)
-                })
-            });
-        if speaking
-            || native.never_play_twice
-                && mixer
-                    .native_played
-                    .contains(&(request.alias.clone(), native_index))
-        {
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: PlaybackStatus::Rejected,
-            });
-            continue;
-        }
-        if request.looping
-            && native.sound.is_none()
-            && let Some(secondary) = &native.secondary
-        {
-            request.to_mut().alias.clone_from(secondary);
-            pending.push_front((entity, request, control));
-            continue;
-        }
-        if !request.looping
-            && let Some(secondary) = &native.secondary
-        {
-            let child = commands.spawn(SessionEntity).id();
-            if let Some(control) = control {
-                commands.entity(child).insert(control);
-            }
-            pending.push_back((
-                child,
-                Cow::Owned(SoundRequest {
-                    alias: secondary.clone(),
-                    source: request.source,
-                    looping: false,
-                }),
-                control,
-            ));
-        }
-        let Some(sound_index) = native.sound_index else {
-            if !native.subtitle.is_empty() {
-                subtitle.text = game
-                    .content
-                    .localized_strings
-                    .iter()
-                    .find(|s| s.key == native.subtitle)
-                    .map_or_else(|| native.subtitle.clone(), |s| s.text.clone());
-                subtitle.remaining = 5.;
-                subtitle.pauseable = native.pauseable;
-            }
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: PlaybackStatus::Completed,
-            });
-            continue;
-        };
-        if native.channel == Channel::Music && request.alias.starts_with("mus_zombie_") {
-            if music.0.is_some() || generators.raid_active && !allowed_during_raid(&request.alias) {
-                commands.entity(entity).try_despawn();
-                events.write(PlaybackEvent {
-                    entity,
-                    status: PlaybackStatus::Rejected,
-                });
-                continue;
-            }
-            for (old, sound, _) in &playing {
-                if sound.alias.starts_with("mus_zombie_") {
-                    commands.entity(old).try_insert(RetiringSound);
-                }
-            }
-        }
-        let sound = &game.content.sounds[sound_index];
-        let Some(position) = request.source.position(&transforms) else {
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: PlaybackStatus::Rejected,
-            });
-            continue;
-        };
-        let looping = request.looping || sound.looping;
-        let distance = listener.distance(position);
-        if native.spatial && !native.ignore_max_distance && distance > native.range(sound.distance)
-        {
-            if request.looping {
-                continue;
-            }
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: PlaybackStatus::Rejected,
-            });
-            continue;
-        }
-        let priority_range = native.priority_range(sound.distance_min, sound.distance);
-        let priority = native.priority_distance(distance, priority_range);
-        if sound.volume < 1.52879e-05 && native.volume_max < 1.52879e-05 {
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: PlaybackStatus::Completed,
-            });
-            continue;
-        }
-        if native.probability != 0
-            && mixer.random() as f32 * 3.0517578e-05 > native.probability as f32 * 0.003921569
-        {
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: PlaybackStatus::Rejected,
-            });
-            continue;
-        }
-        let mut victims = BTreeSet::new();
-        let mut rejected = false;
-        for (limit, per_entity) in [(native.limit, false), (native.entity_limit, true)] {
-            let candidates = native_voices
-                .iter()
-                .filter(|voice| {
-                    voice.alias == alias_name.as_str()
-                        && (!per_entity || voice.source.same_emitter(request.source))
-                        && !victims.contains(&voice.entity)
-                })
-                .collect::<Vec<_>>();
-            match native_limit(
-                limit,
-                &candidates,
-                priority,
-                per_entity.then_some(mixer.native_frame),
-            ) {
-                Ok(Some(victim)) => {
-                    victims.insert(victim);
-                }
-                Ok(None) => {}
-                Err(()) => {
-                    rejected = true;
-                    break;
-                }
-            }
-        }
-        if !rejected {
-            rejected = native.announcer
-                && native_voices
-                    .iter()
-                    .any(|voice| voice.announcer && !victims.contains(&voice.entity));
-        }
-        if !rejected && native.voice_limit {
-            victims.extend(
-                native_voices
-                    .iter()
-                    .filter(|voice| voice.voice_limit && voice.source.same_emitter(request.source))
-                    .map(|voice| voice.entity),
-            );
-        }
-        if rejected {
-            commands.entity(entity).try_despawn();
-            events.write(PlaybackEvent {
-                entity,
-                status: PlaybackStatus::Rejected,
-            });
-            continue;
-        }
-        for victim in victims {
-            commands.entity(victim).try_despawn();
-            native_voices.retain(|voice| voice.entity != victim);
-        }
-
-        if request.looping
-            && let Some(secondary) = &native.secondary
-        {
-            let layer = emit(&mut commands, secondary.clone(), request.source);
-            commands.entity(layer).insert(ChildOf(entity));
-            if let Some(control) = control {
-                commands.entity(layer).insert(control);
-            }
-        }
-
-        let key = native
-            .id
-            .wrapping_shl(16)
-            .wrapping_add(request.source.key());
-        let fraction = if native.randomize & 1 != 0 {
-            mixer.entity_fraction(key | 0x80000000)
-        } else {
-            mixer.random() as f32 * 3.0517578e-05
-        };
-        let volume = sound.volume + (native.volume_max - sound.volume) * fraction;
-        let fraction = if native.randomize & 2 != 0 {
-            mixer.entity_fraction(key & 0x7fffffff)
-        } else {
-            mixer.random() as f32 * 3.0517578e-05
-        };
-        let speed = sound.pitch[0] + (sound.pitch[1] - sound.pitch[0]) * fraction;
-        commands.entity(entity).remove::<SoundRequest>().insert((
-            PlayingSound {
-                alias: request.alias.clone(),
-                channel: native.channel,
-                source: request.source,
-                looping,
-                base: volume,
-                distance_min: sound.distance_min,
-                distance: sound.distance,
-                priority,
-                priority_range,
-                started: mixer.clock,
-                native: native_index,
-                frame: mixer.native_frame,
-                delay: native.delay,
-                age: 0.,
-                stop_remaining: None,
-                speed,
-                velocity: native.velocity(listener, position),
-            },
-            Transform::from_translation(position),
-            SemanticPlayback::default(),
-            PendingRoom(server.load(sound.path.clone())),
-        ));
-        lifetimes.0.insert(entity, false);
-        if native.never_play_twice {
-            mixer
-                .native_played
-                .insert((request.alias.clone(), native_index));
-        }
-        native_voices.push(NativeVoice {
-            entity,
-            alias: alias_name,
-            source: request.source,
-            priority,
-            started: mixer.clock,
-            frame: mixer.native_frame,
-            voice_limit: native.voice_limit,
-            announcer: native.announcer,
-        });
-        if !native.subtitle.is_empty() {
-            subtitle.text = game
-                .content
-                .localized_strings
-                .iter()
-                .find(|s| s.key == native.subtitle)
-                .map_or_else(|| native.subtitle.clone(), |s| s.text.clone());
-            subtitle.remaining = native.seconds.unwrap_or(5.);
-            subtitle.pauseable = native.pauseable;
-        }
+        settings.audio.subtitles = !settings.audio.subtitles;
     }
 }
 #[derive(Default)]
@@ -1633,7 +1234,7 @@ struct AudioFrameScratch {
 fn maintain(
     mut commands: Commands,
     state: Res<State<GameState>>,
-    settings: Res<AudioSettings>,
+    controls: Res<ControlSettings>,
     time: MixTime,
     game: Option<Res<GameDefinition>>,
     camera: Query<(Entity, &SpatialListener), With<crate::rendering::GameCamera>>,
@@ -1698,7 +1299,7 @@ fn maintain(
                 }
                 Some(DuckVoice {
                     entity,
-                    audible: settings.can_duck(sound.channel, ctrl),
+                    audible: controls.audio.can_duck(sound.channel, ctrl),
                     profile,
                     position: positions[&entity].unwrap_or(pose.translation),
                     seconds: native.seconds.unwrap_or(0.) / pitch_speed(sound.speed),
@@ -1756,7 +1357,7 @@ fn maintain(
         } else {
             0.
         };
-        let mut gain = settings.channel_gain(sound.channel) * ducks.gain(native.duck_group);
+        let mut gain = controls.audio.channel_gain(sound.channel) * ducks.gain(native.duck_group);
         if native.spatial && native.obstruction > 0. && playing {
             if !semantic.accepted
                 || (entity.to_bits() as u32).wrapping_add(*obstruction_frame) & 3 == 0
@@ -1820,7 +1421,7 @@ fn maintain(
                     commands.entity(entity).try_despawn();
                     continue;
                 }
-                commands.entity(entity).remove::<SoundFade>();
+                commands.entity(entity).try_remove::<SoundFade>();
             }
         }
         if playing && !semantic.accepted {
@@ -1962,8 +1563,18 @@ fn route(
         let input = streams.get(&pending.0);
         if let Some(input) = input {
             let native = &game.audio.aliases[&sound.alias].native[sound.native];
-            let voice = Arc::new(reverb::VoiceControl::new(native));
-            room.enqueue(input, sound.looping, voice.clone());
+            let voice = match room.enqueue(input, sound.looping, native) {
+                Ok(voice) => voice,
+                Err(error) => {
+                    warn!(
+                        "Unable to decode {} ({:?}): {error}",
+                        sound.alias,
+                        pending.0.path()
+                    );
+                    commands.entity(entity).try_despawn();
+                    continue;
+                }
+            };
             if !room.started {
                 let bus = room.start_bus(game.audio.master.as_ref(), silent.is_some());
                 #[cfg(feature = "renzora")]
@@ -1972,7 +1583,7 @@ fn route(
                 commands.spawn((SessionEntity, RoomOutput::new(bus)));
             }
             semantic.voice = Some(voice);
-            commands.entity(entity).remove::<PendingRoom>();
+            commands.entity(entity).try_remove::<PendingRoom>();
         }
     }
 }
@@ -1994,4 +1605,31 @@ fn lifecycle(
             false
         }
     });
+}
+
+#[test]
+fn pause_shortcuts_and_persistence_read_the_same_volume() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut app = App::new();
+    crate::input::settings::install(&mut app, Some(path.clone()));
+    app.insert_resource(State::new(GameState::Paused))
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_systems(Update, settings);
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.press(KeyCode::ShiftLeft);
+    keys.press(KeyCode::F7);
+    keys.press(KeyCode::F10);
+    app.update();
+    let settings = app.world().resource::<ControlSettings>().clone();
+    assert!((settings.audio.music - 0.6).abs() < 1e-6);
+    assert!(!settings.audio.subtitles);
+    assert_eq!(settings.audio.effects, 1.);
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<crate::input::settings::SettingsStore>()
+            .save_changes(&settings),
+        None
+    );
+    assert_eq!(crate::input::settings::read(&path).unwrap(), settings);
 }

@@ -4,10 +4,10 @@ use crate::{
     environment::player_solids,
     hit_regions::Hitboxes,
     life::Vitality,
-    movement::{Dive, Landing, Mobility, MotionFeedback, SprintState, Stance, physics},
+    movement::{Landing, Mobility, MotionFeedback, SprintState, Stance, physics},
     multiplayer::rules::{MatchRules, Phase},
     player::{MotionStep, Player, PreviousEye, advance_motion},
-    weapons::{WeaponAction, WeaponInventory},
+    weapons::WeaponInventory,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -92,24 +92,7 @@ pub fn step_player(
     player.yaw = input.yaw;
     player.pitch = input.pitch;
     mobility.step_adjustment = 0.;
-    mobility.recovery = (mobility.recovery - dt).max(0.);
-    mobility.jump_recovery = (mobility.jump_recovery - dt).max(0.);
-    mobility.landing_recovery = (mobility.landing_recovery - dt).max(0.);
-    if let Some(age) = &mut mobility.since_dive {
-        *age += dt;
-    }
-    if let Some(dive) = &mut mobility.dive {
-        dive.elapsed += dt;
-        if let Some(remaining) = &mut dive.slide_remaining {
-            *remaining -= dt;
-            if *remaining <= 0. || player.velocity.length_squared() < m.dive_minimum_speed.powi(2) {
-                mobility.dive = None;
-                mobility.recovery = m.dive_recovery;
-                mobility.since_dive = Some(0.);
-                player.velocity = Vec3::ZERO;
-            }
-        }
-    }
+    mobility.recover(dt, &mut player.velocity, m);
     let mut jump = input.jump && !previous.jump;
     let mut requested = mobility.stance;
     let mut launch_dive = false;
@@ -118,24 +101,13 @@ pub fn step_player(
             requested = Stance::Standing;
             jump = false;
         } else if input.prone && !previous.prone {
-            launch_dive = sprint.sprinting
-                && input.sprint
+            launch_dive = input.sprint
                 && !input.ads
                 && input.movement[1] > 0.1
-                && player.grounded
-                && requested == Stance::Standing
-                && sprint.continuous_seconds() > m.dive_startup
-                && player.velocity.xz().length_squared() > m.dive_minimum_speed.powi(2)
-                && mobility
-                    .since_dive
-                    .is_none_or(|age| age > m.dive_exhaustion)
+                && mobility.can_dive(player, sprint, m)
                 && !input.lethal
                 && !input.tactical;
-            requested = if requested == Stance::Prone {
-                Stance::Standing
-            } else {
-                Stance::Prone
-            };
+            requested = requested.toggle_prone();
         } else if input.sprint && !previous.sprint && input.movement[1] >= 105. / 127. {
             requested = Stance::Standing;
         } else if input.crouch {
@@ -144,41 +116,11 @@ pub fn step_player(
             requested = Stance::Standing;
         }
     }
-    let desired_height = match requested {
-        Stance::Standing if player.eye_height >= tuning.crouch_eye => tuning.standing_height,
-        Stance::Prone if player.eye_height <= tuning.crouch_eye => m.prone_height,
-        _ => tuning.crouch_height,
-    };
+    let desired_height = requested.height(player.eye_height, tuning);
     if let Some(shape) = player.resize(pose, tuning.radius, desired_height, slide, filter) {
         *collider = shape;
     }
-    if player.height == desired_height {
-        mobility.stance = requested;
-    }
-    player.crouched = player.height < tuning.standing_height;
-    player.prone = player.height == m.prone_height;
-    let target_eye = if player.height != desired_height {
-        if player.prone {
-            m.prone_eye
-        } else {
-            tuning.crouch_eye
-        }
-    } else {
-        match mobility.stance {
-            Stance::Standing => tuning.eye_height,
-            Stance::Crouched => tuning.crouch_eye,
-            Stance::Prone => m.prone_eye,
-        }
-    };
-    player.eye_height = mobility.stance_eye.update(
-        player.eye_height,
-        target_eye,
-        tuning.eye_height,
-        tuning.crouch_eye,
-        m.prone_eye,
-        dt,
-        &m.stance,
-    );
+    mobility.apply_stance(player, requested, desired_height, None, dt, tuning);
     let step_height = if player.prone || mobility.dive.is_some() {
         m.prone_step
     } else {
@@ -221,45 +163,24 @@ pub fn step_player(
                 .map(|hit| hit.normal)
         });
     player.grounded = ground_normal.is_some() && (player.velocity.y <= 1e-3 || !mobility.airborne);
-    let mut landing = None;
-    if mobility.airborne && player.grounded && !launch_dive {
-        let height = (mobility.peak - base.y).max(0.);
-        let impact_height = (mobility.fall_velocity.powi(2) / (2. * tuning.gravity)
-            + mobility.fall_origin
-            - base.y)
-            .max(0.);
-        let diving = mobility.dive.is_some();
-        let damage_percent = if modifiers.no_fall_damage {
-            0
-        } else {
-            physics::fall_percent(impact_height, diving, false, 0, m)
-        };
-        landing = Some(Landing {
-            owner: modifiers.owner,
-            position: base,
-            height,
-            impact_height,
-            speed: mobility.fall_speed,
-            diving,
-            damage_percent,
-        });
-        let (scale, recovery) = physics::landing_response(impact_height, damage_percent, false);
-        player.velocity *= scale;
-        mobility.landing_recovery = recovery;
-        mobility.airborne = false;
-        if let Some(dive) = &mut mobility.dive {
-            dive.slide_remaining = Some(m.dive_slide);
-        }
-    }
+    let landing = (mobility.airborne && player.grounded && !launch_dive).then(|| {
+        mobility.land(
+            modifiers.owner,
+            base,
+            &mut player.velocity,
+            tuning,
+            false,
+            |impact_height, diving| {
+                if modifiers.no_fall_damage {
+                    0
+                } else {
+                    physics::fall_percent(impact_height, diving, false, 0, m)
+                }
+            },
+        )
+    });
     if launch_dive {
-        mobility.dive = Some(Dive {
-            launch_height: base.y,
-            elapsed: 0.,
-            slide_remaining: None,
-        });
-        mobility.airborne = true;
-        mobility.peak = base.y;
-        mobility.fall_speed = 0.;
+        mobility.launch_dive(base.y);
     }
     let sprint_eligible = !player.crouched
         && !mobility.busy()
@@ -271,10 +192,7 @@ pub fn step_player(
         && !input.lethal
         && !input.tactical
         && input.movement[1] >= 105. / 127.
-        && matches!(
-            inventory.action,
-            WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
-        );
+        && inventory.action.ready_or_reloading();
     let duration = tuning.sprint_seconds
         * modifiers.sprint_duration
         * if modifiers.extra_sprint { 2. } else { 1. };
@@ -290,21 +208,8 @@ pub fn step_player(
         true,
     );
     let speed_scale = if modifiers.lightweight { 1.07 } else { 1. };
-    let speed = if let Some(scale) = mobility.stance_eye.speed_scale(
-        m.prone_speed / tuning.walk_speed,
-        tuning.crouch_speed / tuning.walk_speed,
-        &m.stance,
-    ) {
-        tuning.walk_speed * scale
-    } else if player.prone {
-        m.prone_speed
-    } else if player.crouched {
-        tuning.crouch_speed
-    } else if sprint.sprinting {
-        tuning.sprint_speed * speed_scale
-    } else {
-        tuning.walk_speed * speed_scale
-    } * modifiers.slowed
+    let speed = mobility.speed(player, sprint, speed_scale, tuning)
+        * modifiers.slowed
         * modifiers.weapon_speed[0].lerp(modifiers.weapon_speed[1], inventory.ads);
     let jump_started = jump
         && player.grounded

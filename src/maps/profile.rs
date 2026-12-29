@@ -2,7 +2,6 @@
 use super::*;
 use crate::weapons::AmmoSnapshot;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,16 +68,13 @@ impl Profile {
                 .map(PathBuf::from)
                 .or_else(|| Some(PathBuf::from(report).join("victis.json")))
         } else {
-            std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Origins/victis.json"))
+            crate::persistence::local_path("victis.json")
         };
         let Some(path) = path else {
             return default();
         };
-        match fs::read(&path).and_then(|data| serde_json::from_slice(&data).map_err(Into::into)) {
-            Ok(profile) => (profile, Store(Some(path))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (default(), Store(Some(path)))
-            }
+        match crate::persistence::read::<Self>(&path) {
+            Ok(profile) => (profile.unwrap_or_default(), Store(Some(path))),
             Err(error) => {
                 warn!(
                     "Unable to read {}. Progress saving disabled: {error}",
@@ -87,24 +83,6 @@ impl Profile {
                 default()
             }
         }
-    }
-
-    fn write(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let staging = path.with_extension(format!("{}.tmp", std::process::id()));
-        let result = (|| {
-            let mut f = fs::File::create(&staging)?;
-            f.write_all(&serde_json::to_vec_pretty(self)?)?;
-            f.sync_all()?;
-            drop(f);
-            fs::rename(&staging, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&staging);
-        }
-        result
     }
 }
 
@@ -127,7 +105,7 @@ fn save(profile: Res<Profile>, store: Res<Store>) {
     if profile.is_changed()
         && !profile.is_added()
         && let Some(path) = store.0.as_deref()
-        && let Err(error) = profile.write(path)
+        && let Err(error) = crate::persistence::write(path, &*profile)
     {
         warn!("Could not save {}: {error}", path.display());
     }

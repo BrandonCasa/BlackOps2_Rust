@@ -175,14 +175,7 @@ pub(super) fn operate(
 fn trample_steam_checks_clearance_beside_the_launch_centerline() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        avian3d::prelude::PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     let device = app.world_mut().spawn_empty().id();
     let player = app.world_mut().spawn_empty().id();

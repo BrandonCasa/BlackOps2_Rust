@@ -1,8 +1,4 @@
-use crate::{
-    GameState,
-    damage::{DamageQueue, Impact, ImpactSource},
-    gameplay::GameStep,
-};
+use crate::{GameState, damage::ImpactSource, gameplay::GameStep};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -191,180 +187,38 @@ impl super::triggers::TriggerState {
     }
 }
 
-/// Clip a resolved actor trace against level geometry. Actor hitboxes have
-/// already supplied the distance limit, so the movement hull cannot shorten
-/// a clear shot past a shoulder or between an actor's legs.
-pub fn clip_shot(
-    spatial: &SpatialQuery,
-    attacker: Entity,
-    origin: Vec3,
-    direction: Dir3,
-    range: f32,
-    actor: impl Fn(Entity) -> bool,
-) -> f32 {
-    spatial
-        .cast_ray_predicate(
-            origin,
-            direction,
-            range,
-            true,
-            &super::solids([attacker]),
-            &|target| !actor(target),
-        )
-        .map_or(range, |hit| hit.distance.min(range))
-}
-
-#[test]
-fn shot_passes_a_missed_movement_hull_but_stops_at_a_hitbox_or_wall() {
-    use bevy::ecs::system::RunSystemOnce;
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        PhysicsPlugins::new(PostUpdate),
-        bevy::asset::AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-    ))
-    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        std::time::Duration::from_secs_f32(1. / 64.),
-    ));
-    app.finish();
-    let shooter = app.world_mut().spawn_empty().id();
-    let hull = app
-        .world_mut()
-        .spawn((
-            RigidBody::Static,
-            Collider::capsule(0.4, 1.),
-            Transform::from_xyz(2., 0., 0.),
-        ))
-        .id();
-    app.world_mut().spawn((
-        RigidBody::Static,
-        Collider::cuboid(0.5, 3., 3.),
-        Transform::from_xyz(5., 0., 0.),
-    ));
-    app.update();
-    app.update();
-    app.world_mut()
-        .run_system_once(move |query: SpatialQuery| {
-            let ray = |hit, ignore_hull| {
-                clip_shot(&query, shooter, Vec3::ZERO, Dir3::X, hit, |e| {
-                    ignore_hull && e == hull
-                })
-            };
-            // A switch at three metres is reachable only through the gap.
-            assert!((ray(8., false) - 1.6).abs() < 0.001);
-            assert!((ray(8., true) - 4.75).abs() < 0.001);
-            assert!((ray(1.85, true) - 1.85).abs() < 0.001);
-        })
-        .unwrap();
-}
-
-pub fn trace_damage(
+/// Clip only traces that have no confirmed world distance yet. Return
+/// contacts in trigger order so a second bullet can replay the same hits.
+pub(crate) fn trigger_hits(
     targets: &DamageTriggerTargets,
     spatial: Option<&SpatialQuery>,
-    hits: &mut MessageWriter<EnvironmentalHit>,
     attacker: Entity,
-    weapon: &crate::origins::WeaponId,
-    category: crate::origins::DamageCategory,
-    native_mod: Option<u8>,
-    amount: u32,
     origin: Vec3,
     direction: Dir3,
     range: f32,
-) {
-    // Legacy traces without a confirmed world distance still need the cast.
+) -> impl Iterator<Item = (Entity, Vec3)> {
     let range = spatial
+        .filter(|_| !targets.is_empty())
         .and_then(|query| {
             query.cast_ray(origin, direction, range, true, &super::solids([attacker]))
         })
         .map_or(range, |hit| hit.distance.min(range));
-    for (target, shape, pose, state, _) in targets {
-        if !state.enabled || state.contents & 0x400000 == 0 {
-            continue;
-        }
-        let transform = pose;
-        if let Some((distance, _)) = shape.cast_ray(
-            transform.translation,
-            transform.rotation,
-            origin,
-            *direction,
-            range,
-            true,
-        ) {
-            hits.write(EnvironmentalHit {
-                target,
-                attacker,
-                weapon: weapon.clone(),
-                category,
-                native_mod,
-                amount,
-                point: origin + *direction * distance,
-                direction: *direction,
-            });
-        }
-    }
-}
-
-pub enum UseAim {
-    Center,
-    LookAt,
-    Door,
-}
-
-pub fn use_candidate(
-    target: Entity,
-    shape: &Collider,
-    pose: &Transform,
-    state: &super::triggers::TriggerState,
-    spatial: &SpatialQuery,
-    excluded: impl IntoIterator<Item = Entity>,
-    client_mode: i32,
-    eye: Vec3,
-    forward: Vec3,
-    aim: UseAim,
-    use_radius: f32,
-) -> Option<f32> {
-    let actor = super::triggers::TriggerActor {
-        contact_mask: 0x200000,
-        ..default()
-    };
-    if client_mode == 7 || !state.accepts_actor(&actor, Some(client_mode)) {
-        return None;
-    }
-    let bounds = shape.aabb(pose.translation, pose.rotation, 0.);
-    let mut point = bounds.center();
-    if matches!(aim, UseAim::Door) {
-        point.y = eye.y.clamp(bounds.min.y, bounds.max.y);
-    }
-    let delta = point - eye;
-    let distance = delta.length();
-    if distance > use_radius {
-        return None;
-    }
-    let direction = Dir3::new(delta).ok();
-    let alignment = direction.map_or(1., |direction| forward.dot(*direction));
-    if matches!(aim, UseAim::LookAt) && alignment < 0.76 {
-        return None;
-    }
-    if let Some(direction) = direction
-        && spatial
-            .cast_ray(
-                eye,
-                direction,
-                distance,
+    targets
+        .iter()
+        .filter_map(move |(target, shape, pose, state, _)| {
+            if !state.enabled || state.contents & 0x400000 == 0 {
+                return None;
+            }
+            let (distance, _) = shape.cast_ray(
+                pose.translation,
+                pose.rotation,
+                origin,
+                *direction,
+                range,
                 true,
-                &super::solids(excluded.into_iter().chain([target])),
-            )
-            .is_some()
-    {
-        return None;
-    }
-    Some(use_score(distance, alignment))
-}
-
-pub(crate) fn use_score(distance: f32, alignment: f32) -> f32 {
-    distance / 0.0254 + (1. - alignment) * 256.
+            )?;
+            Some((target, origin + *direction * distance))
+        })
 }
 
 #[derive(Clone, Component, Debug)]
@@ -384,85 +238,25 @@ impl DamageEmitter {
     }
 }
 
-#[derive(Component)]
-pub struct DamageContact {
-    pub(crate) session: crate::session::SessionId,
-    pub amount: u32,
-}
-
-#[derive(Resource, Default, Serialize)]
-pub struct EnvironmentEvidence {
-    pub hits: Vec<serde_json::Value>,
-    pub contacts: u32,
-}
-
 pub struct SupportPlugin;
 impl Plugin for SupportPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<EnvironmentalHit>()
-            .init_resource::<EnvironmentEvidence>()
-            .add_systems(
-                FixedUpdate,
-                (
-                    contacts,
-                    observe_hits
-                        .after(crate::gameplay::combat)
-                        .after(crate::projectiles::flight)
-                        .after(crate::equipment::resolve_blasts),
-                )
-                    .in_set(GameStep::Combat)
-                    .run_if(in_state(GameState::Playing)),
-            );
-    }
-}
-
-fn contacts(
-    session: Res<crate::session::SessionId>,
-    spatial: SpatialQuery,
-    emitters: Query<(
-        Entity,
-        &DamageEmitter,
-        &DamageContact,
-        &Collider,
-        &GlobalTransform,
-    )>,
-    targets: Query<(), With<crate::life::Vitality>>,
-    mut damage: ResMut<DamageQueue>,
-    mut evidence: ResMut<EnvironmentEvidence>,
-) {
-    for (owner, emitter, contact, shape, pose) in &emitters {
-        if contact.session != *session {
-            continue;
-        }
-        let pose = pose.compute_transform();
-        for target in spatial.shape_intersections(
-            shape,
-            pose.translation,
-            pose.rotation,
-            &SpatialQueryFilter::default().with_excluded_entities([owner]),
-        ) {
-            if targets.contains(target) {
-                damage.0.push(Impact {
-                    point: None,
-                    attacker: owner,
-                    target,
-                    source: emitter.source(),
-                    category: crate::origins::DamageCategory::Crush,
-                    region: crate::weapons::HitRegion::Torso,
-                    amount: contact.amount,
-                });
-                evidence.contacts += 1;
-            }
-        }
+        app.add_message::<EnvironmentalHit>().add_systems(
+            FixedUpdate,
+            observe_hits
+                .after(crate::gameplay::combat)
+                .after(crate::projectiles::flight)
+                .after(crate::equipment::resolve_blasts)
+                .in_set(GameStep::Combat)
+                .run_if(in_state(GameState::Playing)),
+        );
     }
 }
 
 pub(super) fn observe_hits(
     mut hits: MessageReader<EnvironmentalHit>,
-    owners: Query<&EnvironmentOwner>,
     mut triggers: Query<(&super::triggers::TriggerState, &mut DamageTriggerState)>,
     mut queue: ResMut<super::triggers::TriggerQueue>,
-    mut evidence: ResMut<EnvironmentEvidence>,
 ) {
     for hit in hits.read() {
         if let Ok((trigger, mut damage)) = triggers.get_mut(hit.target)
@@ -475,9 +269,5 @@ pub(super) fn observe_hits(
                 queue.push(hit.target, hit.attacker);
             }
         }
-        if evidence.hits.len() >= 128 {
-            evidence.hits.remove(0);
-        }
-        evidence.hits.push(serde_json::json!({"target":hit.target.to_bits(),"attacker":hit.attacker.to_bits(),"weapon":hit.weapon.0,"amount":hit.amount,"point":hit.point.to_array(),"owner":owners.get(hit.target).ok()}));
     }
 }

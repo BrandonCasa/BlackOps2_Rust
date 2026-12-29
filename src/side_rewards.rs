@@ -24,7 +24,6 @@ const BLOOD: [f32; 3] = [3.0988, 8.5344, 6.9088];
 #[derive(Resource, Default)]
 pub struct SideRewards {
     pub seals: [bool; 4],
-    pub magna_collected: bool,
     pub fires_out: [bool; 3],
     fire_timer: f32,
     blood_round: Option<u32>,
@@ -76,7 +75,10 @@ impl Plugin for SideRewardPlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 collect
@@ -137,14 +139,14 @@ fn spare_change(
         if !eligible || state.spare.contains(&entity) {
             continue;
         }
-        let touching = spatial
-            .shape_intersections(
-                &Collider::cylinder(0.889, 1.6256),
-                location.translation + Vec3::Y * 0.8128,
-                Quat::IDENTITY,
-                &SpatialQueryFilter::default(),
-            )
-            .contains(&owner);
+        let touching = crate::environment::any_overlap(
+            &spatial,
+            &Collider::cylinder(0.889, 1.6256),
+            location.translation + Vec3::Y * 0.8128,
+            Quat::IDENTITY,
+            &SpatialQueryFilter::default(),
+            |hit| hit == owner,
+        );
         if touching {
             state.spare.insert(entity);
             session.award(25);
@@ -233,8 +235,7 @@ fn fires(
 
 #[test]
 fn the_wagon_reward_emits_the_normal_pickup_sounds_once() {
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     for alias in ["zmb_spawn_powerup", "zmb_spawn_powerup_loop"] {
         game.audio
             .aliases
@@ -434,9 +435,7 @@ fn medallions(
                 );
                 let weapon = game
                     .content
-                    .weapons
-                    .iter()
-                    .find(|weapon| weapon.id.0 == "weapon.mg08_upgraded_zm")
+                    .weapon_named("weapon.mg08_upgraded_zm")
                     .expect("Origins Magna Collider weapon");
                 let scene = game
                     .content
@@ -482,26 +481,20 @@ pub(crate) fn collect(
     mut commands: Commands,
     input: Res<crate::input::GameInput>,
     settings: Res<crate::input::ControlSettings>,
-    mut state: ResMut<SideRewards>,
     mut focus: ResMut<crate::interactions::InteractionFocus>,
     game: Res<GameDefinition>,
     rewards: Query<(Entity, &Transform), With<Reward>>,
     mut players: Query<
         (
-            Entity,
-            &Player,
-            &Transform,
             &crate::life::Vitality,
             &mut crate::weapons::WeaponInventory,
             Has<crate::perks::PerkDrinking>,
             Option<&crate::actions::HandReservation>,
         ),
-        Without<Reward>,
+        (With<Player>, With<Transform>, Without<Reward>),
     >,
 ) {
-    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
-        players.single_mut()
-    else {
+    let Ok((health, mut inventory, drinking, reservation)) = players.single_mut() else {
         return;
     };
     if health.state() != crate::life::LifeState::Standing {
@@ -519,19 +512,12 @@ pub(crate) fn collect(
         && reservation.is_none()
         && inventory.action == crate::weapons::WeaponAction::Ready
         && inventory.active().is_some()
-        && let Some(weapon) = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.mg08_upgraded_zm")
+        && let Some(weapon) = game.content.weapon_named("weapon.mg08_upgraded_zm")
+        && (inventory.owned().any(|(_, w)| w.definition == weapon.id)
+            || inventory.receive(weapon).is_ok())
     {
-        if inventory.owned().any(|(_, w)| w.definition == weapon.id)
-            || inventory.receive(weapon).is_ok()
-        {
-            inventory.fill_received(weapon);
-            commands.entity(entity).despawn();
-            state.magna_collected = true;
-            focus.accepted += 1;
-        }
+        inventory.fill_received(weapon);
+        commands.entity(entity).despawn();
+        focus.accepted += 1;
     }
 }

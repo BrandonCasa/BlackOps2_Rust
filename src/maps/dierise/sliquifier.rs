@@ -200,7 +200,7 @@ fn propagate(
                 region: HitRegion::None,
             });
             if spots.len() < 8
-                && session.random() % 6 == 0
+                && session.one_in(6)
                 && !spots.iter().any(|s| s.contains(pose.translation))
             {
                 let p = pose.translation + Vec3::Y;
@@ -262,7 +262,7 @@ fn propagate(
             {
                 continue;
             }
-            wait += motion::wait(0.75 + 0.75 * (session.random() as f32 / u32::MAX as f32));
+            wait += motion::wait(0.75 + 0.75 * session.fraction());
             marked.push(Marked {
                 target: entity,
                 owner: b.owner,

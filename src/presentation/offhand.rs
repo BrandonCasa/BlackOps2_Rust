@@ -122,9 +122,7 @@ pub(crate) fn selection(
         }
         let profile = definition
             .content
-            .weapons
-            .iter()
-            .find(|w| w.id == inventory.definition)?
+            .weapon(&inventory.definition)?
             .throwable
             .as_ref()?;
         let (action, timing) = match inventory.state {
@@ -154,13 +152,7 @@ pub(crate) fn selection(
     }
     let (placing, remaining) = mines.presentation_phase()?;
     let id = mines.definition.as_ref()?;
-    let profile = definition
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id == *id)?
-        .mine
-        .as_ref()?;
+    let profile = definition.content.weapon(id)?.mine.as_ref()?;
     Some(Selection {
         weapon: id.clone(),
         action: if placing {
@@ -226,7 +218,7 @@ pub(super) fn select_visible(
             .or_else(|| primary.active().map(|w| &w.definition));
         let weapon = visible
             .filter(|_| !portals.contains(owner))
-            .and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
+            .and_then(|id| definition.content.weapon(id));
         let overlay = weapon.and_then(|w| scope::active(primary, w, selected.is_some()));
         for (scope, mut visibility) in &mut scopes {
             visibility.set_if_neq(if overlay == Some(&scope.0) {

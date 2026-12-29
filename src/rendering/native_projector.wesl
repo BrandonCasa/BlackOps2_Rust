@@ -26,23 +26,30 @@ fn native_projector(
     return vec3<f32>(point, projector_feather(abs(point), percent, axes));
 }
 
+// Reciprocal radii of the inner and outer superellipses. Normalize by
+// the major axis before raising to high powers for nearly square spots.
+fn spot_feather(scaled: vec4<f32>, power: f32) -> f32 {
+    let major = max(scaled.xy, scaled.zw);
+    if major.y >= 1.0 { return 0.0; }
+    if major.x <= 0.5 { return 1.0; }
+    let axis = max(major, vec2<f32>(1e-8));
+    let ratio = min(scaled.xy, scaled.zw) / axis;
+    let radius = pow(1.0 + pow(ratio, vec2<f32>(power)), vec2<f32>(-1.0 / power)) / axis;
+    return smoothstep(0.0, 1.0, (radius.y - 1.0) / max(radius.y - radius.x, 1e-8));
+}
+
 fn projector_feather(uv: vec2<f32>, percent: f32, axes: vec4<f32>) -> f32 {
     let inner = axes.xz;
     let outer = axes.yw;
     if any(uv >= outer) { return 0.0; }
     if percent == 0.0 {
-        let edge = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), (outer - uv) / (outer - inner));
+        let edge = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), (outer - uv) / max(outer - inner, vec2<f32>(1e-6)));
         return edge.x * edge.y;
     }
     if percent == 100.0 && all(axes.xy == axes.zw) {
-        return smoothstep(0.0, 1.0, (outer.x - length(uv)) / (outer.x - inner.x));
+        return smoothstep(0.0, 1.0, (outer.x - length(uv)) / max(outer.x - inner.x, 1e-6));
     }
-    let power = 200.0 / percent;
-    let terms = pow(uv.xxyy / axes, vec4<f32>(power));
-    let sizes = terms.xy + terms.zw;
-    if sizes.x <= 1.0 { return 1.0; }
-    let norms = pow(sizes, vec2<f32>(-1.0 / power));
-    return smoothstep(0.0, 1.0, (norms.y - 1.0) / max(norms.y - norms.x, 1e-8));
+    return spot_feather(uv.xxyy / max(axes, vec4<f32>(1e-6)), 200.0 / percent);
 }
 
 fn projected_light(

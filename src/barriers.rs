@@ -1,4 +1,6 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RetainMaterials;
+use crate::gameplay::random::NativeRandom;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -9,7 +11,9 @@ use crate::{
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+
+pub type BarrierClips = Vec<Arc<BarrierActorClip>>;
 
 #[derive(Clone, Deserialize)]
 pub struct BarrierDefinition {
@@ -29,24 +33,23 @@ pub struct BarrierDefinition {
     pub repair_height: f32,
     pub repair_interval: f32,
     pub repair_points: u32,
-    pub taunt: Option<BarrierActorAction>,
-    pub reach_through: Option<BarrierActorAction>,
-    pub enter: Option<BarrierEntryDefinition>,
+    pub taunt: Option<Arc<BarrierActorAction>>,
+    pub reach_through: Option<Arc<BarrierActorAction>>,
+    pub enter: Option<Arc<BarrierEntryDefinition>>,
 }
 #[derive(Clone, Deserialize)]
 pub struct BarrierEntryDefinition {
-    pub standing: BTreeMap<String, Vec<BarrierActorClip>>,
-    pub crawler: BTreeMap<String, Vec<BarrierActorClip>>,
+    pub standing: BTreeMap<String, BarrierClips>,
+    pub crawler: BTreeMap<String, BarrierClips>,
 }
 #[derive(Clone, Deserialize)]
 pub struct BarrierActorAction {
-    pub state: String,
     pub frequency: u32,
     pub range: f32,
-    pub clips: Vec<BarrierActorClip>,
+    pub clips: BarrierClips,
 }
 impl BarrierActorAction {
-    pub(crate) fn reach_clip(&self, slot: usize, random: u32) -> Option<&BarrierActorClip> {
+    pub(crate) fn reach_clip(&self, slot: usize, random: u32) -> Option<&Arc<BarrierActorClip>> {
         if slot == 0 {
             self.clips.get(random as usize % self.clips.len().max(1))
         } else {
@@ -66,7 +69,6 @@ impl BarrierActorAction {
 pub struct BarrierActorClip {
     pub name: String,
     pub seconds: f32,
-    pub duration: f32,
     pub hits: Vec<f32>,
     pub motion: Option<crate::origins::content::AnimationRootMotion>,
 }
@@ -77,7 +79,7 @@ impl BarrierDefinition {
         slot: usize,
         crawler: bool,
         random: u32,
-    ) -> Option<&BarrierActorClip> {
+    ) -> Option<&Arc<BarrierActorClip>> {
         let entry = self.enter.as_ref()?;
         let gait = match gait {
             crate::rounds::Gait::Walk => "walk",
@@ -166,27 +168,79 @@ pub enum BoardState {
     Missing,
     Closing(f32),
 }
+pub(crate) struct BarrierWindow {
+    pub boards: Vec<BoardState>,
+    // Reserve each approach until the actor enters or leaves, even while
+    // walking back to a window after pulling the last board.
+    owners: [Option<Entity>; 3],
+    attack_spots: [Vec3; 3],
+    repair: Option<(Entity, f32)>,
+}
+
+impl BarrierWindow {
+    pub(crate) fn new(boards: Vec<BoardState>, attack_spots: [Vec3; 3]) -> Self {
+        Self {
+            boards,
+            attack_spots,
+            owners: [None; 3],
+            repair: None,
+        }
+    }
+
+    pub(crate) fn close_one(&mut self, session: &mut Session) -> Option<usize> {
+        let missing = self
+            .boards
+            .iter()
+            .enumerate()
+            .filter_map(|(i, state)| (*state == BoardState::Missing).then_some(i));
+        let index = session.choose(missing)?;
+        self.boards[index] = BoardState::Closing(0.);
+        Some(index)
+    }
+
+    fn advance(
+        &mut self,
+        definition: &BarrierDefinition,
+        dt: f32,
+        alive: impl Fn(Entity) -> bool,
+    ) -> Option<Entity> {
+        for slot in &mut self.owners {
+            if slot.is_some_and(|owner| !alive(owner)) {
+                *slot = None;
+            }
+        }
+        for (state, board) in self.boards.iter_mut().zip(&definition.boards) {
+            *state = match *state {
+                BoardState::Reserved(owner) | BoardState::Pulling(owner, _) if !alive(owner) => {
+                    BoardState::Closed
+                }
+                BoardState::Pulling(owner, age) => BoardState::Pulling(owner, age + dt),
+                BoardState::Opening(age) if age + dt >= board.pull_seconds => BoardState::Missing,
+                BoardState::Opening(age) => BoardState::Opening(age + dt),
+                BoardState::Closing(age) if age + dt >= board.repair_seconds => BoardState::Closed,
+                BoardState::Closing(age) => BoardState::Closing(age + dt),
+                other => other,
+            };
+        }
+        let (repairer, elapsed) = self.repair.as_mut()?;
+        *elapsed += dt;
+        if *elapsed < definition.repair_interval {
+            return None;
+        }
+        let repairer = *repairer;
+        self.repair = None;
+        Some(repairer)
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Barriers {
-    pub windows: BTreeMap<ContentId, Vec<BoardState>>,
-    pub repaired: u32,
-    pub destroyed: u32,
-    pub entries: u32,
-    pub sounds: u32,
-    pub playing_sounds: u32,
-    pub animated_boards: u32,
-    pub awarded: u32,
-    pub reward_counter: u32,
-    // Keep each approach slot until the actor enters or leaves, including
-    // the walk back to the window after pulling the final board.
-    owners: BTreeMap<ContentId, [Option<Entity>; 3]>,
-    attack_spots: BTreeMap<ContentId, [Vec3; 3]>,
-    repairers: BTreeMap<(ContentId, usize), (Entity, f32)>,
-    repair_cooldowns: BTreeMap<ContentId, f32>,
+    pub(crate) windows: BTreeMap<ContentId, BarrierWindow>,
+    reward_counter: u32,
     // Audio and camera shake share a source RNG. Keep authored window order
     // independent of the order in which Bevy stores the trigger entities.
     feedback_order: Vec<(usize, Entity)>,
-    audio_random: Option<u32>,
+    audio_random: NativeRandom,
     quakes: RepairQuakes,
     round: u32,
     use_poll: f32,
@@ -194,18 +248,15 @@ pub struct Barriers {
 }
 impl Barriers {
     pub(crate) fn attack_spot(&self, id: &ContentId, slot: usize) -> Option<Vec3> {
-        self.attack_spots.get(id)?.get(slot).copied()
+        self.windows.get(id)?.attack_spots.get(slot).copied()
     }
     pub fn update_use(&mut self, held: bool, delta: f32) -> bool {
         if !held {
             self.use_ticks = 0;
         }
-        self.use_poll += delta;
-        while self.use_poll >= 0.05 {
-            self.use_poll -= 0.05;
-            if held {
-                self.use_ticks = self.use_ticks.saturating_add(1);
-            }
+        let polls = crate::gameplay::clock::advance(&mut self.use_poll, delta, 0.05);
+        if held {
+            self.use_ticks = self.use_ticks.saturating_add(polls);
         }
         // The first poll starts the hold. Require more than five full intervals.
         self.use_ticks > 6
@@ -216,47 +267,54 @@ impl Barriers {
     pub fn repairable(&self, id: &ContentId) -> bool {
         self.windows
             .get(id)
-            .is_some_and(|b| b.contains(&BoardState::Missing))
+            .is_some_and(|window| window.boards.contains(&BoardState::Missing))
     }
     pub fn repair(
         &mut self,
         id: &ContentId,
         repairer: Entity,
         session: &mut Session,
-        interval: f32,
     ) -> Option<usize> {
-        if self
-            .repair_cooldowns
-            .get(id)
-            .is_some_and(|seconds| *seconds > 0.)
-        {
+        let window = self.windows.get_mut(id)?;
+        if window.repair.is_some() {
             return None;
         }
-        let boards = self.windows.get_mut(id)?;
-        let available = boards
-            .iter()
-            .enumerate()
-            .filter_map(|(index, state)| (*state == BoardState::Missing).then_some(index))
-            .collect::<Vec<_>>();
-        if available.is_empty() {
-            return None;
-        }
-        let index = available[session.random() as usize % available.len()];
-        boards[index] = BoardState::Closing(0.);
-        self.repairers.insert((id.clone(), index), (repairer, 0.));
-        self.repair_cooldowns.insert(id.clone(), interval);
+        let index = window.close_one(session)?;
+        window.repair = Some((repairer, 0.));
         Some(index)
     }
+
+    /// The bus and map share a round budget. Only the base points count
+    /// towards the cap, and the repair reaching it earns nothing.
+    pub(crate) fn award_repair(
+        &mut self,
+        session: &mut Session,
+        base: u32,
+        multiplier: u32,
+    ) -> bool {
+        if self.round != session.round {
+            self.round = session.round;
+            self.reward_counter = 0;
+        }
+        self.reward_counter = self.reward_counter.saturating_add(base);
+        if self.reward_counter >= self.round.saturating_mul(50).min(500) {
+            return false;
+        }
+        session.award(base.saturating_mul(multiplier));
+        true
+    }
     pub fn obstructed(&self, id: &ContentId) -> bool {
-        self.windows.get(id).is_some_and(|boards| {
-            boards
+        self.windows.get(id).is_some_and(|window| {
+            window
+                .boards
                 .iter()
                 .any(|state| !matches!(state, BoardState::Missing | BoardState::Opening(_)))
         })
     }
     pub(crate) fn held_slot(&self, id: &ContentId, owner: Entity) -> Option<usize> {
-        self.owners
+        self.windows
             .get(id)?
+            .owners
             .iter()
             .position(|slot| *slot == Some(owner))
     }
@@ -264,7 +322,7 @@ impl Barriers {
         if let Some(slot) = self.held_slot(id, owner) {
             return Some(slot);
         }
-        let slots = self.owners.entry(id.clone()).or_insert([None; 3]);
+        let slots = &mut self.windows.get_mut(id)?.owners;
         let mut available = slots
             .iter()
             .enumerate()
@@ -276,7 +334,7 @@ impl Barriers {
     }
     pub fn claim(&mut self, id: &ContentId, owner: Entity, random: u32) -> Option<(usize, usize)> {
         let slot = self.slot(id, owner, random)?;
-        let boards = self.windows.get_mut(id)?;
+        let boards = &mut self.windows.get_mut(id)?.boards;
         let mut closed = boards
             .iter()
             .enumerate()
@@ -287,33 +345,36 @@ impl Barriers {
         Some((i, slot))
     }
     pub fn destroy(&mut self, id: &ContentId, index: usize, owner: Entity) -> bool {
-        let Some(b) = self.windows.get_mut(id).and_then(|b| b.get_mut(index)) else {
+        let Some(b) = self
+            .windows
+            .get_mut(id)
+            .and_then(|w| w.boards.get_mut(index))
+        else {
             return false;
         };
         if !matches!(*b,BoardState::Reserved(e)|BoardState::Pulling(e,_) if e == owner) {
             return false;
         }
         *b = BoardState::Opening(0.);
-        self.destroyed += 1;
         true
     }
     pub fn begin_pull(&mut self, id: &ContentId, index: usize, owner: Entity) {
-        if let Some(b) = self.windows.get_mut(id).and_then(|b| b.get_mut(index))
+        if let Some(b) = self
+            .windows
+            .get_mut(id)
+            .and_then(|w| w.boards.get_mut(index))
             && *b == BoardState::Reserved(owner)
         {
             *b = BoardState::Pulling(owner, 0.);
         }
     }
     pub fn release(&mut self, owner: Entity) {
-        for (id, slots) in &mut self.owners {
-            let Some(slot) = slots.iter_mut().find(|slot| **slot == Some(owner)) else {
+        for window in self.windows.values_mut() {
+            let Some(slot) = window.owners.iter_mut().find(|slot| **slot == Some(owner)) else {
                 continue;
             };
             *slot = None;
-            let Some(boards) = self.windows.get_mut(id) else {
-                continue;
-            };
-            for b in boards {
+            for b in &mut window.boards {
                 if matches!(*b, BoardState::Reserved(e) | BoardState::Pulling(e, _) if e == owner) {
                     *b = BoardState::Closed;
                 }
@@ -455,15 +516,6 @@ impl BoardAudioPlayback {
     }
 }
 
-fn native_random(seed: &mut Option<u32>) -> u32 {
-    let next = seed
-        .unwrap_or(1)
-        .wrapping_mul(0x343fd)
-        .wrapping_add(0x269ec3);
-    *seed = Some(next);
-    next >> 16 & 32767
-}
-
 #[derive(Clone, Copy)]
 struct RepairQuake {
     start: i32,
@@ -589,8 +641,7 @@ fn repair_quake_camera(
         );
     } else if barriers.quakes.idle_time != Some(now) {
         barriers.quakes.phase =
-            (native_random(&mut barriers.audio_random) as f32 * 0.000030517578 * 2. - 1.)
-                * std::f32::consts::PI;
+            (barriers.audio_random.crt() as f32 * 0.000030517578 * 2. - 1.) * std::f32::consts::PI;
         barriers.quakes.idle_time = Some(now);
     }
 }
@@ -609,8 +660,6 @@ pub struct BoardVisual {
     clips: [usize; 2],
     _handles: [Handle<AnimationClip>; 2],
 }
-#[derive(Component)]
-struct WoodAudio;
 pub struct BarrierPlugin;
 impl Plugin for BarrierPlugin {
     fn build(&self, app: &mut App) {
@@ -628,10 +677,6 @@ impl Plugin for BarrierPlugin {
                     .run_if(in_state(GameState::Playing)),
             )
             .add_systems(Update, animate)
-            .add_systems(
-                PostUpdate,
-                audio_evidence.after(crate::audio::AudioPlayback),
-            )
             .add_systems(
                 Update,
                 audio.after(animate).run_if(in_state(GameState::Playing)),
@@ -652,35 +697,17 @@ fn assemble(
     mut barriers: ResMut<Barriers>,
     query: SpatialQuery,
     sensors: crate::environment::SceneSensors,
-    session: Res<Session>,
 ) {
     if !players.is_empty() {
         return;
     }
     *barriers = Barriers::default();
-    barriers.round = session.round;
-    let actor_floor = crate::environment::actor_solids(&sensors);
-    let player_floor = crate::environment::player_solids(&sensors);
+    let actor_floor = crate::environment::actor_solids(sensors);
+    let player_floor = crate::environment::player_solids(sensors);
     for (window, d) in definition.content.barriers.iter().enumerate() {
-        let Some(p) = definition
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == d.placement)
-        else {
+        let Some(p) = definition.content.placement(&d.placement) else {
             continue;
         };
-        barriers.windows.insert(
-            d.id.clone(),
-            vec![
-                if d.initially_open {
-                    BoardState::Missing
-                } else {
-                    BoardState::Closed
-                };
-                d.boards.len()
-            ],
-        );
         let origin = Vec3::from_array(p.position);
         let rotation = Quat::from_rotation_y(p.yaw);
         let right = Quat::from_rotation_y(d.attack_yaw) * Vec3::Z;
@@ -695,16 +722,21 @@ fn assemble(
                 query.cast_ray(source, Dir3::NEG_Y, 100000. * 0.0254, false, &actor_floor)
             else {
                 panic!(
-                    "{}",
-                    format!(
-                        "Source barrier {} attack slot {slot} has no loaded ground collision",
-                        d.id.0
-                    )
+                    "Source barrier {} attack slot {slot} has no loaded ground collision",
+                    d.id.0
                 );
             };
             spots[slot] = source - Vec3::Y * floor.distance;
         }
-        barriers.attack_spots.insert(d.id.clone(), spots);
+        let initial = if d.initially_open {
+            BoardState::Missing
+        } else {
+            BoardState::Closed
+        };
+        barriers.windows.insert(
+            d.id.clone(),
+            BarrierWindow::new(vec![initial; d.boards.len()], spots),
+        );
         let repair_origin = Vec3::from_array(d.repair_origin);
         let Some(floor) = query.cast_ray(
             repair_origin,
@@ -714,11 +746,8 @@ fn assemble(
             &player_floor,
         ) else {
             panic!(
-                "{}",
-                format!(
-                    "Source barrier {} repair origin has no loaded ground collision",
-                    d.id.0
-                )
+                "Source barrier {} repair origin has no loaded ground collision",
+                d.id.0
             );
         };
         let repair_origin = repair_origin - Vec3::Y * floor.distance + Vec3::Y * (4. * 0.0254)
@@ -747,11 +776,8 @@ fn assemble(
                     crate::environment::brushes::compound(&[], std::slice::from_ref(collision))
                 else {
                     panic!(
-                        "{}",
-                        format!(
-                            "Source barrier {} board {index} collision is unusable",
-                            d.id.0
-                        )
+                        "Source barrier {} board {index} collision is unusable",
+                        d.id.0
                     );
                 };
                 let mut blocker = commands.spawn((
@@ -770,9 +796,7 @@ fn assemble(
             }
             let Some(scene) = definition
                 .content
-                .presentations
-                .iter()
-                .find(|p| p.id == b.presentation)
+                .presentation(&b.presentation)
                 .and_then(|p| p.scene.as_ref())
             else {
                 continue;
@@ -795,14 +819,7 @@ fn assemble(
                     _handles: clips
                         .map(|clip| server.load(definition.content.animations[clip].path.clone())),
                 },
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
+                RetainMaterials.root(&server, scene),
                 Transform::from_translation(origin).with_rotation(rotation),
                 if d.initially_open {
                     Visibility::Hidden
@@ -813,17 +830,6 @@ fn assemble(
         }
     }
 }
-fn audio_evidence(
-    mut playback: MessageReader<crate::audio::PlaybackEvent>,
-    sounds: Query<(), With<WoodAudio>>,
-    mut barriers: ResMut<Barriers>,
-) {
-    barriers.playing_sounds += playback
-        .read()
-        .filter(|event| event.status == crate::audio::PlaybackStatus::Accepted)
-        .filter(|event| sounds.contains(event.entity))
-        .count() as u32;
-}
 fn tick(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -833,103 +839,27 @@ fn tick(
     effects: Res<crate::powerups::PowerupEffects>,
     enemies: Query<&crate::life::Vitality, With<crate::enemies::Zombie>>,
     players: Query<&crate::life::Vitality, With<Player>>,
-    session_id: Res<crate::session::SessionId>,
-    mut rounds: MessageReader<crate::rounds::RoundStarted>,
 ) {
-    for seconds in barriers.repair_cooldowns.values_mut() {
-        *seconds = (*seconds - time.delta_secs()).max(0.);
-    }
-    for (_, seconds) in barriers.repairers.values_mut() {
-        *seconds += time.delta_secs();
-    }
-    for event in rounds.read() {
-        if event.session == *session_id {
-            barriers.round = event.round;
-            barriers.reward_counter = 0;
-        }
-    }
-    let retired: Vec<_> = barriers
-        .owners
-        .values()
-        .flat_map(|slots| slots.iter().flatten())
-        .copied()
-        .filter(|e| {
-            !enemies
-                .get(*e)
-                .is_ok_and(|v| v.state() == crate::life::LifeState::ActorAlive)
-        })
-        .collect();
-    for e in retired {
-        barriers.release(e);
-    }
-    for d in &definition.content.barriers {
-        let Some(boards) = barriers.windows.get_mut(&d.id) else {
+    let alive = |owner| {
+        enemies
+            .get(owner)
+            .is_ok_and(|v| v.state() == crate::life::LifeState::ActorAlive)
+    };
+    for definition in &definition.content.barriers {
+        let Some(window) = barriers.windows.get_mut(&definition.id) else {
             continue;
         };
-        let mut repaired = 0;
-        for (i, b) in boards.iter_mut().enumerate() {
-            match *b {
-                BoardState::Reserved(owner)
-                    if !enemies
-                        .get(owner)
-                        .is_ok_and(|v| v.state() == crate::life::LifeState::ActorAlive) =>
-                {
-                    *b = BoardState::Closed
-                }
-                BoardState::Opening(age) => {
-                    let age = age + time.delta_secs();
-                    *b = if age >= d.boards[i].pull_seconds {
-                        BoardState::Missing
-                    } else {
-                        BoardState::Opening(age)
-                    };
-                }
-                BoardState::Pulling(owner, age) => {
-                    *b = BoardState::Pulling(owner, age + time.delta_secs())
-                }
-                BoardState::Closing(age) => {
-                    let age = age + time.delta_secs();
-                    *b = if age >= d.boards[i].repair_seconds {
-                        repaired += 1;
-                        BoardState::Closed
-                    } else {
-                        BoardState::Closing(age)
-                    };
-                }
-                _ => {}
-            }
-        }
-        barriers.repaired += repaired;
-        let rewards = barriers
-            .repairers
-            .iter()
-            .filter_map(|((id, index), (_, seconds))| {
-                (*id == d.id && *seconds >= d.repair_interval).then_some(*index)
-            })
-            .collect::<Vec<_>>();
-        for index in rewards {
-            let Some((repairer, _)) = barriers.repairers.remove(&(d.id.clone(), index)) else {
-                continue;
-            };
-            if !players
+        if let Some(repairer) = window.advance(definition, time.delta_secs(), alive)
+            && players
                 .get(repairer)
-                .is_ok_and(|health| health.state() == crate::life::LifeState::Standing)
-            {
-                continue;
-            }
-            barriers.reward_counter = barriers.reward_counter.saturating_add(d.repair_points);
-            if barriers.reward_counter < barriers.round.saturating_mul(50).min(500) {
-                let points = d.repair_points * effects.multiplier();
-                session.award(points);
-                barriers.awarded += points;
-                let sound = crate::audio::emit(
-                    &mut commands,
-                    "zmb_cha_ching",
-                    crate::audio::SoundSource::attached(repairer),
-                );
-                commands.entity(sound).insert(WoodAudio);
-                barriers.sounds += 1;
-            }
+                .is_ok_and(|v| v.state() == crate::life::LifeState::Standing)
+            && barriers.award_repair(&mut session, definition.repair_points, effects.multiplier())
+        {
+            crate::audio::emit(
+                &mut commands,
+                "zmb_cha_ching",
+                crate::audio::SoundSource::attached(repairer),
+            );
         }
     }
 }
@@ -939,11 +869,11 @@ fn sync_blockers(
     blockers: Query<(Entity, &BarrierBlocker, Has<ColliderDisabled>)>,
 ) {
     for (entity, blocker, disabled) in &blockers {
-        let Some(boards) = barriers.windows.get(&blocker.0) else {
+        let Some(window) = barriers.windows.get(&blocker.0) else {
             continue;
         };
         let obstructed = matches!(
-            boards.get(blocker.1),
+            window.boards.get(blocker.1),
             Some(BoardState::Closed | BoardState::Reserved(_) | BoardState::Pulling(_, _))
         );
         if obstructed && disabled {
@@ -969,31 +899,31 @@ fn audio(
             continue;
         };
         let d = &definition.content.barriers[window];
-        let Some(states) = barriers.windows.get(&d.id) else {
+        let Some(window) = barriers.windows.get(&d.id) else {
             continue;
         };
         let pose = feedback.pose;
-        for (index, (playback, &state)) in feedback.boards.iter_mut().zip(states).enumerate() {
+        for (index, (playback, &state)) in
+            feedback.boards.iter_mut().zip(&window.boards).enumerate()
+        {
             let cues =
                 playback.advance(state, &d.audio, &d.boards[index].audio, now as u64, || {
-                    native_random(&mut barriers.audio_random)
+                    barriers.audio_random.crt()
                 });
             for alias in [cues.hover, cues.sequence].into_iter().flatten() {
-                let sound = crate::audio::emit(
+                crate::audio::emit(
                     &mut commands,
                     alias,
                     crate::audio::SoundSource::World(pose.translation),
                 );
-                commands.entity(sound).insert(WoodAudio);
-                barriers.sounds += 1;
             }
             if let Some(phase) = cues.effect_phase {
                 if phase == 0
                     && let Some(definition) = &d.repair_quake
                 {
-                    let range = |range: [f32; 2], random: &mut Option<u32>| {
+                    let range = |range: [f32; 2], random: &mut NativeRandom| {
                         range[0] as f64
-                            + native_random(random) as f64
+                            + random.crt() as f64
                                 * (range[1] as f64 - range[0] as f64)
                                 * 3.051851e-05_f32 as f64
                     };
@@ -1042,7 +972,7 @@ fn animate(
         let Some(state) = barriers
             .windows
             .get(&d.id)
-            .and_then(|b| b.get(visual.index))
+            .and_then(|w| w.boards.get(visual.index))
             .copied()
         else {
             continue;
@@ -1089,9 +1019,10 @@ fn animate(
 fn clearing_the_last_board_keeps_approaching_zombies_in_their_own_slots() {
     let mut barriers = Barriers::default();
     let id = ContentId("test.window".into());
-    barriers
-        .windows
-        .insert(id.clone(), vec![BoardState::Closed]);
+    barriers.windows.insert(
+        id.clone(),
+        BarrierWindow::new(vec![BoardState::Closed], default()),
+    );
     let mut world = World::new();
     let first = world.spawn_empty().id();
     let second = world.spawn_empty().id();
@@ -1140,7 +1071,7 @@ fn blocker_collision_tracks_logical_boards_without_visuals() {
         app.world_mut()
             .resource_mut::<Barriers>()
             .windows
-            .insert(id.clone(), vec![state]);
+            .insert(id.clone(), BarrierWindow::new(vec![state], default()));
         app.update();
         assert_eq!(
             app.world().get::<ColliderDisabled>(blocker).is_some(),
@@ -1183,4 +1114,78 @@ fn board_feedback_keeps_overlapping_cues_and_source_delays() {
     assert!(tick(BoardState::Closed, 7).effect_phase.is_none());
     assert_eq!(tick(BoardState::Closed, 8).effect_phase, Some(1));
     assert!(tick(BoardState::Closed, 9).effect_phase.is_none());
+}
+
+#[test]
+fn a_repair_pays_once_after_the_authored_interval_and_cannot_be_queued_twice() {
+    use crate::{
+        life::{PlayerLethalPolicy, Vitality},
+        test_support,
+    };
+    let definition = &test_support::GAME.content.barriers[0];
+    let id = &definition.id;
+    let mut app = App::new();
+    let mut time = Time::<Fixed>::from_hz(64.);
+    time.advance_by(time.timestep());
+    app.insert_resource(time)
+        .insert_resource(test_support::GAME.clone())
+        .init_resource::<crate::powerups::PowerupEffects>()
+        .add_systems(Update, tick);
+    let player = app
+        .world_mut()
+        .spawn((
+            test_support::standing_player(1.8, 1.6),
+            Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
+        ))
+        .id();
+    let mut session = Session::default();
+    let start = session.points;
+    let mut barriers = Barriers::default();
+    barriers.windows.insert(
+        id.clone(),
+        BarrierWindow::new(
+            vec![BoardState::Missing; definition.boards.len()],
+            default(),
+        ),
+    );
+    let mut draws = session.clone();
+    let expected = draws.random() as usize % definition.boards.len();
+    assert_eq!(barriers.repair(id, player, &mut session), Some(expected));
+    assert_eq!(barriers.repair(id, player, &mut session), None);
+    assert_eq!(session.seed, draws.seed);
+    app.insert_resource(session).insert_resource(barriers);
+    for _ in 1..(definition.repair_interval * 64.).ceil() as u32 {
+        app.update();
+    }
+    assert_eq!(app.world().resource::<Session>().points, start);
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(
+        world.resource::<Session>().points,
+        start + definition.repair_points
+    );
+    assert_eq!(
+        world
+            .query::<&crate::audio::SoundRequest>()
+            .iter(world)
+            .count(),
+        1
+    );
+    assert!(world.resource::<Barriers>().windows[id].repair.is_none());
+}
+
+#[test]
+fn repair_cap_counts_base_points_and_resets_each_round() {
+    let mut session = Session::default();
+    let mut barriers = Barriers::default();
+    let start = session.points;
+    for _ in 0..4 {
+        assert!(barriers.award_repair(&mut session, 10, 2));
+    }
+    assert!(!barriers.award_repair(&mut session, 10, 2));
+    assert_eq!(session.points, start + 80);
+    session.round = 2;
+    assert!(barriers.award_repair(&mut session, 10, 1));
+    assert_eq!(session.points, start + 90);
 }

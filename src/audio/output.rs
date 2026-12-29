@@ -1,6 +1,7 @@
 //! The room mixer produces stereo at 48 kHz. Renzora's feed expects stereo at
 //! the output device's rate, including after a device change.
-use super::{AudioSettings, reverb::BusSamples};
+use super::reverb::BusSamples;
+use crate::input::ControlSettings;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use renzora_audio_api::{audio::AudioLink, audio_backend::Caps};
 use std::time::Duration;
@@ -71,10 +72,10 @@ impl RoomOutput {
 pub(super) fn submit(
     mut output: Single<&mut RoomOutput>,
     time: Res<Time<Real>>,
-    settings: Res<AudioSettings>,
+    settings: Res<ControlSettings>,
     mut link: Option<ResMut<AudioLink>>,
 ) {
-    output.render(time.delta(), settings.master, link.as_deref_mut());
+    output.render(time.delta(), settings.audio.master, link.as_deref_mut());
 }
 
 #[derive(Default)]
@@ -181,7 +182,7 @@ mod tests {
         game.pause();
         app.insert_resource(real)
             .insert_resource(game)
-            .init_resource::<AudioSettings>()
+            .init_resource::<ControlSettings>()
             .add_systems(Last, submit);
         let output = app
             .world_mut()
@@ -222,7 +223,7 @@ mod tests {
 
         let mut app = App::new();
         app.init_resource::<Time<Real>>()
-            .init_resource::<AudioSettings>()
+            .init_resource::<ControlSettings>()
             .insert_resource(State::new(GameState::Playing))
             .insert_resource(Subtitle {
                 text: "test".into(),

@@ -42,7 +42,6 @@ pub(crate) struct LightShow {
     pub mode: u8,
     pub on: bool,
     pub elapsed: f64,
-    pub cycles: u32,
     pub events: VecDeque<LightEvent>,
     pub sequence: u64,
     remaining: f64,
@@ -171,7 +170,6 @@ fn tick(
     while show.remaining <= 0. {
         if show.steps.is_empty() {
             show.steps = cycle(session.random() % 100 < 10);
-            show.cycles += 1;
         }
         let step = show.steps.pop_front().unwrap();
         let changed = show.mode != step.mode || show.on != step.on;
@@ -233,17 +231,15 @@ fn present(
                 Vec3::new(0.5, 0.5, 0.1),
             ][upgrades.rings[disc.0] as usize]
         };
-        let vector = color.extend(1.).to_array();
-        if let Some(mut inputs) = inputs {
-            if inputs.script_vectors[3] != vector || inputs.script_available & 8 == 0 {
-                inputs.script_vectors[3] = vector;
-                inputs.script_available |= 8;
-            }
+        let vector = color.extend(1.);
+        if let Some(inputs) = inputs {
+            inputs
+                .map_unchanged(|cue| &mut cue.vectors[3])
+                .set_if_neq(vector);
         } else {
-            let mut inputs = crate::presentation::cues::CueParameters::default();
-            inputs.script_vectors[3] = vector;
-            inputs.script_available = 8;
-            commands.entity(entity).insert(inputs);
+            commands
+                .entity(entity)
+                .insert(crate::presentation::cues::CueParameters::single(3, vector));
         }
     }
 }

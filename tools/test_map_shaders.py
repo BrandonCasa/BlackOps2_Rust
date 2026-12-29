@@ -7,7 +7,46 @@ from unittest.mock import patch
 
 import track_map_shaders as tracking
 import dxbc_to_wesl as dxbc
-from map_shaders import MapPort, materials, module, technique_name, texture_bindings, validate, vertex_fields
+import export_fx_shaders
+from map_shaders import (
+    MapPort, materials, module, named, native_families, technique_name,
+    texture_bindings, validate, vertex_fields,
+)
+
+
+class RegisterWrites(unittest.TestCase):
+    def setUp(self):
+        self.port = object.__new__(dxbc.Port)
+        self.port.temp = 0
+        self.port.lines = []
+
+    def test_overlapping_assignments_read_the_old_value_once(self):
+        for mask, expected in [
+            ("", "r0 = r0.wzyx;"),
+            (".w", "r0.w = (r0.wzyx).w;"),
+            (".xy", "r0 = vec4<f32>((r0.wzyx).xy, r0.zw);"),
+            (".yz", "r0 = vec4<f32>(r0.x, (r0.wzyx).yz, r0.w);"),
+            (".yzw", "r0 = vec4<f32>(r0.x, (r0.wzyx).yzw);"),
+        ]:
+            with self.subTest(mask=mask):
+                self.port.write("r0" + mask, "r0.wzyx")
+                self.assertEqual(self.port.lines.pop().strip(), expected)
+                self.assertFalse(self.port.lines)
+
+    def test_split_mask_and_guide_capture_reuse_one_texture_read(self):
+        sample = "textureSample(image, linear, r0.xy)"
+        for mask, capture in [("xzw", False), ("xyz", True), ("xyzw", True)]:
+            with self.subTest(mask=mask):
+                name = self.port.write("r0." + mask, sample, capture=capture)
+                declaration, assignment = self.port.lines
+                self.assertEqual(declaration.strip(), f"let {name} = {sample};")
+                self.assertNotIn(sample, assignment)
+                if mask == "xyzw":
+                    self.assertEqual(assignment.strip(), f"r0 = {name};")
+                else:
+                    for c in "xyzw":
+                        self.assertIn(f"{name if c in mask else 'r0'}.{c}", assignment)
+                self.port.lines.clear()
 
 
 class TextureInstructions(unittest.TestCase):
@@ -39,6 +78,19 @@ class TextureInstructions(unittest.TestCase):
 
 
 class ShaderInputs(unittest.TestCase):
+    def test_tracked_programs_match_map_catalogs(self):
+        programs = {
+            path.relative_to(tracking.SOURCES).as_posix()
+            for path in tracking.SOURCES.glob("*/*.wesl")
+        }
+        references = {
+            program
+            for catalog in tracking.CATALOGS.rglob("shader_modules.json")
+            for program in json.loads(catalog.read_text(encoding="utf-8")).values()
+        }
+        self.assertTrue(programs)
+        self.assertEqual(references, programs)
+
     def test_source_vertex_inputs_preserve_zombie_layer_layouts(self):
         vs = self.inputs()
         vs.inputs = {0: ("TEXCOORD", 3), 1: ("TEXCOORD", 5)}
@@ -104,17 +156,38 @@ class ShaderInputs(unittest.TestCase):
         with self.assertRaises(KeyError):
             vertex.operand("cb0[127]")
 
-    def translate_without_vertex_fog(self, family):
+    def translate_without_vertex_fog(self, family, *, mapped=False):
         vs = self.inputs()
         vs.inputs, vs.outputs, vs.output_builtin = {}, {}, 0
         vs.captured.add("position")
         vs.translate = lambda: "    var o0: vec4<f32>;"
         ps = self.inputs("ps")
-        ps.translate = lambda: "    var o0: vec4<f32>;"
+        body = "    var o0: vec4<f32>;"
+        if mapped:
+            ps.captured.add("normal")
+            body += "\n    surface_normal = vec3<f32>(0.0, 0.0, 1.0);"
+        ps.translate = lambda: body
         with patch("map_shaders.MapPort", side_effect=[vs, ps]), patch(
             "map_shaders.texture_bindings", return_value=("", ["lightmapSamplerSecondary"])
         ):
             return module(family, {"vs": {}, "ps": {}}, "", False, "")
+
+    def test_geometric_normal_only_interpolated_for_fallback(self):
+        mapped, layout = self.translate_without_vertex_fog("wpc_cod7water_pool", mapped=True)
+        plain, fallback = self.translate_without_vertex_fog("wpc_cod7water_pool")
+        self.assertEqual(layout, fallback)
+        self.assertNotIn("geometric_normal", mapped)
+        self.assertIn("surface_normal = input.geometric_normal", plain)
+        self.assertIn("result.geometric_normal =", plain)
+
+    def test_particle_exports_match_common_inputs_and_share_flare_visibility(self):
+        shaders = [tracking.RENDERING / "native_fx_source.wesl", *tracking.SOURCES.glob("*_fx.wesl")]
+        for path in shaders:
+            with self.subTest(shader=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertTrue(text.startswith(export_fx_shaders.HEADER))
+                self.assertEqual(text.count("let visible = native_flare_alpha("), text.count("result.flare_uv ="))
+                self.assertEqual(text.count("soft_flare_sprite("), text.count("result.flare_uv ="))
 
     def test_regular_lightmap_requires_primary_fog_and_directional_coverage(self):
         with self.assertRaisesRegex(ValueError, "Missing primary light vertex or fog"):
@@ -243,6 +316,18 @@ class ShaderInputs(unittest.TestCase):
         pixel.trace_inputs(dest)
         return pixel.lines
 
+    def test_probe_uses_filtered_mip_without_changing_material_cube_lod(self):
+        pixel = self.inputs("ps")
+        pixel.temp = 0
+        pixel.texture_vars = {"t15": "reflection_probe", "t1": "image_1"}
+        for slot, name in pixel.texture_vars.items():
+            pixel.instruction = "sample_l", ["r1.xyzx", slot + ".xyzw", "s15", "r2.wwww"]
+            pixel.write("r3.xyzw", f"textureSampleLevel({name}, cube_sampler, r1.xyz, r2.w)")
+        code = "\n".join(pixel.lines)
+        self.assertIn("reflection_probe, cube_sampler, r1.xyz, probe_mip(surface_normal, r2.w)", code)
+        self.assertIn("image_1, cube_sampler, r1.xyz, r2.w", code)
+        self.assertNotIn("import ", tracking.common_source())
+
     def test_probe_normal_requires_an_actual_signed_reflection(self):
         self.assertEqual(self.reflection("r1.xyz", "r2.xyzx", "r1.xxxx", "r3.xyzx"), [])
         self.assertEqual(self.reflection("r1.xyz", "r2.xyzx", "-r1.xyzw", "r3.xyzx"), [])
@@ -263,6 +348,32 @@ class ShaderInputs(unittest.TestCase):
     def test_tiled_ambient_occlusion_uses_the_packed_yzw_reflection(self):
         self.assertEqual(self.reflection("r5.yzw", "r4.xxyz", "-r3.wwww", "r1.xxyz"),
                          ["    surface_normal = (r4.xxyz).yzw;"])
+
+
+class MaterialBindings(unittest.TestCase):
+    def test_native_techsets_stay_out_of_the_map_translator(self):
+        native = native_families()
+        for family in (
+            "mc_sw4_3d_weapon_camo_7q56e02q", "mc_sw4_3d_zm_elec_disc_w323fq8j",
+            "wpc_unlit_replace_4688792e", "mc_sw4_3d_thermal_char_17f49w63",
+            "mc_skycubemaphdr_1f117w7u",
+        ):
+            with self.subTest(family=family):
+                self.assertIn(family, native)
+
+    def test_anonymous_hash_is_valid_unless_another_slot_matches(self):
+        hashed = {"name": None, "nameHash": 2875883048}
+        self.assertIs(named([hashed], "Emissive_Amount"), hashed)
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            named([hashed, {"name": "emissive_amount"}], "Emissive_Amount")
+
+    def test_map_constants_must_fit_one_register(self):
+        material = {"constants": [{"name": "tint"}]}
+        for offset, width in [(-1, 1), (0, 0), (2, 3), (4, 1), (0, 1.5), (False, 1)]:
+            binding = {"name": "tint", "offset": offset, "width": width}
+            with self.subTest(binding=binding), self.assertRaisesRegex(ValueError, "Invalid constant"):
+                validate(material, {"textures": [], "constants": [[binding]]})
+        validate(material, {"textures": [], "constants": [[{"name": "tint", "offset": 2, "width": 2}]]})
 
 
 class ShaderCatalog(unittest.TestCase):

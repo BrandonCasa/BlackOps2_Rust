@@ -1,7 +1,7 @@
 use super::{Input, Survival, Survivor, Walker};
 use crate::{
     assets::GameDefinition,
-    input::{self, Action, Actions, ControlSettings, GameInput},
+    input::{self, Actions, ControlSettings, GameInput},
     life::{LifeState, Vitality},
     multiplayer::{Launch, combat::Control, network::Client},
     rendering::{self, GameCamera},
@@ -104,13 +104,13 @@ fn look(
     let Some((s, mut view)) = players.iter_mut().find(|(s, _)| Some(s.id) == local) else {
         return;
     };
-    let hip = game.tuning.mouse_sensitivity * settings.sensitivity;
-    let aimed = game.tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
-    let sensitivity = hip.lerp(aimed, s.inventory.ads);
-    let sign = if settings.invert_mouse_y { -1. } else { 1. };
-    let limit = 85_f32.to_radians();
-    view.0.yaw -= delta.x * sensitivity;
-    view.0.pitch = (view.0.pitch - delta.y * sign * sensitivity).clamp(-limit, limit);
+    (view.0.yaw, view.0.pitch) = settings.turn(
+        &game.tuning,
+        s.inventory.ads,
+        delta,
+        view.0.yaw,
+        view.0.pitch,
+    );
 }
 
 fn sample(
@@ -124,18 +124,11 @@ fn sample(
         input.clear();
         return;
     };
-    if input.prone || input.jump || actions.state(Action::Sprint).pressed {
-        actions.clear_toggle(Action::Crouch);
-        input.crouch = false;
-    }
-    let mut next = Control::from_input(&mut input, command.0.yaw, command.0.pitch);
-    next.slot = next.slot.filter(|&slot| slot < 2);
-    if s.inventory
-        .active()
-        .is_some_and(|gun| gun.left_magazine.is_some())
-    {
-        let aim = actions.state(Action::Aim);
-        next.ads = aim.held || aim.pressed;
-    }
-    command.0 = next;
+    command.0 = Control::sample(
+        &mut input,
+        &mut actions,
+        &s.inventory,
+        command.0.yaw,
+        command.0.pitch,
+    );
 }

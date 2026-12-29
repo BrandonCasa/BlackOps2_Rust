@@ -2,6 +2,7 @@
 //! Loading separate animation players here leaves the lower mesh without
 //! movement clips and loses its pose if the actor already became a ragdoll.
 use super::{ActorRig, Zombie};
+use crate::assets::ModelLoad::RenderOnly;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -102,9 +103,7 @@ fn request(
         };
         let scenes = pair.map(|name| {
             game.content
-                .presentations
-                .iter()
-                .find(|p| p.id.0 == name)
+                .presentation_named(&name)
                 .and_then(|p| p.scene.as_ref())
         });
         let [Some(upper), Some(lower)] = scenes else {
@@ -119,16 +118,7 @@ fn request(
                 .spawn((
                     ChildOf(root),
                     ActorSkin::new(root, rig),
-                    WorldAssetRoot(
-                        server
-                            .load_builder()
-                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                settings.load_animations = false;
-                                settings.load_materials =
-                                    bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                            })
-                            .load(scene.to_owned()),
-                    ),
+                    RenderOnly.root(&server, scene),
                     Transform::IDENTITY,
                     Visibility::Hidden,
                 ))
@@ -209,15 +199,10 @@ fn show(
 
 #[test]
 fn origins_leg_skins_cover_every_catalog_body_and_side_except_panzer() {
-    use std::path::Path;
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        enemies: Vec<crate::origins::EnemyDefinition>,
-    }
-    let game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/enemies.json"));
-    for enemy in catalog.enemies {
-        let body = enemy.presentation.unwrap();
+    let game = &*crate::test_support::GAME;
+    let catalog = &*crate::test_support::ACTORS;
+    for enemy in &catalog.enemies {
+        let body = enemy.presentation.as_ref().unwrap();
         assert!(models(&body.0, BodyGib::RightArm).is_none());
         for (cut, side) in [
             (BodyGib::LeftLeg, "lleg"),

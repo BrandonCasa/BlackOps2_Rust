@@ -1,5 +1,5 @@
 use super::*;
-use renzora_physics_api::physics::{Cast, HeightfieldData, Overlap, PhysicsBackends};
+use renzora_physics_api::physics::{Cast, CastShape, HeightfieldData, Overlap, PhysicsBackends};
 use renzora_physics_api::physics::{
     CoefficientCombine as Combine, CollisionShapeData, JointKind, PhysicsCommand, PhysicsCommands,
     ResolvedShape, TriMeshData,
@@ -152,6 +152,89 @@ fn adding_and_removing_a_body_on_an_existing_ancestor_rebinds_the_shape() {
         .insert(ResolvedCollider::new(ResolvedShape::Circle { radius: 1. }));
     app.update();
     assert!(app.world().get::<Collider>(shape).is_none());
+}
+
+#[test]
+fn invalid_primitive_edits_remove_stale_geometry_and_can_be_repaired() {
+    let mut app = scene_app(true);
+    let entity = app
+        .world_mut()
+        .spawn((Transform::IDENTITY, RuntimePhysics))
+        .id();
+    for shape in [
+        ResolvedShape::Cylinder {
+            radius: -1.,
+            half_height: 1.,
+        },
+        ResolvedShape::Sphere { radius: f32::NAN },
+        ResolvedShape::Cuboid {
+            half_extents: Vec3::splat(f32::MAX),
+        },
+        ResolvedShape::Capsule {
+            radius: 1.,
+            half_height: -1.,
+        },
+    ] {
+        // A capsule with no cylindrical section is still a valid sphere.
+        let valid = ResolvedShape::Capsule {
+            radius: 1.,
+            half_height: 0.,
+        };
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(ResolvedCollider::new(valid));
+        app.update();
+        assert!(app.world().get::<Collider>(entity).is_some());
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(ResolvedCollider::new(shape));
+        app.update();
+        assert!(app.world().get::<Collider>(entity).is_none());
+    }
+}
+
+#[test]
+fn casts_can_skip_all_origin_overlaps_and_hit_the_endpoint() {
+    let mut app = scene_app(true);
+    let mut spawn = |y| {
+        app.world_mut()
+            .spawn((
+                Transform::from_xyz(0., y, 0.),
+                RigidBody::Static,
+                Collider::sphere(1.),
+            ))
+            .id()
+    };
+    let first = spawn(3.);
+    let second = spawn(3.05);
+    let floor = spawn(0.);
+    for _ in 0..3 {
+        app.update();
+    }
+
+    for (shape, distance) in [
+        (CastShape::Ray, 2.25),
+        (CastShape::Shape(ResolvedShape::Sphere { radius: 0.25 }), 2.),
+        (CastShape::Collider(first), 1.25),
+    ] {
+        let cast = Cast::shape(
+            PhysicsDim::D3,
+            shape,
+            Vec3::Y * 3.25,
+            Quat::IDENTITY,
+            Vec3::NEG_Y,
+            distance,
+        );
+        let hit = PhysicsBackends::cast_one(app.world(), cast.clone()).unwrap();
+        assert!([first, second].contains(&hit.entity));
+        assert_eq!(hit.distance, 0.);
+        let mut cast = cast.ignoring_origin_penetration(true);
+        let hit = PhysicsBackends::cast_one(app.world(), cast.clone()).unwrap();
+        assert_eq!(hit.entity, floor);
+        assert_eq!(hit.distance, distance);
+        cast.max_distance = distance.next_down();
+        assert!(PhysicsBackends::cast_one(app.world(), cast).is_none());
+    }
 }
 
 #[test]
@@ -532,6 +615,20 @@ fn a_stripped_terrain_trigger_stays_out_until_its_shape_returns() {
             assert!(sensors.contains(child));
         })
         .unwrap();
+    app.update();
+    let mut inside = Overlap::new(
+        PhysicsDim::D3,
+        ResolvedShape::Sphere { radius: 0.5 },
+        Vec3::new(1., 0., 1.),
+    );
+    let mut batch = OverlapBatch::default();
+    batch.queries.push(inside.clone());
+    inside.include_sensors = true;
+    batch.queries.push(inside.clone());
+    inside.exclude.push(entity);
+    batch.queries.push(inside);
+    PhysicsBackends::overlap(app.world(), &mut batch);
+    assert_eq!(batch.hits, [vec![], vec![entity], vec![]]);
     app.world_mut()
         .resource_mut::<PhysicsCommands>()
         .push(PhysicsCommand::Strip { entity });
@@ -595,4 +692,72 @@ fn an_offset_mesh_is_queryable_and_bad_indices_remove_it() {
     app.world_mut().entity_mut(entity).insert(mesh(3));
     app.update();
     assert!(app.world().get::<Collider>(entity).is_none());
+}
+
+#[test]
+fn body_contacts_follow_attached_shapes_and_clear_on_removal() {
+    let mut app = scene_app(false);
+    app.insert_resource(PhysicsSettings {
+        loading: false,
+        paused: false,
+        gravity: Vec3::NEG_Y * 10.,
+        ..default()
+    });
+    let floor = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(0., -0.5, 0.),
+            RigidBody::Static,
+            Collider::cuboid(20., 1., 20.),
+            PhysicsContacts::default(),
+        ))
+        .id();
+    let body = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(0., 1., 0.),
+            RuntimePhysics,
+            PhysicsBodyData::default(),
+            PhysicsContacts::default(),
+        ))
+        .id();
+    let shapes = [-2., 2.].map(|x| {
+        app.world_mut()
+            .spawn((
+                Transform::from_xyz(x, 0., 0.),
+                RuntimePhysics,
+                ResolvedCollider::new(ResolvedShape::Sphere { radius: 1. }),
+                ChildOf(body),
+            ))
+            .id()
+    });
+    for _ in 0..20 {
+        app.update();
+    }
+    let floor_contacts = &app.world().get::<PhysicsContacts>(floor).unwrap().0;
+    assert!(
+        shapes
+            .iter()
+            .all(|id| floor_contacts.iter().any(|c| c.entity == *id)),
+        "{floor_contacts:?}"
+    );
+    let contacts = &app.world().get::<PhysicsContacts>(body).unwrap().0;
+    assert_eq!(contacts.len(), 1, "{contacts:?}");
+    assert_eq!(contacts[0].entity, floor);
+    assert!(contacts[0].normal.y > 0.99);
+    let combined: f32 = floor_contacts.iter().map(|c| c.impulse).sum();
+    assert!((contacts[0].impulse - combined).abs() < 1e-5);
+    for entity in shapes {
+        app.world_mut().despawn(entity);
+    }
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(
+        app.world()
+            .get::<PhysicsContacts>(body)
+            .unwrap()
+            .0
+            .is_empty()
+    );
 }

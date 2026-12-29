@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     GameState,
     access::ZoneAccess,
@@ -178,21 +179,9 @@ fn setup(
                         effect: None,
                         sound: None,
                         phase: 0,
-                        source: server
-                            .load_builder()
-                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                settings.load_animations = false;
-                            })
-                            .load(scene.split('#').next().unwrap_or(scene).to_owned()),
+                        source: RetainMaterials.source(&server, scene),
                     },
-                    WorldAssetRoot(
-                        server
-                            .load_builder()
-                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                settings.load_animations = false;
-                            })
-                            .load(scene.clone()),
-                    ),
+                    RetainMaterials.root(&server, scene),
                     Transform::from_translation(Vec3::from_array(pose.feet)).with_rotation(
                         Quat::from_rotation_y(pose.yaw + std::f32::consts::FRAC_PI_2),
                     ),
@@ -651,16 +640,7 @@ fn travel(
 #[test]
 fn portals_wait_for_other_player_movement_locks_to_end() {
     use bevy::ecs::system::RunSystemOnce;
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let frag = weapons
-        .iter()
-        .find(|weapon| weapon.id.0 == "weapon.frag_grenade_zm")
-        .unwrap();
+    let frag = crate::test_support::weapon("weapon.frag_grenade_zm");
     let mut world = World::new();
     world.init_resource::<Time<Fixed>>();
     world.init_resource::<Portals>();
@@ -668,16 +648,7 @@ fn portals_wait_for_other_player_movement_locks_to_end() {
     let origin = Vec3::from_array(source::ENTRANCES[0]);
     let player = world
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 1.8,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.6,
-            },
+            crate::test_support::standing_player(1.8, 1.6),
             Transform::from_translation(origin),
             Vitality::human(
                 100,

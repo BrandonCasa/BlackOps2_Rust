@@ -9,8 +9,8 @@ use crate::{
     gameplay::Zombie,
     movement::platforms::PlatformSupport,
     native_fx,
+    perks::PerkInventory,
     projectiles::ProjectileImpact,
-    solo_revive::PerkInventory,
 };
 use avian3d::collision::collider::contact_query;
 use avian3d::prelude::{CollisionLayers, LayerMask, Sensor};
@@ -127,10 +127,6 @@ fn target(shape: Collider) -> impl Bundle {
 
 fn flash(commands: &mut Commands, pose: Transform) {
     native_fx::emit(commands, "maps/zombie_highrise/fx_highrise_sq_flash", pose);
-}
-
-fn named<'a>(game: &'a GameDefinition, label: &'a str) -> impl Iterator<Item = &'a Site> {
-    game.sites.iter().filter(move |s| s.named(label))
 }
 
 #[cfg(feature = "dev-tools")]

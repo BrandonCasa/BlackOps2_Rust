@@ -90,9 +90,7 @@ fn sync_owner(
     } else {
         let grenade = game
             .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.frag_grenade_zm")
+            .weapon_named("weapon.frag_grenade_zm")
             .expect("validated starting grenade");
         commands.spawn((
             ViewOwner,
