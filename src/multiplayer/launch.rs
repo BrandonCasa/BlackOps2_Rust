@@ -7,10 +7,7 @@ use super::{
     zombies,
 };
 use crate::maps::MapId;
-use bevy::{
-    app::ScheduleRunnerPlugin, asset::io::AssetSourceBuilder, prelude::*,
-    render::settings::WgpuSettings,
-};
+use bevy::{app::ScheduleRunnerPlugin, asset::io::AssetSourceBuilder, prelude::*};
 use std::{
     env,
     ffi::OsString,
@@ -474,50 +471,21 @@ fn menu_app(root: &Path, failure: Option<String>) -> App {
 
 fn window(root: &Path, level: &Path, title: &str) -> App {
     let mut app = App::new();
-    let mut settings = WgpuSettings {
-        backends: Some(bevy::render::settings::Backends::VULKAN),
-        ..default()
-    };
-    let plugins = crate::configure_renderer(&mut app, &mut settings, DefaultPlugins.build());
-    let primary = Window {
-        title: title.to_owned(),
-        mode: bevy::window::WindowMode::BorderlessFullscreen(
-            bevy::window::MonitorSelection::Primary,
-        ),
-        present_mode: bevy::window::PresentMode::AutoVsync,
-        decorations: false,
-        resolution: bevy::window::WindowResolution::new(1920, 1080),
-        ..default()
-    };
+    let primary = crate::window::primary(title);
     #[cfg(feature = "dev-tools")]
     let primary = super::validation::background(primary);
     app.register_asset_source(
         "library",
         AssetSourceBuilder::platform_default(&root.to_string_lossy(), None),
     )
-    .insert_resource(bevy::winit::WinitSettings::game())
-    .insert_resource(crate::run_log::RunLog::open().expect("Create the game run log"))
-    .add_plugins(
-        plugins
-            .set(bevy::log::LogPlugin {
-                custom_layer: crate::run_log::layer,
-                ..default()
-            })
-            .set(AssetPlugin {
-                file_path: level.to_string_lossy().into_owned(),
-                ..default()
-            })
-            .set(bevy::render::RenderPlugin {
-                render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(
-                    settings,
-                )),
-                ..default()
-            })
-            .set(WindowPlugin {
-                primary_window: Some(primary),
-                ..default()
-            }),
+    .insert_resource(crate::run_log::RunLog::open().expect("Create the game run log"));
+    crate::window::install(
+        &mut app,
+        DefaultPlugins.build(),
+        primary,
+        level.to_string_lossy().into_owned(),
     );
+
     app
 }
 

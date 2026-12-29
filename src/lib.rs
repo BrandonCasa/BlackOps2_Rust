@@ -74,6 +74,8 @@ pub mod robots;
 pub mod rounds;
 #[cfg(not(feature = "renzora"))]
 mod run_log;
+#[cfg(not(feature = "renzora"))]
+mod window;
 #[cfg(feature = "renzora")]
 pub use renzora::{
     LevelPreview, MapGroup, OriginsPlugin, PlayerStart, SourceMesh, has_export, is_origins,
@@ -134,46 +136,15 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     });
     let mut app = App::new();
     app.insert_resource(log);
-    let mut render_settings = WgpuSettings {
-        backends: Some(bevy::render::settings::Backends::VULKAN),
-        ..default()
-    };
-    app.insert_resource(cinematics)
-        .insert_resource(bevy::winit::WinitSettings::game());
     let asset_root = options.asset_root.to_string_lossy().into_owned();
-    app.insert_resource(options).insert_resource(map);
-    let default_plugins =
-        configure_renderer(&mut app, &mut render_settings, DefaultPlugins.build());
-    app.add_plugins(
-        default_plugins
-            .disable::<bevy::audio::AudioPlugin>()
-            .set(bevy::log::LogPlugin {
-                custom_layer: run_log::layer,
-                ..default()
-            })
-            .set(AssetPlugin {
-                file_path: asset_root,
-                ..default()
-            })
-            .set(bevy::render::RenderPlugin {
-                render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(
-                    render_settings,
-                )),
-                ..default()
-            })
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: map.title().into(),
-                    mode: bevy::window::WindowMode::BorderlessFullscreen(
-                        bevy::window::MonitorSelection::Primary,
-                    ),
-                    present_mode: bevy::window::PresentMode::AutoVsync,
-                    decorations: false,
-                    resolution: bevy::window::WindowResolution::new(1920, 1080),
-                    ..default()
-                }),
-                ..default()
-            }),
+    app.insert_resource(cinematics)
+        .insert_resource(options)
+        .insert_resource(map);
+    window::install(
+        &mut app,
+        DefaultPlugins.build().disable::<bevy::audio::AudioPlugin>(),
+        window::primary(map.title()),
+        asset_root,
     );
     install_game(&mut app);
     app
