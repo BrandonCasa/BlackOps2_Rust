@@ -222,6 +222,40 @@ pub(crate) struct WeaponPlayback {
 }
 
 #[cfg(not(feature = "renzora"))]
+impl WeaponPlayback {
+    pub(crate) fn valid(&self) -> bool {
+        let finite = f32::is_finite;
+        let shot = |round: FiredRound| finite(round.elapsed) && finite(round.interval);
+        let action = match self.action {
+            WeaponAction::Ready => true,
+            WeaponAction::Equipping {
+                remaining,
+                duration,
+            }
+            | WeaponAction::Unequipping {
+                remaining,
+                duration,
+                ..
+            } => finite(remaining) && finite(duration),
+            WeaponAction::Melee { remaining, .. }
+            | WeaponAction::ShellReload { remaining, .. }
+            | WeaponAction::Reloading { remaining, .. } => finite(remaining),
+        };
+        action
+            && (0. ..=1.).contains(&self.ads)
+            && finite(self.cooldown)
+            && self.shot.is_none_or(shot)
+            && self.hands.iter().flatten().all(|hand| {
+                finite(hand.cooldown)
+                    && hand.shot.is_none_or(shot)
+                    && hand.reload.is_none_or(|r| {
+                        finite(r.duration) && finite(r.remaining) && finite(r.transfer)
+                    })
+            })
+    }
+}
+
+#[cfg(not(feature = "renzora"))]
 impl WeaponInventory {
     pub(crate) fn playback(&self) -> WeaponPlayback {
         WeaponPlayback {

@@ -5,9 +5,9 @@ use crate::{
     life::{LifeState, PlayerLethalPolicy, ResolvedDamage, Vitality},
     multiplayer::{
         combat::Control,
-        network::{Client, Event, InputBuffer, MAX_ZOMBIES_PLAYERS, Server},
+        network::{Client, Event, InputBuffer, MAX_ZOMBIES_PLAYERS, Server, valid_pose},
     },
-    origins::content::ContentId,
+    origins::{ContentId, WeaponDefinition},
     weapons::{AmmoSnapshot, WeaponPlayback},
 };
 use bevy::prelude::*;
@@ -23,6 +23,62 @@ struct Frame {
     open: BTreeSet<ContentId>,
     survivors: [Option<SurvivorFrame>; MAX_ZOMBIES_PLAYERS as usize],
     walkers: HashMap<u32, WalkerFrame>,
+}
+
+struct SurvivorUpdate<'a> {
+    state: SurvivorFrame,
+    life: Vitality,
+    weapon: Option<&'a WeaponDefinition>,
+}
+
+impl Frame {
+    // A snapshot replaces the whole scene. Resolve all four slots before
+    // advancing round state, releasing doors or removing any entities.
+    fn prepare<'a>(
+        &mut self,
+        game: &'a GameDefinition,
+    ) -> Option<[Option<SurvivorUpdate<'a>>; MAX_ZOMBIES_PLAYERS as usize]> {
+        if !self.intermission.is_finite()
+            || self.intermission < 0.
+            || self.walkers.len() > game.rounds.ordinary_cap as usize
+            || self.walkers.values().any(|w| {
+                !w.position.is_finite()
+                    || !w.rotation.is_normalized()
+                    || !w.attack.is_finite()
+                    || w.attack < 0.
+                    || Vitality::ordinary_actor(w.health, w.maximum).is_err()
+            })
+        {
+            return None;
+        }
+        let mut roster = [const { None }; MAX_ZOMBIES_PLAYERS as usize];
+        for (entry, slot) in roster.iter_mut().zip(&mut self.survivors) {
+            let Some(s) = slot.take() else { continue };
+            if !valid_pose(
+                &s.name,
+                s.position,
+                s.velocity,
+                [s.yaw, s.pitch],
+                [s.height, s.eye_height],
+            ) || !s.downed.is_finite()
+                || s.downed < 0.
+                || !s.revive.is_finite()
+                || s.revive < 0.
+                || !s.playback.valid()
+            {
+                return None;
+            }
+            *entry = Some(SurvivorUpdate {
+                life: s.life.restore()?,
+                weapon: match &s.ammo {
+                    Some(ammo) => Some(game.content.weapon(&ammo.weapon.definition)?),
+                    None => None,
+                },
+                state: s,
+            });
+        }
+        Some(roster)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,7 +177,7 @@ impl SurvivorFrame {
         }
     }
 
-    fn apply(self, s: &mut Survivor, game: &GameDefinition) {
+    fn apply(self, s: &mut Survivor, weapon: Option<&WeaponDefinition>) {
         s.name = self.name;
         s.prompt = self.prompt;
         let player = &mut s.player;
@@ -138,9 +194,7 @@ impl SurvivorFrame {
         s.downed = self.downed;
         s.revive = self.revive;
         let inventory = &mut s.inventory;
-        if let Some(ammo) = self.ammo
-            && let Some(weapon) = game.content.weapon(&ammo.weapon.definition)
-        {
+        if let (Some(ammo), Some(weapon)) = (self.ammo, weapon) {
             inventory.equip_from_menu(weapon);
             inventory.restore_received(weapon, &ammo);
             inventory.set_attachment(&weapon.id, ammo.weapon.attachment);
@@ -314,6 +368,9 @@ fn receive_frame(
     let Some(mut frame) = client.snapshot::<Frame>() else {
         return;
     };
+    let Some(mut roster) = frame.prepare(&game) else {
+        return;
+    };
     survival.round = frame.round;
     survival.remaining = frame.remaining;
     survival.intermission = frame.intermission;
@@ -324,25 +381,27 @@ fn receive_frame(
     }
     // Consume entries as we update persistent entities. Leftovers are new arrivals.
     for (entity, mut s, mut pose, mut life) in &mut players {
-        let Some(state) = frame.survivors[s.id as usize].take() else {
+        let Some(update) = roster[s.id as usize].take() else {
             commands.entity(entity).despawn();
             continue;
         };
-        if let Some(received) = state.life.restore() {
-            *life = received;
-            pose.translation = state.position;
-            state.apply(&mut s, &game);
-        }
+        *life = update.life;
+        pose.translation = update.state.position;
+        update.state.apply(&mut s, update.weapon);
     }
-    for (slot, state) in frame.survivors.into_iter().enumerate() {
-        let Some(state) = state else { continue };
-        let Some(life) = state.life.restore() else {
+    for (slot, update) in roster.into_iter().enumerate() {
+        let Some(SurvivorUpdate {
+            state,
+            life,
+            weapon,
+        }) = update
+        else {
             continue;
         };
-        let mut survivor = Survivor::new(slot as u8, state.name.clone(), &game);
+        let mut survivor = Survivor::new(slot as u8, String::new(), &game);
         let pose = Transform::from_translation(state.position);
         let input = Control::looking(state.yaw, state.pitch);
-        state.apply(&mut survivor, &game);
+        state.apply(&mut survivor, weapon);
         commands.spawn((survivor, pose, life, Input(input), Visibility::Inherited));
     }
     for (entity, mut enemy, mut pose, mut life) in &mut enemies {
@@ -426,6 +485,60 @@ mod tests {
         let bytes = serde_json::to_vec(&frame).unwrap();
         let received: Frame = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(received.open, frame.open);
+    }
+
+    #[test]
+    fn replicated_scene_is_checked_before_any_world_state_is_replaced() {
+        let game = &crate::test_support::armed_game();
+        let survivor = Survivor::new(0, "Guest".into(), game);
+        let life =
+            Vitality::human(37, 100, 1, PlayerLethalPolicy::DownWithEligibleTeammate).unwrap();
+        let mut frame = Frame::default();
+        frame.survivors[0] = Some(SurvivorFrame::capture(
+            &survivor,
+            &Transform::IDENTITY,
+            life,
+            game,
+        ));
+        frame.walkers.insert(
+            1,
+            WalkerFrame {
+                health: 10,
+                maximum: 10,
+                position: Vec3::X,
+                rotation: Quat::from_rotation_y(1.2),
+                attack: 0.5,
+            },
+        );
+        let mut packet = serde_json::to_value(&frame).unwrap();
+        let decode = |packet: &serde_json::Value| {
+            serde_json::from_value::<Frame>(packet.clone())
+                .unwrap()
+                .prepare(game)
+        };
+        let mut roster = decode(&packet).unwrap();
+        let update = roster[0].take().unwrap();
+        assert_eq!(update.life.current(), Some(37));
+        assert_eq!(update.weapon.unwrap().id.0, "weapon.c96_zm");
+        // Each one of these makes the entire update invalid, even if the
+        // rest of the entities and their damage values are well-formed.
+        for (path, invalid) in [
+            ("/walkers/1/health", serde_json::json!(11)),
+            ("/walkers/1/rotation", serde_json::json!([0., 0., 0., 0.])),
+            ("/survivors/0/life/maximum", serde_json::json!(0)),
+            ("/survivors/0/height", serde_json::json!(0.)),
+            ("/survivors/0/playback/ads", serde_json::json!(2.)),
+            (
+                "/survivors/0/ammo/weapon/definition",
+                serde_json::json!("weapon.unknown"),
+            ),
+        ] {
+            let old = std::mem::replace(packet.pointer_mut(path).unwrap(), invalid);
+            assert!(decode(&packet).is_none(), "{path}");
+            *packet.pointer_mut(path).unwrap() = old;
+        }
+        frame.survivors[0].as_mut().unwrap().velocity.x = f32::INFINITY;
+        assert!(frame.prepare(game).is_none());
     }
 
     #[test]

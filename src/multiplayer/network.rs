@@ -15,7 +15,7 @@ pub(crate) use input::InputBuffer;
 pub use lobby::{Browser, Listing, Lobby};
 pub use server::{Event, Server};
 
-use bevy::prelude::{App, IntoScheduleConfigs, Plugin, PreUpdate, ResMut, SystemSet};
+use bevy::prelude::{App, IntoScheduleConfigs, Plugin, PreUpdate, ResMut, SystemSet, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{io, time::Duration};
 
@@ -53,6 +53,20 @@ fn pump(server: Option<ResMut<Server>>, client: Option<ResMut<Client>>) {
 
 pub(super) fn valid_name(name: &str, limit: usize) -> bool {
     !name.trim().is_empty() && name.chars().count() <= limit && !name.chars().any(char::is_control)
+}
+
+pub(super) fn valid_pose(
+    name: &str,
+    position: Vec3,
+    velocity: Vec3,
+    angles: [f32; 2],
+    height: [f32; 2],
+) -> bool {
+    valid_name(name, MAX_NAME)
+        && position.is_finite()
+        && velocity.is_finite()
+        && height.into_iter().all(|h| (0.1..=2.5).contains(&h))
+        && angles.into_iter().all(f32::is_finite)
 }
 
 fn invalid(reason: &'static str) -> io::Error {
