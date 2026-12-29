@@ -20,7 +20,7 @@ use bevy::{
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::{PrepareAssetError, RenderAsset, RenderAssetPlugin, RenderAssets},
         render_resource::{
-            binding_types::{sampler, texture_2d, texture_cube, uniform_buffer},
+            binding_types::{sampler, texture_2d, uniform_buffer},
             *,
         },
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
@@ -571,6 +571,8 @@ pub(crate) struct WaterPipeline {
 
 impl WaterPipeline {
     fn new(shader: Handle<Shader>) -> Self {
+        use super::material_group::{material_layout, sampled_layout, uniform};
+        let shared = ShaderStages::VERTEX_FRAGMENT;
         Self {
             shader,
             scene_layout: BindGroupLayoutDescriptor::new(
@@ -593,22 +595,12 @@ impl WaterPipeline {
                     uniform_buffer::<NativeWorldObject>(true),
                 ),
             ),
-            material_layout: BindGroupLayoutDescriptor::new(
+            material_layout: sampled_layout(
                 "T6 water material",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        uniform_buffer::<NativeWaterConstants>(false),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_cube(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
+                shared,
+                [1, 3, 5],
+                Some(7),
+                [uniform::<NativeWaterConstants>(0, shared)],
             ),
             light_layout: BindGroupLayoutDescriptor::new(
                 "T6 water primary light",
@@ -617,16 +609,11 @@ impl WaterPipeline {
                     uniform_buffer::<WaterLightConstants>(false),
                 ),
             ),
-            cookie_layout: BindGroupLayoutDescriptor::new(
+            cookie_layout: material_layout(
                 "T6 water projected light cookie",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        uniform_buffer::<WaterLightConstants>(false),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
+                [1],
+                None,
+                [uniform::<WaterLightConstants>(0, ShaderStages::FRAGMENT)],
             ),
         }
     }

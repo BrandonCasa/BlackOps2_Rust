@@ -42,7 +42,7 @@ use bevy::{
             SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
         render_resource::{
-            binding_types::{sampler, texture_2d, texture_3d, texture_cube, uniform_buffer},
+            binding_types::{sampler, texture_2d, texture_3d, uniform_buffer},
             *,
         },
         renderer::{RenderDevice, RenderQueue},
@@ -1845,206 +1845,36 @@ impl ModelPipeline {
         projected_shader: Handle<Shader>,
         effect_shader: Handle<Shader>,
     ) -> Self {
-        let textures = BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_cube(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-            ),
-        );
-        let mapped_occlusion_entries = BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
-                (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                (3, sampler(SamplerBindingType::Filtering)),
-                (
-                    4,
-                    texture_cube(TextureSampleType::Float { filterable: true }),
-                ),
-                (5, sampler(SamplerBindingType::Filtering)),
-                (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                (7, sampler(SamplerBindingType::Filtering)),
-                (
-                    14,
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                ),
-                (15, sampler(SamplerBindingType::Filtering)),
-            ),
-        );
-        let reveal_entries = BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
-                (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                (3, sampler(SamplerBindingType::Filtering)),
-                (13, uniform_buffer::<Vec4>(false)),
-            ),
-        );
-        let flag_layouts = [false, true].map(|detail| {
-            let mut entries = BindGroupLayoutEntries::with_indices(
-                ShaderStages::FRAGMENT,
-                (
-                    (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                    (1, sampler(SamplerBindingType::Filtering)),
-                    (
-                        4,
-                        texture_cube(TextureSampleType::Float { filterable: true }),
-                    ),
-                    (5, sampler(SamplerBindingType::Filtering)),
-                    (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                    (7, sampler(SamplerBindingType::Filtering)),
-                    (8, uniform_buffer::<Vec4>(false)),
-                ),
-            )
-            .to_vec();
-            entries.push(uniform_buffer::<Vec4>(false).build(17, ShaderStages::VERTEX));
-            if detail {
-                entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (
-                            10,
-                            texture_2d(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (11, sampler(SamplerBindingType::Filtering)),
-                        (12, uniform_buffer::<Vec4>(false)),
-                    ),
-                ));
-            }
-            BindGroupLayoutDescriptor::new("native moving cloth", &entries)
-        });
-        let mut smoke_entries = Vec::with_capacity(13);
-        for binding in (0..12).step_by(2) {
-            smoke_entries.push(
-                texture_2d(TextureSampleType::Float { filterable: true })
-                    .build(binding, ShaderStages::FRAGMENT),
-            );
-            smoke_entries.push(
-                sampler(SamplerBindingType::Filtering).build(binding + 1, ShaderStages::FRAGMENT),
-            );
-        }
-        smoke_entries.push(
-            uniform_buffer::<NativeModelSmokeConstants>(false).build(13, ShaderStages::FRAGMENT),
-        );
-        let mut four_entries = textures.to_vec();
-        four_entries.push(
-            uniform_buffer::<NativeModelFourLayerConstants>(false)
-                .build(15, ShaderStages::VERTEX_FRAGMENT),
-        );
-        let mut crystal_entries = textures.to_vec();
-        crystal_entries.push(
-            uniform_buffer::<NativeModelParallaxConstants>(false).build(12, ShaderStages::FRAGMENT),
-        );
-        let falloff_entries: Vec<_> = crystal_entries
-            .iter()
-            .copied()
-            .filter(|entry| entry.binding != 6 && entry.binding != 7)
-            .collect();
-        let feather_entries: Vec<_> = falloff_entries
-            .iter()
-            .copied()
-            .filter(|entry| entry.binding != 8 && entry.binding != 9)
-            .collect();
-        let mut camo_entries = crystal_entries.clone();
-        camo_entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (
-                    10,
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                ),
-                (11, sampler(SamplerBindingType::Filtering)),
-                (14, uniform_buffer::<NativeModelCamoParameters>(false)),
-            ),
-        ));
-        let mut staff_entries = camo_entries.clone();
-        staff_entries.retain(|entry| entry.binding != 14);
-        staff_entries.push(uniform_buffer::<Vec4>(false).build(23, ShaderStages::FRAGMENT));
-        let cloth_entries: Vec<_> = textures
-            .iter()
-            .copied()
-            .filter(|entry| entry.binding != 6 && entry.binding != 7)
-            .collect();
-        let mut disc_entries = textures.to_vec();
-        disc_entries.push(
-            uniform_buffer::<NativeModelEmissiveConstants>(false).build(13, ShaderStages::FRAGMENT),
-        );
-        let mut optics_entries = textures.to_vec();
-        optics_entries.push(uniform_buffer::<Vec4>(false).build(24, ShaderStages::FRAGMENT));
-        let mut single_entries: Vec<_> = textures
-            .iter()
-            .copied()
-            .filter(|entry| matches!(entry.binding, 0 | 1 | 8 | 9))
-            .collect();
-        single_entries.push(
-            uniform_buffer::<NativeModelSingleLayerConstants>(false)
-                .build(25, ShaderStages::VERTEX_FRAGMENT),
-        );
-        let tile_layouts = [false, true].map(|specular| {
-            let mut entries = Vec::new();
-            for index in 0..if specular { 8 } else { 6 } {
-                entries.push(
-                    texture_2d(TextureSampleType::Float { filterable: true })
-                        .build(index * 2, ShaderStages::FRAGMENT),
-                );
-                entries.push(
-                    sampler(SamplerBindingType::Filtering)
-                        .build(index * 2 + 1, ShaderStages::FRAGMENT),
-                );
-            }
-            if specular {
-                entries.push(
-                    texture_cube(TextureSampleType::Float { filterable: true })
-                        .build(16, ShaderStages::FRAGMENT),
-                );
-                entries
-                    .push(sampler(SamplerBindingType::Filtering).build(17, ShaderStages::FRAGMENT));
-            }
-            entries.push(
-                uniform_buffer::<NativeModelTileConstants>(false)
-                    .build(18, ShaderStages::VERTEX_FRAGMENT),
-            );
-            BindGroupLayoutDescriptor::new("original model tile blend", &entries)
-        });
+        use super::material_group::{material_layout as material, sampled_layout, uniform};
+        let fragment = ShaderStages::FRAGMENT;
+        let shared = ShaderStages::VERTEX_FRAGMENT;
+        // Numbers are texture binding indices. The reflection
+        // probe moves between programs and may sit between two color maps.
+        let layers = [0, 2, 4, 6];
+        let cloth = [0, 2, 4];
+        let parallax = uniform::<NativeModelParallaxConstants>(12, fragment);
+        let occlusion = uniform::<Vec4>(8, fragment);
+        let detail = uniform::<Vec4>(18, fragment);
+        let wind = uniform::<Vec4>(17, ShaderStages::VERTEX);
         let effect_layouts = NativeEffectModelProgram::ALL.map(|program| {
-            let mut entries = Vec::new();
-            for index in 0..program.texture_count() as u32 {
-                entries.push(
-                    texture_2d(TextureSampleType::Float { filterable: true })
-                        .build(index * 2, ShaderStages::FRAGMENT),
-                );
-                entries.push(
-                    sampler(SamplerBindingType::Filtering)
-                        .build(index * 2 + 1, ShaderStages::FRAGMENT),
-                );
-            }
-            if program.probe() {
-                entries.push(
-                    texture_cube(TextureSampleType::Float { filterable: true })
-                        .build(28, ShaderStages::FRAGMENT),
-                );
-                entries
-                    .push(sampler(SamplerBindingType::Filtering).build(29, ShaderStages::FRAGMENT));
-            }
-            entries.push(
-                uniform_buffer::<NativeEffectModelConstants>(false)
-                    .build(31, ShaderStages::VERTEX_FRAGMENT),
-            );
-            BindGroupLayoutDescriptor::new("original source effect-model inputs", &entries)
+            material(
+                "original source effect-model inputs",
+                (0..program.texture_count() as u32).map(|i| i * 2),
+                program.probe().then_some(28),
+                [uniform::<NativeEffectModelConstants>(31, shared)],
+            )
         });
+        let tile_layouts = [false, true].map(|specular| {
+            material(
+                "original model tile blend",
+                (0..if specular { 16 } else { 12 }).step_by(2),
+                specular.then_some(16),
+                [uniform::<NativeModelTileConstants>(18, shared)],
+            )
+        });
+        let source_lit = "native source-lit model inputs";
+        let mapped = "native model occlusion/detail inputs";
+        let flag = "native moving cloth";
         Self {
             effect_shader,
             effect_layouts,
@@ -2057,16 +1887,11 @@ impl ModelPipeline {
             sonar_shader,
             objective_shader,
             projected_shader,
-            unlit_scale_layout: BindGroupLayoutDescriptor::new(
+            unlit_scale_layout: material(
                 "native unlit model color and scale",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        uniform_buffer::<Vec4>(false),
-                    ),
-                ),
+                [0],
+                None,
+                [uniform::<Vec4>(2, fragment)],
             ),
             tile_layouts,
             scene_layout: super::projectors::layout(
@@ -2096,18 +1921,11 @@ impl ModelPipeline {
                     ),
                 ),
             ),
-            sonar_material_layout: BindGroupLayoutDescriptor::new(
+            sonar_material_layout: material(
                 "native MMS authored noise and lookup",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeSonarConstants>(false)),
-                    ),
-                ),
+                [0, 2],
+                None,
+                [uniform::<NativeSonarConstants>(26, fragment)],
             ),
             sonar_view_layout: BindGroupLayoutDescriptor::new(
                 "native MMS scene and generated sonar depth",
@@ -2126,39 +1944,19 @@ impl ModelPipeline {
                     ),
                 ),
             ),
-            ui3d_material_layout: BindGroupLayoutDescriptor::new(
+            ui3d_material_layout: material(
                 "native UI3D reticle authored noise",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeReticleConstants>(false)),
-                    ),
-                ),
+                [0],
+                None,
+                [uniform::<NativeReticleConstants>(26, fragment)],
             ),
-            ui3d_view_layout: BindGroupLayoutDescriptor::new(
-                "native UI3D generated window5",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
-            reticle_material_layout: BindGroupLayoutDescriptor::new(
+            ui3d_view_layout: material("native UI3D generated window5", [0], None, []),
+            reticle_material_layout: sampled_layout(
                 "native reticle material",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeReticleConstants>(false)),
-                    ),
-                ),
+                shared,
+                [0, 2],
+                None,
+                [uniform::<NativeReticleConstants>(26, shared)],
             ),
             object_layout: BindGroupLayoutDescriptor::new(
                 "native model object",
@@ -2177,280 +1975,165 @@ impl ModelPipeline {
                     ),
                 ),
             ),
-            material_layout: BindGroupLayoutDescriptor::new(
-                "native model textures",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_cube(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
-            detail_material_layout: BindGroupLayoutDescriptor::new(
+            material_layout: material("native model textures", [0, 2], Some(4), []),
+            detail_material_layout: material(
                 "native model detail normal",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (
-                            10,
-                            texture_2d(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (11, sampler(SamplerBindingType::Filtering)),
-                        (12, uniform_buffer::<Vec4>(false)),
-                    ),
-                ),
+                [0, 2, 10],
+                None,
+                [uniform::<Vec4>(12, fragment)],
             ),
-            diffuse_material_layout: BindGroupLayoutDescriptor::new(
-                "native model diffuse textures",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
-            geometric_material_layout: BindGroupLayoutDescriptor::new(
+            diffuse_material_layout: material("native model diffuse textures", [0, 2], None, []),
+            geometric_material_layout: material(
                 "native model geometric diffuse texture",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
+                [0],
+                None,
+                [],
             ),
-            objective_layout: BindGroupLayoutDescriptor::new(
+            objective_layout: material(
                 "native objective inputs",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeSourceCharacterConstants>(false)),
-                    ),
-                ),
+                [0],
+                None,
+                [uniform::<NativeSourceCharacterConstants>(26, fragment)],
             ),
-            cornea_layout: BindGroupLayoutDescriptor::new(
+            cornea_layout: sampled_layout(
                 "native cornea inputs",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeSourceCharacterConstants>(false)),
-                    ),
-                ),
+                shared,
+                [0, 2],
+                None,
+                [uniform::<NativeSourceCharacterConstants>(26, shared)],
             ),
             source_character_layouts: [0, 1, 2, 3].map(|extras| {
-                let mut entries = cloth_entries.clone();
-                entries.push(
-                    uniform_buffer::<NativeSourceCharacterConstants>(false)
-                        .build(26, ShaderStages::VERTEX_FRAGMENT),
-                );
-                for binding in [6, 10, 27].into_iter().take(extras) {
-                    entries.push(
-                        texture_2d(TextureSampleType::Float { filterable: true })
-                            .build(binding, ShaderStages::FRAGMENT),
-                    );
-                    entries.push(
-                        sampler(SamplerBindingType::Filtering)
-                            .build(binding + 1, ShaderStages::FRAGMENT),
-                    );
-                }
-                BindGroupLayoutDescriptor::new("native source character material", &entries)
-            }),
-            source_lit_layouts: [0, 1, 2].map(|kind| {
-                let mut entries = BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (
-                            4,
-                            texture_cube(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (5, sampler(SamplerBindingType::Filtering)),
-                        (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (7, sampler(SamplerBindingType::Filtering)),
-                        (8, uniform_buffer::<Vec4>(false)),
-                    ),
+                material(
+                    "native source character material",
+                    cloth
+                        .into_iter()
+                        .chain([6, 10, 27].into_iter().take(extras)),
+                    Some(8),
+                    [uniform::<NativeSourceCharacterConstants>(26, shared)],
                 )
-                .to_vec();
-                if kind != 0 {
-                    entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                        ShaderStages::FRAGMENT,
-                        (
-                            (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                            (3, sampler(SamplerBindingType::Filtering)),
-                        ),
-                    ));
-                }
-                if kind == 2 {
-                    entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                        ShaderStages::FRAGMENT,
-                        (
-                            (
-                                10,
-                                texture_2d(TextureSampleType::Float { filterable: true }),
-                            ),
-                            (11, sampler(SamplerBindingType::Filtering)),
-                            (18, uniform_buffer::<Vec4>(false)),
-                        ),
-                    ));
-                }
-                BindGroupLayoutDescriptor::new("native source-lit model inputs", &entries)
             }),
-            geometric_specular_material_layout: BindGroupLayoutDescriptor::new(
+            source_lit_layouts: [
+                material(source_lit, [0, 6], Some(4), [occlusion]),
+                material(source_lit, [0, 2, 6], Some(4), [occlusion]),
+                material(source_lit, [0, 2, 6, 10], Some(4), [occlusion, detail]),
+            ],
+            geometric_specular_material_layout: material(
                 "native geometric specular textures and occlusion",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (
-                            4,
-                            texture_cube(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (5, sampler(SamplerBindingType::Filtering)),
-                        (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (7, sampler(SamplerBindingType::Filtering)),
-                        (8, uniform_buffer::<Vec4>(false)),
-                    ),
-                ),
+                [0, 6],
+                Some(4),
+                [occlusion],
             ),
-            mapped_occlusion_layouts: [false, true].map(|detail| {
-                let mut entries = mapped_occlusion_entries.to_vec();
-                if detail {
-                    entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                        ShaderStages::FRAGMENT,
-                        (
-                            (
-                                10,
-                                texture_2d(TextureSampleType::Float { filterable: true }),
-                            ),
-                            (11, sampler(SamplerBindingType::Filtering)),
-                            (18, uniform_buffer::<Vec4>(false)),
-                        ),
-                    ));
-                }
-                BindGroupLayoutDescriptor::new("native model occlusion/detail inputs", &entries)
-            }),
-            flag_layouts,
-            canopy_layout: BindGroupLayoutDescriptor::new(
+            mapped_occlusion_layouts: [
+                material(mapped, [0, 2, 6, 14], Some(4), []),
+                material(mapped, [0, 2, 6, 10, 14], Some(4), [detail]),
+            ],
+            flag_layouts: [
+                material(flag, [0, 6], Some(4), [occlusion, wind]),
+                material(
+                    flag,
+                    [0, 2, 6, 10],
+                    Some(4),
+                    [occlusion, wind, uniform::<Vec4>(12, fragment)],
+                ),
+            ],
+            canopy_layout: sampled_layout(
                 "native canopy",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (16, uniform_buffer::<NativeModelCanopyConstants>(false)),
-                    ),
-                ),
+                shared,
+                [0],
+                None,
+                [uniform::<NativeModelCanopyConstants>(16, shared)],
             ),
-            reveal_layout: BindGroupLayoutDescriptor::new("model alpha reveal", &reveal_entries),
-            specular_material_layout: BindGroupLayoutDescriptor::new(
+            reveal_layout: material(
+                "model alpha reveal",
+                [0, 2],
+                None,
+                [uniform::<Vec4>(13, fragment)],
+            ),
+            specular_material_layout: material(
                 "native model explicit specular textures and occlusion",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_cube(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        uniform_buffer::<Vec4>(false),
-                    ),
-                ),
+                [0, 2, 6],
+                Some(4),
+                [occlusion],
             ),
-            four_layer_layout: BindGroupLayoutDescriptor::new(
+            four_layer_layout: material(
                 "native four-layer model",
-                &four_entries,
+                layers,
+                Some(8),
+                [uniform::<NativeModelFourLayerConstants>(15, shared)],
             ),
-            smoke_material_layout: BindGroupLayoutDescriptor::new(
+            smoke_material_layout: material(
                 "original smoke pillar inputs",
-                &smoke_entries,
+                [0, 2, 4, 6, 8, 10],
+                None,
+                [uniform::<NativeModelSmokeConstants>(13, fragment)],
             ),
-            feather_material_layout: BindGroupLayoutDescriptor::new(
-                "native plinth layers",
-                &feather_entries,
-            ),
-            falloff_material_layout: BindGroupLayoutDescriptor::new(
+            feather_material_layout: material("native plinth layers", cloth, None, [parallax]),
+            falloff_material_layout: material(
                 "native three-layer falloff",
-                &falloff_entries,
+                cloth,
+                Some(8),
+                [parallax],
             ),
-            crystal_material_layout: BindGroupLayoutDescriptor::new(
+            crystal_material_layout: material(
                 "native crystal original three layers",
-                &crystal_entries,
+                layers,
+                Some(8),
+                [parallax],
             ),
-            optics_material_layout: BindGroupLayoutDescriptor::new(
+            optics_material_layout: material(
                 "native optic lens",
-                &optics_entries,
+                layers,
+                Some(8),
+                [uniform::<Vec4>(24, fragment)],
             ),
-            single_layer_layout: BindGroupLayoutDescriptor::new(
+            single_layer_layout: material(
                 "native single parallax layer",
-                &single_entries,
+                [0],
+                Some(8),
+                [uniform::<NativeModelSingleLayerConstants>(25, shared)],
             ),
-            staff_material_layout: BindGroupLayoutDescriptor::new(
+            staff_material_layout: material(
                 "native staff charge layers",
-                &staff_entries,
+                [0, 2, 4, 6, 10],
+                Some(8),
+                [parallax, uniform::<Vec4>(23, fragment)],
             ),
-            camo_material_layout: BindGroupLayoutDescriptor::new(
+            camo_material_layout: material(
                 "native selected weapon camo original three layers",
-                &camo_entries,
+                [0, 2, 4, 6, 10],
+                Some(8),
+                [parallax, uniform::<NativeModelCamoParameters>(14, fragment)],
             ),
-            flicker_layout: {
-                let mut entries = textures.to_vec();
-                entries.push(
-                    uniform_buffer::<NativeFlickerConstants>(false)
-                        .build(20, ShaderStages::FRAGMENT),
-                );
-                BindGroupLayoutDescriptor::new("native emissive flicker inputs", &entries)
-            },
-            clan_tag_layout: {
-                let mut entries = cloth_entries.clone();
-                entries.push(
-                    uniform_buffer::<NativeClanTagConstants>(false)
-                        .build(19, ShaderStages::FRAGMENT),
-                );
-                BindGroupLayoutDescriptor::new("native clan tag atlas inputs", &entries)
-            },
-            cloth_reveal_layout: {
-                let mut entries = textures.to_vec();
-                entries.push(
-                    uniform_buffer::<NativeClothRevealConstants>(false)
-                        .build(22, ShaderStages::FRAGMENT),
-                );
-                BindGroupLayoutDescriptor::new("native cloth reveal inputs", &entries)
-            },
-            phong_controls_layout: {
-                let mut entries = cloth_entries.clone();
-                entries.push(uniform_buffer::<Vec4>(false).build(21, ShaderStages::FRAGMENT));
-                BindGroupLayoutDescriptor::new("native Phong material controls", &entries)
-            },
-            cloth_material_layout: BindGroupLayoutDescriptor::new(
-                "native character cloth inputs",
-                &cloth_entries,
+            flicker_layout: material(
+                "native emissive flicker inputs",
+                layers,
+                Some(8),
+                [uniform::<NativeFlickerConstants>(20, fragment)],
             ),
-            disc_material_layout: BindGroupLayoutDescriptor::new(
+            clan_tag_layout: material(
+                "native clan tag atlas inputs",
+                cloth,
+                Some(8),
+                [uniform::<NativeClanTagConstants>(19, fragment)],
+            ),
+            cloth_reveal_layout: material(
+                "native cloth reveal inputs",
+                layers,
+                Some(8),
+                [uniform::<NativeClothRevealConstants>(22, fragment)],
+            ),
+            phong_controls_layout: material(
+                "native Phong material controls",
+                cloth,
+                Some(8),
+                [uniform::<Vec4>(21, fragment)],
+            ),
+            cloth_material_layout: material("native character cloth inputs", cloth, Some(8), []),
+            disc_material_layout: material(
                 "native crypt disc emissive tomb inputs",
-                &disc_entries,
+                layers,
+                Some(8),
+                [uniform::<NativeModelEmissiveConstants>(13, fragment)],
             ),
             lighting_layout: BindGroupLayoutDescriptor::new(
                 "native model lighting atlas",

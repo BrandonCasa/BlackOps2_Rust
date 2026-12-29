@@ -1,12 +1,5 @@
 //! Bindings shared by map-local BSP and model programs.
-use bevy::{
-    mesh::VertexBufferLayout,
-    prelude::*,
-    render::render_resource::{
-        binding_types::{sampler, texture_2d, texture_cube, uniform_buffer},
-        *,
-    },
-};
+use bevy::{mesh::VertexBufferLayout, prelude::*, render::render_resource::*};
 use serde::Deserialize;
 use std::sync::OnceLock;
 
@@ -107,23 +100,16 @@ impl Layout {
         let cube = self.probe || self.material_cube;
         let index = usize::from(planar) * 2 + usize::from(cube);
         LAYOUTS[index].get_or_init(|| {
-            let mut entries = Vec::new();
-            let filterable = TextureSampleType::Float { filterable: true };
-            let textures = u32::from(planar);
-            for i in 0..textures + u32::from(cube) {
-                let image = if i == textures {
-                    texture_cube(filterable)
-                } else {
-                    texture_2d(filterable)
-                };
-                entries.push(image.build(i * 2, ShaderStages::FRAGMENT));
-                entries.push(
-                    sampler(SamplerBindingType::Filtering).build(i * 2 + 1, ShaderStages::FRAGMENT),
-                );
-            }
-            entries
-                .push(uniform_buffer::<Constants>(false).build(24, ShaderStages::VERTEX_FRAGMENT));
-            BindGroupLayoutDescriptor::new("map source material", &entries)
+            let end = u32::from(planar) * 2;
+            super::material_group::material_layout(
+                "map source material",
+                (0..end).step_by(2),
+                cube.then_some(end),
+                [super::material_group::uniform::<Constants>(
+                    24,
+                    ShaderStages::VERTEX_FRAGMENT,
+                )],
+            )
         })
     }
 }

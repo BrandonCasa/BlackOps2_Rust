@@ -553,21 +553,14 @@ impl EffectPipeline {
         cloud_shader: Handle<Shader>,
         source_shader: Handle<Shader>,
     ) -> Self {
+        use super::material_group::{material_layout, sampled_layout, uniform};
+        let shared = ShaderStages::VERTEX_FRAGMENT;
         let scene_layouts = [false, true].map(effect_scene_layout);
         Self {
             shader,
             cloud_shader,
             source_shader,
-            resolved_layout: BindGroupLayoutDescriptor::new(
-                "native resolved post-sun image",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
+            resolved_layout: material_layout("native resolved post-sun image", [0], None, []),
             scene_layouts,
             object_layout: BindGroupLayoutDescriptor::new(
                 "native effect transform",
@@ -583,29 +576,14 @@ impl EffectPipeline {
                     uniform_buffer::<NativeCloudObject>(true),
                 ),
             ),
-            material_layout: BindGroupLayoutDescriptor::new(
+            material_layout: sampled_layout(
                 "native effect material",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        uniform_buffer::<NativeEffectConstants>(false),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
+                shared,
+                [0, 3],
+                None,
+                [uniform::<NativeEffectConstants>(2, shared)],
             ),
-            cloud_material_layout: BindGroupLayoutDescriptor::new(
-                "native cloud material",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
+            cloud_material_layout: material_layout("native cloud material", [0], None, []),
         }
     }
 }
