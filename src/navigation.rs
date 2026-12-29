@@ -347,12 +347,11 @@ impl Navigation {
         let blocked: Vec<_> = clips
             .flat_map(|(pose, shape)| self.paths_through(pose, shape))
             .collect();
-        if !blocked.is_empty() {
-            self.replace_blocked_paths(owner, Some(blocked));
-        }
+        self.replace_blocked_paths(owner, Some(blocked));
     }
 
     fn replace_blocked_paths(&mut self, owner: Entity, blocked: Option<Vec<(usize, usize)>>) {
+        let blocked = blocked.filter(|paths| !paths.is_empty());
         if self.blocked_paths.get(&owner) == blocked.as_ref() {
             return;
         }
@@ -458,6 +457,9 @@ impl Navigation {
     }
 
     fn node_order(&self) -> &[usize] {
+        if self.nodes.is_empty() {
+            return &[];
+        }
         self.nodes_by_x.get_or_init(|| {
             // Elevator-local nodes form isolated paths in the moving car. Their
             // rest positions can be closer than the lobby floor on Die Rise.
@@ -1707,20 +1709,21 @@ impl Navigation {
     }
 }
 
-pub(crate) fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
-    if !access.is_changed() {
+pub(crate) fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>, mut seen: Local<u32>) {
+    // A prop can cut off a walker spawn without anyone changing zones.
+    if access.is_changed() {
+        nav.invalidate();
+    } else if *seen == nav.revision || nav.walker_incoming.is_empty() {
         return;
     }
-    nav.invalidate();
-    nav.admissions = nav
-        .spawns
-        .iter()
-        .enumerate()
-        .filter(|(_, spawn)| {
-            access.active.contains(&spawn.zone) && access.reachable.contains(&spawn.zone)
-        })
-        .map(|(index, _)| index)
-        .collect();
+    *seen = nav.revision;
+    let nav = &mut *nav;
+    nav.admissions.clear();
+    nav.admissions
+        .extend(nav.spawns.iter().enumerate().filter_map(|(i, spawn)| {
+            (access.active.contains(&spawn.zone) && access.reachable.contains(&spawn.zone))
+                .then_some(i)
+        }));
     nav.reachable_spawns(&access);
 }
 
@@ -1819,4 +1822,80 @@ fn routes_can_leave_church_stairs_and_the_closed_bunker_door() {
     access.open.insert(door);
     nav.invalidate();
     assert_eq!(nav.nearest(inside, &access, true), Some(2472));
+}
+
+#[test]
+fn moving_a_clip_refreshes_spawn_reachability_without_a_zone_change() {
+    // Walkers can mill around the alley, but its only exit crosses the prop.
+    let alley = ZoneId("zone.alley".into());
+    let room = ZoneId("zone.room".into());
+    let mut access = ZoneAccess::default();
+    access.reachable.extend([alley.clone(), room.clone()]);
+    access.active.clone_from(&access.reachable);
+    access.occupied.insert(room.clone());
+    let mut nav = Navigation::default();
+    assert!(nav.node_order().is_empty());
+    for (point, zone) in [
+        (Vec3::ZERO, alley.clone()),
+        (Vec3::NEG_X * 4., alley.clone()),
+        (Vec3::X * 4., room),
+    ] {
+        nav.nodes.push(Node {
+            point,
+            zone,
+            native: None,
+            exterior: false,
+        });
+    }
+    let edge = |to, same_zone| Edge {
+        to,
+        same_zone,
+        chamber_blocked: false,
+        prop_blocked: false,
+        traversal: Traversal::Walk,
+        animation: None,
+        blockers: vec![],
+        cost: 4.,
+        native: None,
+    };
+    nav.edges = vec![
+        vec![edge(1, true), edge(2, false)],
+        vec![edge(0, true)],
+        vec![],
+    ];
+    nav.index_approaches(true);
+    nav.spawns.push(Admission {
+        position: Vec3::ZERO,
+        zone: alley,
+        source: "alley".into(),
+        rising: true,
+        find_flesh: true,
+        yaw: 0.,
+        desired_origin: None,
+    });
+    let mut world = World::new();
+    let owner = world.spawn_empty().id();
+    world.insert_resource(nav);
+    world.insert_resource(access);
+    let mut schedule = Schedule::default();
+    schedule.add_systems(refresh);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().admissions, [0]);
+    let shape = Collider::cuboid(0.5, 2., 2.);
+    for (x, available) in [(2., false), (20., true), (2., false)] {
+        let pose = Transform::from_xyz(x, 0.8, 0.);
+        world
+            .resource_mut::<Navigation>()
+            .block_clips(owner, std::iter::once((&pose, &shape)));
+        schedule.run(&mut world);
+        let nav = world.resource::<Navigation>();
+        assert_eq!(nav.admissions.contains(&0), available);
+        assert_eq!(
+            nav.direct_allowed(Vec3::ZERO, Vec3::X * 4., world.resource::<ZoneAccess>()),
+            available
+        );
+    }
+    world.resource_mut::<Navigation>().connect_paths(owner);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().admissions, [0]);
 }
