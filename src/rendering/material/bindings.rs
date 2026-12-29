@@ -5,6 +5,8 @@ use bevy::{
 };
 use serde::Deserialize;
 
+pub(crate) type MaterialTexture = (Handle<Image>, SamplerDescriptor<'static>);
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TextureDefinition {
@@ -119,7 +121,7 @@ impl<'a> Slot<'a> {
         textures: &[TextureDefinition],
         server: &AssetServer,
         semantic: Option<&str>,
-    ) -> Result<(Handle<Image>, SamplerDescriptor<'static>), String> {
+    ) -> Result<MaterialTexture, String> {
         let name = self.name();
         let mut values = textures
             .iter()

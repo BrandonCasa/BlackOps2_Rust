@@ -95,21 +95,18 @@ impl PackMaterials {
         let NativeModelMaterial::Camo3Layer {
             textures,
             weapon_normal_map,
-            weapon_normal_sampler,
             weapon_param6,
             ..
         } = &mut material
         else {
             unreachable!("Pack-a-Punch material selection")
         };
-        textures.reflection_probe = probe;
+        textures.reflection_probe.0 = probe;
         if normal {
-            (*weapon_normal_map, *weapon_normal_sampler) =
-                original.texture(server, "normalMap", "normalMap")?;
+            *weapon_normal_map = original.texture(server, "normalMap", "normalMap")?;
         }
         if specular {
-            (textures.layer3_map, textures.layer3_sampler) =
-                original.texture(server, "specularMap", "specularMap")?;
+            textures.layer3_map = original.texture(server, "specularMap", "specularMap")?;
         }
         params.w += 10.;
         *weapon_param6 = params;

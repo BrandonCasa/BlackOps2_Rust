@@ -1,6 +1,8 @@
 mod bindings;
 mod state;
-pub(crate) use bindings::{ConstantBinding, ConstantDefinition, Slot, TextureDefinition};
+pub(crate) use bindings::{
+    ConstantBinding, ConstantDefinition, MaterialTexture, Slot, TextureDefinition,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -247,14 +249,14 @@ impl MaterialDefinition {
                 let image = lightmap
                     .clone()
                     .ok_or_else(|| format!("Missing {family} directional lightmap"))?;
-                textures.push((image, code_sampler(MipmapFilterMode::Nearest)));
+                textures.push(directional(image));
                 continue;
             }
             textures.push(Slot::shader(name).texture(&self.textures, server, None)?);
         }
         layout.textures = textures.len() as u8;
         if layout.probe {
-            textures.push((probe, code_sampler(MipmapFilterMode::Linear)));
+            textures.push(reflection(probe));
         }
         let shader = server.load(format!("shaders/{family}.wesl"));
         Ok((
@@ -275,8 +277,7 @@ impl MaterialDefinition {
         probe: Handle<Image>,
     ) -> Result<(super::native_model::NativeModelMaterial, NativeWorldState), String> {
         use super::native_model::{
-            NativeModelColorTexture, NativeModelDiffuseTextures, NativeModelMaterial,
-            NativeModelTextures,
+            NativeModelDiffuseTextures, NativeModelMaterial, NativeModelTextures,
         };
         let bind = || {
             let family = self.technique_set();
@@ -302,8 +303,7 @@ impl MaterialDefinition {
                     }
                     _ => NativeModelUnlitProgram::ViewmodelOpaque,
                 };
-                let (color_map, color_sampler) =
-                    self.hashed_texture(server, "Color_Map", "colorMap")?;
+                let color_map = self.hashed_texture(server, "Color_Map", "colorMap")?;
                 let alpha = if matches!(
                     program,
                     NativeModelUnlitProgram::ViewmodelSqrtAlpha
@@ -315,10 +315,7 @@ impl MaterialDefinition {
                 };
                 return Ok((
                     NativeModelMaterial::Unlit {
-                        base: NativeModelColorTexture {
-                            color_map,
-                            color_sampler,
-                        },
+                        base: color_map,
                         program,
                         scale_rgb: self.hashed_constant("Emissive_Amount")?,
                     },
@@ -501,8 +498,7 @@ impl MaterialDefinition {
                             self.hashed_texture(server, "Specular_Color_Map", "specularMap")?,
                             self.hashed_texture(server, "Specular_Gloss_Map", "colorMap")?,
                         ],
-                        probe,
-                        probe_sampler: code_sampler(MipmapFilterMode::Linear),
+                        probe: reflection(probe),
                         controls: Vec4::new(
                             self.hashed_constant("Specular_Amount")?.x,
                             self.hashed_constant("Reflection_Amount")?.x,
@@ -522,8 +518,7 @@ impl MaterialDefinition {
                 return Ok((
                     NativeModelMaterial::SingleLayer {
                         layer: self.texture(server, "Layer1Map", "colorMap")?,
-                        probe,
-                        probe_sampler: code_sampler(MipmapFilterMode::Linear),
+                        probe: reflection(probe),
                         constants: super::native_model::NativeModelSingleLayerConstants {
                             source: [
                                 Vec4::new(scale.x, scale.y, offset.x, offset.y),
@@ -1214,32 +1209,24 @@ impl MaterialDefinition {
                         program,
                         textures,
                         constants,
-                        probe: program
-                            .probe()
-                            .then_some((probe, code_sampler(MipmapFilterMode::Linear))),
+                        probe: program.probe().then(|| reflection(probe)),
                     },
                     self.state_bits_for(slot, alpha_test)?,
                 ));
             }
             if family == "mc_sw4_3d_player_icon_jef08712" {
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "NormalDetailMap", "normalMap")?;
-                let (specular_map, specular_sampler) =
-                    self.hashed_texture(server, "Specular_Map", "specularMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let normal_map = self.texture(server, "NormalDetailMap", "normalMap")?;
+                let specular_map = self.hashed_texture(server, "Specular_Map", "specularMap")?;
                 return Ok((
                     NativeModelMaterial::TransparentPhong {
                         player_icon: true,
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular_map,
-                        specular_sampler,
                         controls: Vec4::new(
                             self.constant("ReflectionAmount")?.x,
                             self.hashed_constant("Specular_Amount")?.x,
@@ -1251,28 +1238,19 @@ impl MaterialDefinition {
                 ));
             }
             if family == "mc_sw4_3d_phong_simple_emissive_flicker_9j5f25q3" {
-                let (color_map, color_sampler) =
-                    self.hashed_texture(server, "DiffuseAndGloss", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
-                let (flicker_map, flicker_sampler) =
-                    self.hashed_texture(server, "FlickerMap", "colorMap")?;
-                let (emissive_map, emissive_sampler) =
-                    self.hashed_texture(server, "EmissiveMap", "colorMap")?;
+                let color_map = self.hashed_texture(server, "DiffuseAndGloss", "colorMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let flicker_map = self.hashed_texture(server, "FlickerMap", "colorMap")?;
+                let emissive_map = self.hashed_texture(server, "EmissiveMap", "colorMap")?;
                 return Ok((
                     NativeModelMaterial::Flicker {
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         flicker_map,
-                        flicker_sampler,
                         emissive_map,
-                        emissive_sampler,
                         constants: super::native_model::NativeFlickerConstants {
                             controls: Vec4::new(
                                 self.constant("hdrAmount")?.x,
@@ -1292,11 +1270,9 @@ impl MaterialDefinition {
                 ));
             }
             if family == "mc_sw4_3d_clan_tag_fq631zzu" {
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap", "normalMap")?;
-                let (detail_map, detail_sampler) =
-                    self.texture(server, "NormalDetailMap", "normalMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap", "normalMap")?;
+                let detail_map = self.texture(server, "NormalDetailMap", "normalMap")?;
                 let size = self.constant("Char_Size")?;
                 let constants = super::native_model::NativeClanTagConstants {
                     controls: Vec4::new(
@@ -1317,14 +1293,10 @@ impl MaterialDefinition {
                     NativeModelMaterial::ClanTag {
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         detail_map,
-                        detail_sampler,
                         constants,
                     },
                     self.world_state("gt0")?,
@@ -1338,12 +1310,9 @@ impl MaterialDefinition {
                         self.camera_region
                     ));
                 }
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 return Ok((
-                    NativeModelMaterial::ZombieEyes(NativeModelColorTexture {
-                        color_map,
-                        color_sampler,
-                    }),
+                    NativeModelMaterial::ZombieEyes(color_map),
                     self.state_bits_for(3, "disabled")?,
                 ));
             }
@@ -1371,8 +1340,7 @@ impl MaterialDefinition {
                             self.hashed_texture(server, "Micro1SpecularAndGloss", "specularMap")?,
                             self.hashed_texture(server, "Micro2SpecularAndGloss", "specularMap")?,
                         ],
-                        probe,
-                        probe_sampler: code_sampler(MipmapFilterMode::Linear),
+                        probe: reflection(probe),
                     })
                 } else {
                     None
@@ -1407,18 +1375,23 @@ impl MaterialDefinition {
                 use super::native_model::{
                     NativeModelParallaxConstants, NativeModelThreeLayerTextures,
                 };
-                let (normal_map, normal_sampler) = Slot::Hashed("CamoNormalMap", 132570893)
-                    .texture(&self.textures, server, Some("normalMap"))?;
-                let (layer1_map, layer1_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (layer2_map, layer2_sampler) =
-                    self.texture(server, "SpecularAndGloss", "colorMap")?;
-                let (layer3_map, layer3_sampler) = Slot::Hashed("WeaponSpecularMap", 199096721)
-                    .texture(&self.textures, server, Some("color2Map"))?;
-                let (weapon_normal_map, weapon_normal_sampler) = Slot::Hashed(
-                    "WeaponNormalMap",
-                    1002983661,
-                )
-                .texture(&self.textures, server, Some("color1Map"))?;
+                let normal_map = Slot::Hashed("CamoNormalMap", 132570893).texture(
+                    &self.textures,
+                    server,
+                    Some("normalMap"),
+                )?;
+                let layer1_map = self.texture(server, "colorMap", "colorMap")?;
+                let layer2_map = self.texture(server, "SpecularAndGloss", "colorMap")?;
+                let layer3_map = Slot::Hashed("WeaponSpecularMap", 199096721).texture(
+                    &self.textures,
+                    server,
+                    Some("color2Map"),
+                )?;
+                let weapon_normal_map = Slot::Hashed("WeaponNormalMap", 1002983661).texture(
+                    &self.textures,
+                    server,
+                    Some("color1Map"),
+                )?;
                 let mut source = [Vec4::ZERO; 11];
                 source[0].x = self.constant("ReflectionAmount")?.x;
                 source[0].y = self.constant("SpecularAmount")?.x;
@@ -1427,19 +1400,13 @@ impl MaterialDefinition {
                     NativeModelMaterial::Camo3Layer {
                         textures: NativeModelThreeLayerTextures {
                             normal_map,
-                            normal_sampler,
                             layer1_map,
-                            layer1_sampler,
                             layer2_map,
-                            layer2_sampler,
                             layer3_map,
-                            layer3_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         constants: NativeModelParallaxConstants { source },
                         weapon_normal_map,
-                        weapon_normal_sampler,
                         weapon_param6: Vec4::ZERO,
                         metal: true,
                     },
@@ -1638,8 +1605,7 @@ impl MaterialDefinition {
                                 self.texture(server, "Layer2Map", "colorMap")?,
                                 self.texture(server, "Layer3Map", "colorMap")?,
                             ],
-                            probe,
-                            probe_sampler: code_sampler(MipmapFilterMode::Linear),
+                            probe: reflection(probe),
                             constants,
                             vertex_lit: family.starts_with("mlv_"),
                             program: if no_falloff {
@@ -1656,28 +1622,19 @@ impl MaterialDefinition {
                     ));
                 }
                 if staff {
-                    let (normal_map, normal_sampler) =
-                        self.texture(server, "normalMap", "normalMap")?;
-                    let (layer1_map, layer1_sampler) =
-                        self.texture(server, "Layer1Map", "colorMap")?;
-                    let (layer2_map, layer2_sampler) =
-                        self.texture(server, "Layer2Map", "colorMap")?;
-                    let (layer3_map, layer3_sampler) =
-                        self.hashed_texture(server, "Layer3MapOn", "colorMap")?;
+                    let normal_map = self.texture(server, "normalMap", "normalMap")?;
+                    let layer1_map = self.texture(server, "Layer1Map", "colorMap")?;
+                    let layer2_map = self.texture(server, "Layer2Map", "colorMap")?;
+                    let layer3_map = self.hashed_texture(server, "Layer3MapOn", "colorMap")?;
                     let off = self.hashed_texture(server, "Layer3Map_Off", "colorMap")?;
                     return Ok((
                         NativeModelMaterial::Staff3Layer {
                             textures: NativeModelThreeLayerTextures {
                                 normal_map,
-                                normal_sampler,
                                 layer1_map,
-                                layer1_sampler,
                                 layer2_map,
-                                layer2_sampler,
                                 layer3_map,
-                                layer3_sampler,
-                                reflection_probe: probe,
-                                reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                                reflection_probe: reflection(probe),
                             },
                             off,
                             constants,
@@ -1686,59 +1643,47 @@ impl MaterialDefinition {
                         state,
                     ));
                 }
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap", "normalMap")?;
-                let (layer1_map, layer1_sampler) = self.texture(server, "Layer1Map", "colorMap")?;
-                let (layer2_map, layer2_sampler) = self.texture(server, "Layer2Map", "colorMap")?;
-                let (layer3_map, layer3_sampler) = if camo {
+                let normal_map = self.texture(server, "normalMap", "normalMap")?;
+                let layer1_map = self.texture(server, "Layer1Map", "colorMap")?;
+                let layer2_map = self.texture(server, "Layer2Map", "colorMap")?;
+                let layer3_map = if camo {
                     self.hashed_texture(server, "Layer3Map_Off", "colorMap")?
                 } else {
                     self.texture(server, "Layer3Map", "colorMap")?
                 };
                 let textures = NativeModelThreeLayerTextures {
                     normal_map,
-                    normal_sampler,
                     layer1_map,
-                    layer1_sampler,
                     layer2_map,
-                    layer2_sampler,
                     layer3_map,
-                    layer3_sampler,
-                    reflection_probe: probe,
-                    reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                    reflection_probe: reflection(probe),
                 };
-                let material = if camo {
-                    let (weapon_normal_map, weapon_normal_sampler) = Slot::Hashed(
-                        "WeaponNormalMap",
-                        1002983661,
-                    )
-                    .texture(&self.textures, server, Some("color1Map"))?;
-                    NativeModelMaterial::Camo3Layer {
-                        textures,
-                        constants,
-                        weapon_normal_map,
-                        weapon_normal_sampler,
-                        weapon_param6: Vec4::ZERO,
-                        metal: false,
-                    }
-                } else {
-                    NativeModelMaterial::Crystal3Layer {
-                        vertex_lit: family.starts_with("mlv_"),
-                        constants,
-                        textures,
-                    }
-                };
+                let material =
+                    if camo {
+                        let weapon_normal_map = Slot::Hashed("WeaponNormalMap", 1002983661)
+                            .texture(&self.textures, server, Some("color1Map"))?;
+                        NativeModelMaterial::Camo3Layer {
+                            textures,
+                            constants,
+                            weapon_normal_map,
+                            weapon_param6: Vec4::ZERO,
+                            metal: false,
+                        }
+                    } else {
+                        NativeModelMaterial::Crystal3Layer {
+                            vertex_lit: family.starts_with("mlv_"),
+                            constants,
+                            textures,
+                        }
+                    };
                 return Ok((material, state));
             }
             if matches!(
                 family,
                 "mc_unlitdecalblend_multiply_34w7q3jw" | "mc_unlitdecalblend_add_fzw1z66f"
             ) {
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let base = NativeModelColorTexture {
-                    color_map,
-                    color_sampler,
-                };
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let base = color_map;
                 return Ok((
                     if family == "mc_unlitdecalblend_add_fzw1z66f" {
                         NativeModelMaterial::DecalAdd(base)
@@ -1771,7 +1716,7 @@ impl MaterialDefinition {
                         "disabled"
                     },
                 )?;
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 let scale_rgb = if program == NativeModelUnlitProgram::Multiply {
                     Vec4::ZERO
                 } else {
@@ -1779,10 +1724,7 @@ impl MaterialDefinition {
                 };
                 return Ok((
                     NativeModelMaterial::Unlit {
-                        base: NativeModelColorTexture {
-                            color_map,
-                            color_sampler,
-                        },
+                        base: color_map,
                         program,
                         scale_rgb,
                     },
@@ -1794,21 +1736,16 @@ impl MaterialDefinition {
                 "mc_lit_sm_r0c0d0n0_33ffej1u" | "mlv_lit_sm_r0c0d0n0_w65788j0"
             ) {
                 let state = self.lit_state()?;
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap", "normalMap")?;
-                let (detail_map, detail_sampler) =
-                    self.texture(server, "detailMap", "normalMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap", "normalMap")?;
+                let detail_map = self.texture(server, "detailMap", "normalMap")?;
                 return Ok((
                     NativeModelMaterial::DetailDiffuse {
                         base: NativeModelDiffuseTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
                         },
                         detail_map,
-                        detail_sampler,
                         detail_scale: self.constant("detailScale")?,
                         vertex_lit: family.starts_with("mlv_"),
                     },
@@ -1945,8 +1882,7 @@ impl MaterialDefinition {
                 return Ok((
                     NativeModelMaterial::FourLayers {
                         layers,
-                        probe,
-                        probe_sampler: code_sampler(MipmapFilterMode::Linear),
+                        probe: reflection(probe),
                         constants,
                         vertex_lit: family.starts_with("mlv_"),
                         fog,
@@ -1955,25 +1891,18 @@ impl MaterialDefinition {
                 ));
             }
             if family == "mc_sw4_3d_viewmodel_transparent_z9z0z75f" {
-                let (color_map, color_sampler) =
-                    self.hashed_texture(server, "Color_Map", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "SpecularAndGloss", "specularMap")?;
+                let color_map = self.hashed_texture(server, "Color_Map", "colorMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let specular_map = self.texture(server, "SpecularAndGloss", "specularMap")?;
                 return Ok((
                     NativeModelMaterial::TransparentPhong {
                         player_icon: false,
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular_map,
-                        specular_sampler,
                         controls: Vec4::new(
                             self.hashed_constant("Reflection_Amount")?.x,
                             self.hashed_constant("Specular_Amount")?.x,
@@ -1989,14 +1918,10 @@ impl MaterialDefinition {
                 "mc_sw4_3d_char_cloth_reveal2_9z738w66" | "mc_sw4_3d_char_cloth_reveal2_727ej010"
             ) {
                 use super::native_model::NativeClothRevealConstants;
-                let (color_map, color_sampler) =
-                    self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "SpecularAndGloss", "specularMap")?;
-                let (temporal_map, temporal_sampler) =
-                    self.hashed_texture(server, "Temporal_Map", "colorMap")?;
+                let color_map = self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let specular_map = self.texture(server, "SpecularAndGloss", "specularMap")?;
+                let temporal_map = self.hashed_texture(server, "Temporal_Map", "colorMap")?;
                 let edge1 = self.hashed_constant("State_1_Leading_Edge_Color")?;
                 let edge2 = self.hashed_constant("State_2_Leading_Edge_Color")?;
                 let alter1 = self.hashed_constant("State_1_Alteration")?;
@@ -2006,16 +1931,11 @@ impl MaterialDefinition {
                     NativeModelMaterial::ClothReveal {
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular_map,
-                        specular_sampler,
                         temporal_map,
-                        temporal_sampler,
                         alpha_test,
                         constants: NativeClothRevealConstants {
                             source: [
@@ -2041,7 +1961,7 @@ impl MaterialDefinition {
                 if self.camera_region != "emissiveOpaque" {
                     return Err("Objective requires original emissiveOpaque region".into());
                 }
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 let mut source = [Vec4::ZERO; 5];
                 source[0] = self.constant("colorObjMin")?;
                 source[1] = self.constant("colorObjMax")?;
@@ -2053,22 +1973,16 @@ impl MaterialDefinition {
                 );
                 return Ok((
                     NativeModelMaterial::Objective {
-                        base: NativeModelColorTexture {
-                            color_map,
-                            color_sampler,
-                        },
+                        base: color_map,
                         constants: NativeSourceCharacterConstants { source },
                     },
                     self.state_bits_for(2, "disabled")?,
                 ));
             }
             if family == "mc_projecteddecal_27zq5445" {
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 return Ok((
-                    NativeModelMaterial::ProjectedDecal(NativeModelColorTexture {
-                        color_map,
-                        color_sampler,
-                    }),
+                    NativeModelMaterial::ProjectedDecal(color_map),
                     self.world_state("gt0")?,
                 ));
             }
@@ -2111,9 +2025,8 @@ impl MaterialDefinition {
             ) {
                 use super::native_model::{NativeSourceCharacterConstants, SourceCharacterProgram};
                 let cutout = family == "mc_sw4_3d_phong_emissive_fritz_76q5wqjw";
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let speed = self.constant("SparkleSpeed")?;
                 let mut source = [Vec4::ZERO; 5];
                 source[0] = Vec4::new(
@@ -2139,11 +2052,8 @@ impl MaterialDefinition {
                         program: SourceCharacterProgram::Fritz { cutout },
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular: self.texture(server, "SpecularAndGloss", "specularMap")?,
                         emission: Some(self.hashed_texture(server, "Glow_Map", "colorMap")?),
@@ -2165,13 +2075,12 @@ impl MaterialDefinition {
                 } else {
                     SourceCharacterProgram::Glass
                 };
-                let (color_map, color_sampler) = if ember {
+                let color_map = if ember {
                     self.hashed_texture(server, "Diffuse_Map", "colorMap")?
                 } else {
                     self.texture(server, "colorMap", "colorMap")?
                 };
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let mut source = [Vec4::ZERO; 5];
                 let (emission, temporal, reveal) = if ember {
                     source[0] = Vec4::new(
@@ -2209,11 +2118,8 @@ impl MaterialDefinition {
                         program,
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular: self.texture(server, "SpecularAndGloss", "specularMap")?,
                         emission,
@@ -2262,13 +2168,12 @@ impl MaterialDefinition {
                     }
                     _ => self.lit_state()?,
                 };
-                let (color_map, color_sampler) = if program == SourceCharacterProgram::Hair {
+                let color_map = if program == SourceCharacterProgram::Hair {
                     self.texture(server, "colorMap", "colorMap")?
                 } else {
                     self.hashed_texture(server, "Diffuse_Map", "colorMap")?
                 };
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let emission = if matches!(
                     program,
                     SourceCharacterProgram::Hair | SourceCharacterProgram::Skin { .. }
@@ -2341,11 +2246,8 @@ impl MaterialDefinition {
                         program,
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular: self.texture(server, "SpecularAndGloss", "specularMap")?,
                         emission,
@@ -2357,24 +2259,17 @@ impl MaterialDefinition {
                 ));
             }
             if family == "mc_sw4_3d_char_cloth_4z8fq5wu" {
-                let (color_map, color_sampler) =
-                    self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "SpecularAndGloss", "specularMap")?;
+                let color_map = self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let specular_map = self.texture(server, "SpecularAndGloss", "specularMap")?;
                 return Ok((
                     NativeModelMaterial::Cloth {
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular_map,
-                        specular_sampler,
                     },
                     self.lit_state()?,
                 ));
@@ -2402,13 +2297,10 @@ impl MaterialDefinition {
                 } else {
                     self.lit_state()?
                 };
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "SpecularAndGloss", "specularMap")?;
-                let (glow_map, glow_sampler) =
-                    self.hashed_texture(server, "Glow_Map", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let specular_map = self.texture(server, "SpecularAndGloss", "specularMap")?;
+                let glow_map = self.hashed_texture(server, "Glow_Map", "colorMap")?;
                 let constants = NativeModelEmissiveConstants {
                     controls: Vec4::new(
                         self.constant("ReflectionAmount")?.x,
@@ -2451,16 +2343,11 @@ impl MaterialDefinition {
                         vertex_lit: family == "mlv_sw4_3d_phong_emissive_alcatraz_w1q1w09e",
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular_map,
-                        specular_sampler,
                         glow_map,
-                        glow_sampler,
                         constants,
                     },
                     state,
@@ -2534,15 +2421,11 @@ impl MaterialDefinition {
                     self.world_state("gt0")?
                 };
                 let detail = if detailed {
-                    let (normal_map, normal_sampler) =
-                        self.texture(server, "normalMap", "normalMap")?;
-                    let (detail_map, detail_sampler) =
-                        self.texture(server, "detailMap", "normalMap")?;
+                    let normal_map = self.texture(server, "normalMap", "normalMap")?;
+                    let detail_map = self.texture(server, "detailMap", "normalMap")?;
                     Some(super::native_model::NativeModelFlagDetail {
                         normal_map,
-                        normal_sampler,
                         detail_map,
-                        detail_sampler,
                         scale: self.constant("detailScale")?,
                     })
                 } else {
@@ -2553,7 +2436,7 @@ impl MaterialDefinition {
                         textures: [
                             self.texture(server, "colorMap", "colorMap")?,
                             self.texture(server, "specularMap", "specularMap")?,
-                            (probe, code_sampler(MipmapFilterMode::Linear)),
+                            reflection(probe),
                         ],
                         detail,
                         occlusion_amount: self.constant("occlusionAmount")?,
@@ -2577,14 +2460,11 @@ impl MaterialDefinition {
                 } else {
                     self.lit_state_with_alpha("ge128")?
                 };
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 return Ok((
                     NativeModelMaterial::Canopy {
                         quasi,
-                        base: NativeModelColorTexture {
-                            color_map,
-                            color_sampler,
-                        },
+                        base: color_map,
                         constants: super::native_model::NativeModelCanopyConstants {
                             lighting: self.constant("treeCanopyLightingParms")?,
                             tint: self.constant("colorTint")?,
@@ -2597,34 +2477,25 @@ impl MaterialDefinition {
                 family,
                 "mc_lit_sm_r0c0n0s0o0_3z86zq2z" | "mc_lit_sm_r0c0n0s0o0_909j993q"
             ) {
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap", "normalMap")?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap", "specularMap")?;
-                let (occlusion_map, occlusion_sampler) =
-                    self.texture(server, "occlusionMap", "occlusionMap")?;
-                let (map, sampler) = self.texture(server, "colorDetailMap", "color10Map")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap", "normalMap")?;
+                let specular_map = self.texture(server, "specularMap", "specularMap")?;
+                let occlusion_map = self.texture(server, "occlusionMap", "occlusionMap")?;
+                let map = self.texture(server, "colorDetailMap", "color10Map")?;
                 return Ok((
                     NativeModelMaterial::MappedOcclusion {
                         detail: Some(super::native_model::NativeWeaponDetail {
                             map,
-                            sampler,
                             parameters: Vec4::ZERO,
                             hero_lighting: family == "mc_lit_sm_r0c0n0s0o0_909j993q",
                         }),
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular_map,
-                        specular_sampler,
                         occlusion_map,
-                        occlusion_sampler,
                     },
                     self.lit_state()?,
                 ));
@@ -2634,38 +2505,28 @@ impl MaterialDefinition {
                 "mc_lit_sm_b0c0n0s0o0_jf00fe4q" | "mc_lit_sm_b0c0n0v0_3559e8jj"
             ) {
                 let state = self.world_state("gt0")?;
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap", "normalMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap", "normalMap")?;
                 let material = if family == "mc_lit_sm_b0c0n0v0_3559e8jj" {
                     NativeModelMaterial::RevealDiffuse {
                         base: NativeModelDiffuseTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
                         },
                         reveal: self.constant("alphaRevealParms")?,
                     }
                 } else {
-                    let (specular_map, specular_sampler) =
-                        self.texture(server, "specularMap", "specularMap")?;
-                    let (occlusion_map, occlusion_sampler) =
-                        self.texture(server, "occlusionMap", "occlusionMap")?;
+                    let specular_map = self.texture(server, "specularMap", "specularMap")?;
+                    let occlusion_map = self.texture(server, "occlusionMap", "occlusionMap")?;
                     NativeModelMaterial::MappedOcclusion {
                         detail: None,
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular_map,
-                        specular_sampler,
                         occlusion_map,
-                        occlusion_sampler,
                     }
                 };
                 return Ok((material, state));
@@ -2699,7 +2560,7 @@ impl MaterialDefinition {
                     }
                     _ => self.lit_state()?,
                 };
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 let normal = if program == SourceLitProgram::GeometricHero {
                     None
                 } else {
@@ -2717,13 +2578,10 @@ impl MaterialDefinition {
                 return Ok((
                     NativeModelMaterial::SourceLit {
                         program,
-                        color: NativeModelColorTexture {
-                            color_map,
-                            color_sampler,
-                        },
+                        color: color_map,
                         normal,
                         specular: self.texture(server, "specularMap", "specularMap")?,
-                        probe: (probe, code_sampler(MipmapFilterMode::Linear)),
+                        probe: reflection(probe),
                         detail,
                         occlusion: self.constant("occlusionAmount")?,
                         detail_parameters: if matches!(
@@ -2747,27 +2605,21 @@ impl MaterialDefinition {
             ) {
                 let state = self.world_state("gt0")?;
                 let vertex_lit = family.starts_with("mlv_");
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 let material = if matches!(
                     family,
                     "mc_lit_sm_b0c0_fw0jf955" | "mlv_lit_sm_b0c0_50077370"
                 ) {
                     NativeModelMaterial::GeometricDiffuse {
-                        base: NativeModelColorTexture {
-                            color_map,
-                            color_sampler,
-                        },
+                        base: color_map,
                         program: super::native_model::GeometricProgram::Blended(vertex_lit),
                     }
                 } else {
-                    let (normal_map, normal_sampler) =
-                        self.texture(server, "normalMap", "normalMap")?;
+                    let normal_map = self.texture(server, "normalMap", "normalMap")?;
                     NativeModelMaterial::BlendedDiffuse(
                         NativeModelDiffuseTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
                         },
                         vertex_lit,
                     )
@@ -2786,19 +2638,13 @@ impl MaterialDefinition {
                 } else {
                     self.lit_state()?
                 };
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap", "specularMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let specular_map = self.texture(server, "specularMap", "specularMap")?;
                 return Ok((
                     NativeModelMaterial::GeometricSpecular {
-                        base: NativeModelColorTexture {
-                            color_map,
-                            color_sampler,
-                        },
+                        base: color_map,
                         specular_map,
-                        specular_sampler,
-                        reflection_probe: probe,
-                        reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                        reflection_probe: reflection(probe),
                         occlusion_amount: self.constant("occlusionAmount")?,
                         vertex_lit: family.starts_with("mlv_"),
                         transparent,
@@ -2811,11 +2657,9 @@ impl MaterialDefinition {
                 "mc_lit_sm_b0c0n0s0_91j5z9q9" | "mc_lit_sm_b0c0n0s0_21fz2e61"
             ) {
                 let state = self.world_state("gt0")?;
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap", "normalMap")?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap", "specularMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap", "normalMap")?;
+                let specular_map = self.texture(server, "specularMap", "specularMap")?;
                 return Ok((
                     NativeModelMaterial::NormalSpecular {
                         program: super::native_model::NormalSpecularProgram::Blended {
@@ -2823,14 +2667,10 @@ impl MaterialDefinition {
                         },
                         base: NativeModelTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            reflection_probe: reflection(probe),
                         },
                         specular_map,
-                        specular_sampler,
                         occlusion_amount: self.constant("occlusionAmount")?,
                     },
                     state,
@@ -2872,7 +2712,7 @@ impl MaterialDefinition {
             // Cutout models can occupy a later camera region while retaining
             // the same alpha test and depth writes as the opaque pass.
             let state = self.world_state(alpha_test)?;
-            let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+            let color_map = self.texture(server, "colorMap", "colorMap")?;
             if matches!(
                 family,
                 "mc_lit_sm_r0c0_77e21qq8"
@@ -2884,10 +2724,7 @@ impl MaterialDefinition {
                 use super::native_model::GeometricProgram;
                 return Ok((
                     NativeModelMaterial::GeometricDiffuse {
-                        base: NativeModelColorTexture {
-                            color_map,
-                            color_sampler,
-                        },
+                        base: color_map,
                         program: match family {
                             "mlv_lit_sm_r0c0_j60qqj0e" => GeometricProgram::VertexLit,
                             "mc_lit_sm_t0c0_90wz6fe2" => GeometricProgram::AlphaTest,
@@ -2900,7 +2737,7 @@ impl MaterialDefinition {
                     state,
                 ));
             }
-            let (normal_map, normal_sampler) = self.texture(server, "normalMap", "normalMap")?;
+            let normal_map = self.texture(server, "normalMap", "normalMap")?;
             if matches!(
                 family,
                 "mc_lit_sm_r0c0n0_2z223015"
@@ -2909,9 +2746,7 @@ impl MaterialDefinition {
             ) {
                 let textures = NativeModelDiffuseTextures {
                     color_map,
-                    color_sampler,
                     normal_map,
-                    normal_sampler,
                 };
                 return Ok((
                     if family == "mc_lit_sm_t0c0n0_9qf6e4qj" {
@@ -2927,11 +2762,8 @@ impl MaterialDefinition {
             }
             let base = NativeModelTextures {
                 color_map,
-                color_sampler,
                 normal_map,
-                normal_sampler,
-                reflection_probe: probe,
-                reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                reflection_probe: reflection(probe),
             };
             let material = match family {
                 "mc_lit_sm_r0c0n0x0_q361191u" => NativeModelMaterial::ImplicitSpecular(base),
@@ -2944,8 +2776,7 @@ impl MaterialDefinition {
                 | "mc_lit_sm_t0c0n0s0_47jq982j"
                 | "mlv_lit_sm_r0c0n0s0_wqqj839w"
                 | "mlv_lit_sm_t0c0n0s0_9jfj95q5" => {
-                    let (specular_map, specular_sampler) =
-                        self.texture(server, "specularMap", "specularMap")?;
+                    let specular_map = self.texture(server, "specularMap", "specularMap")?;
                     let occlusion_amount = self.constant("occlusionAmount")?;
                     if matches!(
                         family,
@@ -2955,7 +2786,6 @@ impl MaterialDefinition {
                             vertex_lit: family.starts_with("mlv_"),
                             base,
                             specular_map,
-                            specular_sampler,
                             occlusion_amount,
                         }
                     } else {
@@ -2969,7 +2799,6 @@ impl MaterialDefinition {
                             },
                             base,
                             specular_map,
-                            specular_sampler,
                             occlusion_amount,
                         }
                     }
@@ -3050,11 +2879,10 @@ impl MaterialDefinition {
             };
             if family == "wpc_sw4_3d_unlit_1layer_8691j77q" {
                 let state = self.world_state("gt0")?;
-                let (color_map, color_sampler) = self.texture(server, "Layer1Map", "colorMap")?;
+                let color_map = self.texture(server, "Layer1Map", "colorMap")?;
                 return Ok((
                     NativeWorldMaterial::Wallbuy {
                         color_map,
-                        color_sampler,
                         constants: self.parallax_layer(1, self.constant("hdrAmount")?.x)?,
                     },
                     state,
@@ -3090,7 +2918,7 @@ impl MaterialDefinition {
                     return Err(format!("Expected {region} for {family}"));
                 }
                 let state = self.state_bits_for(3, "disabled")?;
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 let scale_rgb = match program {
                     NativeUnlitProgram::Replace | NativeUnlitProgram::Add => {
                         Some(self.constant("scaleRGB")?)
@@ -3101,7 +2929,6 @@ impl MaterialDefinition {
                     NativeWorldMaterial::Unlit {
                         program,
                         color_map,
-                        color_sampler,
                         scale_rgb,
                     },
                     state,
@@ -3114,31 +2941,21 @@ impl MaterialDefinition {
             })?;
             if family == "wpc_sw4_3d_burning_embers_nuketown_74j6971w" {
                 let state = self.world_state("gt0")?;
-                let (color_map, color_sampler) =
-                    self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
-                let (super_map, super_sampler) =
-                    self.hashed_texture(server, "Embers_Super_Map", "colorMap")?;
-                let (ember_map, ember_sampler) =
-                    self.hashed_texture(server, "Ember_Map", "colorMap")?;
+                let color_map = self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
+                let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
+                let super_map = self.hashed_texture(server, "Embers_Super_Map", "colorMap")?;
+                let ember_map = self.hashed_texture(server, "Ember_Map", "colorMap")?;
                 let direction = self.hashed_constant("Ember_Direction")?;
                 return Ok((
                     NativeWorldMaterial::Ember {
                         base: NativeWorldTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
-                            lightmap_secondary: lightmap,
-                            lightmap_sampler: code_sampler(MipmapFilterMode::Nearest),
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                            lightmap_secondary: directional(lightmap),
+                            reflection_probe: reflection(probe),
                         },
                         super_map,
-                        super_sampler,
                         ember_map,
-                        ember_sampler,
                         constants: super::native::NativeEmberConstants {
                             scale_direction_max: Vec4::new(
                                 self.constant("Ember_Scale")?.x,
@@ -3159,15 +2976,12 @@ impl MaterialDefinition {
             }
             if family == "wpc_lit_sm_r0c0x0_5j63fj97" {
                 let state = self.world_state("disabled")?;
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 return Ok((
                     NativeWorldMaterial::GeometricGloss {
                         color_map,
-                        color_sampler,
-                        lightmap_secondary: lightmap,
-                        lightmap_sampler: code_sampler(MipmapFilterMode::Nearest),
-                        reflection_probe: probe,
-                        reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                        lightmap_secondary: directional(lightmap),
+                        reflection_probe: reflection(probe),
                     },
                     state,
                 ));
@@ -3181,13 +2995,11 @@ impl MaterialDefinition {
                 } else {
                     "gt0"
                 })?;
-                let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let color_map = self.texture(server, "colorMap", "colorMap")?;
                 return Ok((
                     NativeWorldMaterial::GeometricDiffuse {
                         color_map,
-                        color_sampler,
-                        lightmap_secondary: lightmap,
-                        lightmap_sampler: code_sampler(MipmapFilterMode::Nearest),
+                        lightmap_secondary: directional(lightmap),
                     },
                     state,
                 ));
@@ -3264,7 +3076,7 @@ impl MaterialDefinition {
                 | "lit_sm_r0c0n0_b1c1n1v1" => Some(self.constant("alphaRevealParms1")?),
                 _ => None,
             };
-            let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
+            let color_map = self.texture(server, "colorMap", "colorMap")?;
             if matches!(
                 family,
                 "wpc_lit_sm_r0c0s0_qfqz7850"
@@ -3272,32 +3084,22 @@ impl MaterialDefinition {
                     | "wc_lit_sm_b0c0s0_12947e33"
                     | "lit_sm_r0c0s0_b1c1"
             ) {
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap", "specularMap")?;
+                let specular_map = self.texture(server, "specularMap", "specularMap")?;
                 let base = NativeWorldGeometricSpecularTextures {
                     color_map,
-                    color_sampler,
                     specular_map,
-                    specular_sampler,
-                    lightmap_secondary: lightmap,
-                    lightmap_sampler: code_sampler(MipmapFilterMode::Nearest),
-                    reflection_probe: probe,
-                    reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                    lightmap_secondary: directional(lightmap),
+                    reflection_probe: reflection(probe),
                 };
                 let material = if family == "lit_sm_r0c0s0_b1c1" {
-                    let (color_map, color_sampler) =
-                        self.texture(server, "colorMap1", "colorMap")?;
-                    NativeWorldMaterial::GeometricLayered {
-                        base,
-                        color_map,
-                        color_sampler,
-                    }
+                    let color_map = self.texture(server, "colorMap1", "colorMap")?;
+                    NativeWorldMaterial::GeometricLayered { base, color_map }
                 } else {
                     NativeWorldMaterial::GeometricSpecular(base)
                 };
                 return Ok((material, state));
             }
-            let (normal_map, normal_sampler) = self.texture(server, "normalMap", "normalMap")?;
+            let normal_map = self.texture(server, "normalMap", "normalMap")?;
             if matches!(
                 family,
                 "wpc_lit_sm_r0c0n0_80fe30wz"
@@ -3314,33 +3116,24 @@ impl MaterialDefinition {
             ) {
                 let base = NativeWorldDiffuseTextures {
                     color_map,
-                    color_sampler,
                     normal_map,
-                    normal_sampler,
-                    lightmap_secondary: lightmap,
-                    lightmap_sampler: code_sampler(MipmapFilterMode::Nearest),
+                    lightmap_secondary: directional(lightmap),
                 };
                 if matches!(
                     family,
                     "lit_sm_r0c0n0_b1c1n1_m2c2" | "lit_sm_r0c0n0_b1c1n1v1_m2c2"
                 ) {
-                    let (color_map, color_sampler) =
-                        self.texture(server, "colorMap1", "colorMap")?;
-                    let (normal_map, normal_sampler) =
-                        self.texture(server, "normalMap1", "normalMap")?;
-                    let (color_map2, color_sampler2) =
-                        self.texture(server, "colorMap2", "colorMap")?;
+                    let color_map = self.texture(server, "colorMap1", "colorMap")?;
+                    let normal_map = self.texture(server, "normalMap1", "normalMap")?;
+                    let color_map2 = self.texture(server, "colorMap2", "colorMap")?;
                     return Ok((
                         NativeWorldMaterial::DiffuseLayerMultiply {
                             base,
                             layer1: NativeWorldLayerTextures {
                                 color_map,
-                                color_sampler,
                                 normal_map,
-                                normal_sampler,
                             },
                             color_map2,
-                            color_sampler2,
                             alpha_reveal_parms1: if family.contains("v1") {
                                 Some(self.constant("alphaRevealParms1")?)
                             } else {
@@ -3351,8 +3144,7 @@ impl MaterialDefinition {
                     ));
                 }
                 if matches!(family, "lit_sm_r0c0n0_m1c1" | "lit_sm_r0c0n0_m1c1_m2c2") {
-                    let (color_map, color_sampler) =
-                        self.texture(server, "colorMap1", "colorMap")?;
+                    let color_map = self.texture(server, "colorMap1", "colorMap")?;
                     return Ok((
                         NativeWorldMaterial::DiffuseColorMultiply {
                             second_layer: if family == "lit_sm_r0c0n0_m1c1_m2c2" {
@@ -3362,7 +3154,6 @@ impl MaterialDefinition {
                             },
                             base,
                             color_map,
-                            color_sampler,
                         },
                         state,
                     ));
@@ -3386,14 +3177,11 @@ impl MaterialDefinition {
                     }
                     return Ok((NativeWorldMaterial::Diffuse(base), state));
                 }
-                let (color_map, color_sampler) = self.texture(server, "colorMap1", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap1", "normalMap")?;
+                let color_map = self.texture(server, "colorMap1", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap1", "normalMap")?;
                 let layer = NativeWorldLayerTextures {
                     color_map,
-                    color_sampler,
                     normal_map,
-                    normal_sampler,
                 };
                 let material = match reveal {
                     Some(alpha_reveal_parms1) => NativeWorldMaterial::DiffuseRevealLayered {
@@ -3407,22 +3195,16 @@ impl MaterialDefinition {
             }
             let base = NativeWorldTextures {
                 color_map,
-                color_sampler,
                 normal_map,
-                normal_sampler,
-                lightmap_secondary: lightmap,
-                lightmap_sampler: code_sampler(MipmapFilterMode::Nearest),
-                reflection_probe: probe,
-                reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                lightmap_secondary: directional(lightmap),
+                reflection_probe: reflection(probe),
             };
             if family == "wpc_lit_sm_b0c0n0s0v0_efz5w56f" {
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap", "specularMap")?;
+                let specular_map = self.texture(server, "specularMap", "specularMap")?;
                 return Ok((
                     NativeWorldMaterial::RevealNormalSpecular {
                         base,
                         specular_map,
-                        specular_sampler,
                         alpha_reveal_parms: self.constant("alphaRevealParms")?,
                     },
                     state,
@@ -3437,14 +3219,9 @@ impl MaterialDefinition {
                     | "wpc_lit_sm_t0c0n0s0_weef63f3"
                     | "wc_lit_sm_b0c0n0s0_w16w6e35"
             ) {
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap", "specularMap")?;
+                let specular_map = self.texture(server, "specularMap", "specularMap")?;
                 return Ok((
-                    NativeWorldMaterial::NormalSpecular {
-                        base,
-                        specular_map,
-                        specular_sampler,
-                    },
+                    NativeWorldMaterial::NormalSpecular { base, specular_map },
                     state,
                 ));
             }
@@ -3452,15 +3229,13 @@ impl MaterialDefinition {
                 family,
                 "lit_sm_r0c0n0x0_b1c1_b2c2" | "lit_sm_r0c0n0x0_a1c1_m2c2"
             ) {
-                let (color_map1, color_sampler1) = self.texture(server, "colorMap1", "colorMap")?;
-                let (color_map2, color_sampler2) = self.texture(server, "colorMap2", "colorMap")?;
+                let color_map1 = self.texture(server, "colorMap1", "colorMap")?;
+                let color_map2 = self.texture(server, "colorMap2", "colorMap")?;
                 return Ok((
                     NativeWorldMaterial::ColorOverlays {
                         base,
                         color_map1,
-                        color_sampler1,
                         color_map2,
-                        color_sampler2,
                         add_multiply: family == "lit_sm_r0c0n0x0_a1c1_m2c2",
                     },
                     state,
@@ -3468,26 +3243,22 @@ impl MaterialDefinition {
             }
             if family == "lit_sm_r0c0n0x0_b1c1n1s1v1_b2c2n2v2" {
                 let layer = |index: u8| -> Result<NativeWorldLayerTextures, String> {
-                    let (color_map, color_sampler) =
+                    let color_map =
                         self.texture(server, &format!("colorMap{index}"), "colorMap")?;
-                    let (normal_map, normal_sampler) =
+                    let normal_map =
                         self.texture(server, &format!("normalMap{index}"), "normalMap")?;
                     Ok(NativeWorldLayerTextures {
                         color_map,
-                        color_sampler,
                         normal_map,
-                        normal_sampler,
                     })
                 };
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap1", "specularMap")?;
+                let specular_map = self.texture(server, "specularMap1", "specularMap")?;
                 return Ok((
                     NativeWorldMaterial::ThreeLayerRetainedSpecular {
                         base,
                         layer1: NativeWorldSpecularLayerTextures {
                             layer: layer(1)?,
                             specular_map,
-                            specular_sampler,
                         },
                         layer2: layer(2)?,
                         alpha_reveal_parms1: self.constant("alphaRevealParms1")?,
@@ -3498,15 +3269,13 @@ impl MaterialDefinition {
             }
             if family == "lit_sm_r0c0n0x0_b1c1n1_b2c2n2" {
                 let layer = |index: u8| -> Result<NativeWorldLayerTextures, String> {
-                    let (color_map, color_sampler) =
+                    let color_map =
                         self.texture(server, &format!("colorMap{index}"), "colorMap")?;
-                    let (normal_map, normal_sampler) =
+                    let normal_map =
                         self.texture(server, &format!("normalMap{index}"), "normalMap")?;
                     Ok(NativeWorldLayerTextures {
                         color_map,
-                        color_sampler,
                         normal_map,
-                        normal_sampler,
                     })
                 };
                 return Ok((
@@ -3519,21 +3288,17 @@ impl MaterialDefinition {
                 ));
             }
             if family == "lit_sm_r0c0n0x0_b1c1n1_a2c2" {
-                let (color_map, color_sampler) = self.texture(server, "colorMap1", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap1", "normalMap")?;
-                let (color_map2, color_sampler2) = self.texture(server, "colorMap2", "colorMap")?;
+                let color_map = self.texture(server, "colorMap1", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap1", "normalMap")?;
+                let color_map2 = self.texture(server, "colorMap2", "colorMap")?;
                 return Ok((
                     NativeWorldMaterial::LayerAdd {
                         base,
                         layer1: NativeWorldLayerTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
                         },
                         color_map2,
-                        color_sampler2,
                     },
                     state,
                 ));
@@ -3544,12 +3309,10 @@ impl MaterialDefinition {
                     | "lit_sm_r0c0n0x0_b1c1n1s1v1_a2c2_m3c3"
                     | "lit_sm_r0c0n0x0_b1c1n1s1v1_a2c2"
             ) {
-                let (color_map, color_sampler) = self.texture(server, "colorMap1", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap1", "normalMap")?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap1", "specularMap")?;
-                let (color_map2, color_sampler2) = self.texture(server, "colorMap2", "colorMap")?;
+                let color_map = self.texture(server, "colorMap1", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap1", "normalMap")?;
+                let specular_map = self.texture(server, "specularMap1", "specularMap")?;
+                let color_map2 = self.texture(server, "colorMap2", "colorMap")?;
                 return Ok((
                     NativeWorldMaterial::RevealOverlay {
                         additive: family != "lit_sm_r0c0n0x0_b1c1n1s1v1_m2c2",
@@ -3562,15 +3325,11 @@ impl MaterialDefinition {
                         layer1: NativeWorldSpecularLayerTextures {
                             layer: NativeWorldLayerTextures {
                                 color_map,
-                                color_sampler,
                                 normal_map,
-                                normal_sampler,
                             },
                             specular_map,
-                            specular_sampler,
                         },
                         color_map2,
-                        color_sampler2,
                         alpha_reveal_parms1: self.constant("alphaRevealParms1")?,
                     },
                     state,
@@ -3582,20 +3341,16 @@ impl MaterialDefinition {
                     | "lit_sm_r0c0n0x0_b1c1_b2c2n2s2"
                     | "lit_sm_r0c0n0x0_b1c1_b2c2n2s2v2"
             ) {
-                let (color_map1, color_sampler1) = self.texture(server, "colorMap1", "colorMap")?;
-                let (color_map, color_sampler) = self.texture(server, "colorMap2", "colorMap")?;
-                let (normal_map, normal_sampler) =
-                    self.texture(server, "normalMap2", "normalMap")?;
+                let color_map1 = self.texture(server, "colorMap1", "colorMap")?;
+                let color_map = self.texture(server, "colorMap2", "colorMap")?;
+                let normal_map = self.texture(server, "normalMap2", "normalMap")?;
                 return Ok((
                     NativeWorldMaterial::ColorThreeLayer {
                         base,
                         color_map1,
-                        color_sampler1,
                         layer2: NativeWorldLayerTextures {
                             color_map,
-                            color_sampler,
                             normal_map,
-                            normal_sampler,
                         },
                         specular2: if family.ends_with("n2") {
                             None
@@ -3619,24 +3374,20 @@ impl MaterialDefinition {
                     | "lit_sm_r0c0n0s0_b1c1n1s1v1_b2c2n2s2v2"
             ) {
                 let layer = |index: u8| -> Result<NativeWorldLayerTextures, String> {
-                    let (color_map, color_sampler) =
+                    let color_map =
                         self.texture(server, &format!("colorMap{index}"), "colorMap")?;
-                    let (normal_map, normal_sampler) =
+                    let normal_map =
                         self.texture(server, &format!("normalMap{index}"), "normalMap")?;
                     Ok(NativeWorldLayerTextures {
                         color_map,
-                        color_sampler,
                         normal_map,
-                        normal_sampler,
                     })
                 };
                 let layer1 = layer(1)?;
-                let (specular_map, specular_sampler) =
-                    self.texture(server, "specularMap2", "specularMap")?;
+                let specular_map = self.texture(server, "specularMap2", "specularMap")?;
                 let layer2 = NativeWorldSpecularLayerTextures {
                     layer: layer(2)?,
                     specular_map,
-                    specular_sampler,
                 };
                 let alpha_reveal_parms2 = self.constant("alphaRevealParms2")?;
                 let material = match family {
@@ -3647,37 +3398,26 @@ impl MaterialDefinition {
                         alpha_reveal_parms2,
                     },
                     "lit_sm_r0c0n0s0_b1c1n1_b2c2n2s2v2" => {
-                        let (specular_map, specular_sampler) =
-                            self.texture(server, "specularMap", "specularMap")?;
+                        let specular_map = self.texture(server, "specularMap", "specularMap")?;
                         NativeWorldMaterial::BaseSpecularThreeLayerReveal {
-                            base: NativeWorldSpecularTextures {
-                                base,
-                                specular_map,
-                                specular_sampler,
-                            },
+                            base: NativeWorldSpecularTextures { base, specular_map },
                             layer1,
                             layer2,
                             alpha_reveal_parms2,
                         }
                     }
                     _ => {
-                        let (specular_map, specular_sampler) =
-                            self.texture(server, "specularMap1", "specularMap")?;
+                        let specular_map = self.texture(server, "specularMap1", "specularMap")?;
                         let layer1 = NativeWorldSpecularLayerTextures {
                             layer: layer1,
                             specular_map,
-                            specular_sampler,
                         };
                         let alpha_reveal_parms1 = self.constant("alphaRevealParms1")?;
                         if family == "lit_sm_r0c0n0s0_b1c1n1s1v1_b2c2n2s2v2" {
-                            let (specular_map, specular_sampler) =
+                            let specular_map =
                                 self.texture(server, "specularMap", "specularMap")?;
                             NativeWorldMaterial::BaseSpecularThreeLayerDoubleReveal {
-                                base: NativeWorldSpecularTextures {
-                                    base,
-                                    specular_map,
-                                    specular_sampler,
-                                },
+                                base: NativeWorldSpecularTextures { base, specular_map },
                                 layer1,
                                 layer2,
                                 alpha_reveal_parms1,
@@ -3696,16 +3436,12 @@ impl MaterialDefinition {
                 };
                 return Ok((material, state));
             }
-            let (color_map, color_sampler) = self.texture(server, "colorMap1", "colorMap")?;
+            let color_map = self.texture(server, "colorMap1", "colorMap")?;
             if matches!(
                 family,
                 "lit_sm_r0c0n0x0_m1c1" | "lit_sm_r0c0n0x0_b1c1" | "lit_sm_r0c0n0x0_a1c1"
             ) {
-                let layer = NativeWorldColorLayerTextures {
-                    base,
-                    color_map,
-                    color_sampler,
-                };
+                let layer = NativeWorldColorLayerTextures { base, color_map };
                 let material = match family {
                     "lit_sm_r0c0n0x0_m1c1" => NativeWorldMaterial::ColorMultiply(layer),
                     "lit_sm_r0c0n0x0_b1c1" => NativeWorldMaterial::ColorBlend(layer),
@@ -3714,12 +3450,10 @@ impl MaterialDefinition {
                 };
                 return Ok((material, state));
             }
-            let (normal_map, normal_sampler) = self.texture(server, "normalMap1", "normalMap")?;
+            let normal_map = self.texture(server, "normalMap1", "normalMap")?;
             let layer = NativeWorldLayerTextures {
                 color_map,
-                color_sampler,
                 normal_map,
-                normal_sampler,
             };
             let material = match (family, reveal) {
                 ("lit_sm_r0c0n0x0_b1c1n1", None) | ("lit_sm_r0c0n0x0_t1c1n1", None) => {
@@ -3737,67 +3471,49 @@ impl MaterialDefinition {
                     }
                 }
                 ("lit_sm_r0c0n0x0_b1c1n1s1", None) => {
-                    let (layer_specular_map, layer_specular_sampler) =
-                        self.texture(server, "specularMap1", "specularMap")?;
+                    let layer_specular_map = self.texture(server, "specularMap1", "specularMap")?;
                     NativeWorldMaterial::SpecularLayered {
                         base,
                         layer,
                         layer_specular_map,
-                        layer_specular_sampler,
                     }
                 }
                 ("lit_sm_r0c0n0x0_b1c1n1s1v1", Some(alpha_reveal_parms1)) => {
-                    let (layer_specular_map, layer_specular_sampler) =
-                        self.texture(server, "specularMap1", "specularMap")?;
+                    let layer_specular_map = self.texture(server, "specularMap1", "specularMap")?;
                     NativeWorldMaterial::RevealSpecularLayered {
                         base,
                         layer,
                         layer_specular_map,
-                        layer_specular_sampler,
                         alpha_reveal_parms1,
                     }
                 }
                 ("lit_sm_r0c0n0s0_b1c1n1", None) => {
-                    let (specular_map, specular_sampler) =
-                        self.texture(server, "specularMap", "specularMap")?;
+                    let specular_map = self.texture(server, "specularMap", "specularMap")?;
                     NativeWorldMaterial::BaseSpecularLayered {
-                        base: NativeWorldSpecularTextures {
-                            base,
-                            specular_map,
-                            specular_sampler,
-                        },
+                        base: NativeWorldSpecularTextures { base, specular_map },
                         layer,
                     }
                 }
                 ("lit_sm_r0c0n0s0_b1c1n1s1v1", Some(alpha_reveal_parms1)) => {
-                    let (specular_map, specular_sampler) =
-                        self.texture(server, "specularMap", "specularMap")?;
-                    let base = NativeWorldSpecularTextures {
-                        base,
-                        specular_map,
-                        specular_sampler,
-                    };
-                    let (specular_map, specular_sampler) =
-                        self.texture(server, "specularMap1", "specularMap")?;
+                    let specular_map = self.texture(server, "specularMap", "specularMap")?;
+                    let base = NativeWorldSpecularTextures { base, specular_map };
+                    let specular_map = self.texture(server, "specularMap1", "specularMap")?;
                     NativeWorldMaterial::BaseSpecularRevealLayered {
                         base,
                         layer: NativeWorldSpecularLayerTextures {
                             layer,
                             specular_map,
-                            specular_sampler,
                         },
                         alpha_reveal_parms1,
                     }
                 }
                 ("lit_sm_r0c0n0_b1c1n1s1v1", Some(alpha_reveal_parms1)) => {
-                    let (specular_map, specular_sampler) =
-                        self.texture(server, "specularMap1", "specularMap")?;
+                    let specular_map = self.texture(server, "specularMap1", "specularMap")?;
                     NativeWorldMaterial::NoBaseGlossRevealLayered {
                         base,
                         layer: NativeWorldSpecularLayerTextures {
                             layer,
                             specular_map,
-                            specular_sampler,
                         },
                         alpha_reveal_parms1,
                     }
@@ -3876,7 +3592,7 @@ impl MaterialDefinition {
         server: &AssetServer,
         name: &str,
         semantic: &str,
-    ) -> Result<(Handle<Image>, SamplerDescriptor<'static>), String> {
+    ) -> Result<MaterialTexture, String> {
         Slot::Named(name).texture(&self.textures, server, Some(semantic))
     }
 
@@ -3885,7 +3601,7 @@ impl MaterialDefinition {
         server: &AssetServer,
         name: &str,
         semantic: &str,
-    ) -> Result<(Handle<Image>, SamplerDescriptor<'static>), String> {
+    ) -> Result<MaterialTexture, String> {
         Slot::hashed(name).texture(&self.textures, server, Some(semantic))
     }
 
@@ -3915,6 +3631,14 @@ impl MaterialDefinition {
     fn hashed_constant(&self, name: &str) -> Result<Vec4, String> {
         Slot::hashed(name).constant(&self.constants)
     }
+}
+
+fn reflection(probe: Handle<Image>) -> MaterialTexture {
+    (probe, code_sampler(MipmapFilterMode::Linear))
+}
+
+fn directional(lightmap: Handle<Image>) -> MaterialTexture {
+    (lightmap, code_sampler(MipmapFilterMode::Nearest))
 }
 
 pub(crate) fn code_sampler(mipmap_filter: MipmapFilterMode) -> SamplerDescriptor<'static> {

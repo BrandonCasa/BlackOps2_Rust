@@ -1,4 +1,5 @@
 use super::animated_models::{AnimatedModel, DynamicLightingOrigin};
+use super::material::MaterialTexture;
 use super::native_effect::{
     ExtractedEffectView, NativeFxFrame, PreparedEffectView, effect_scene_layout,
 };
@@ -64,40 +65,24 @@ pub(crate) enum GeometricProgram {
 
 #[derive(Clone)]
 pub(crate) struct NativeModelTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
+    pub reflection_probe: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub(crate) struct NativeModelDiffuseTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-}
-
-#[derive(Clone)]
-pub(crate) struct NativeModelColorTexture {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub(crate) struct NativeModelThreeLayerTextures {
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub layer1_map: Handle<Image>,
-    pub layer1_sampler: SamplerDescriptor<'static>,
-    pub layer2_map: Handle<Image>,
-    pub layer2_sampler: SamplerDescriptor<'static>,
-    pub layer3_map: Handle<Image>,
-    pub layer3_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
+    pub normal_map: MaterialTexture,
+    pub layer1_map: MaterialTexture,
+    pub layer2_map: MaterialTexture,
+    pub layer3_map: MaterialTexture,
+    pub reflection_probe: MaterialTexture,
 }
 
 #[derive(Clone, Copy, ShaderType)]
@@ -109,9 +94,8 @@ pub(crate) struct NativeModelTileConstants {
 
 #[derive(Clone)]
 pub(crate) struct NativeModelTileSpecular {
-    pub layers: [(Handle<Image>, SamplerDescriptor<'static>); 2],
-    pub probe: Handle<Image>,
-    pub probe_sampler: SamplerDescriptor<'static>,
+    pub layers: [MaterialTexture; 2],
+    pub probe: MaterialTexture,
 }
 
 #[derive(Clone, Copy, ShaderType)]
@@ -255,18 +239,15 @@ pub(crate) enum NativeModelUnlitProgram {
 
 #[derive(Clone)]
 pub(crate) struct NativeWeaponDetail {
-    pub map: Handle<Image>,
-    pub sampler: SamplerDescriptor<'static>,
+    pub map: MaterialTexture,
     pub parameters: Vec4,
     pub hero_lighting: bool,
 }
 
 #[derive(Clone)]
 pub(crate) struct NativeModelFlagDetail {
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub detail_map: Handle<Image>,
-    pub detail_sampler: SamplerDescriptor<'static>,
+    pub normal_map: MaterialTexture,
+    pub detail_map: MaterialTexture,
     pub scale: Vec4,
 }
 #[derive(ShaderType)]
@@ -417,53 +398,53 @@ pub(crate) struct NativeEffectModelConstants {
 pub(crate) enum NativeModelMaterial {
     Map(Box<super::native_map::MapMaterial>),
     Objective {
-        base: NativeModelColorTexture,
+        base: MaterialTexture,
         constants: NativeSourceCharacterConstants,
     },
-    ProjectedDecal(NativeModelColorTexture),
+    ProjectedDecal(MaterialTexture),
     Cornea {
-        normal: (Handle<Image>, SamplerDescriptor<'static>),
-        mask: (Handle<Image>, SamplerDescriptor<'static>),
+        normal: MaterialTexture,
+        mask: MaterialTexture,
         constants: NativeSourceCharacterConstants,
     },
     Effect {
         program: NativeEffectModelProgram,
-        textures: Vec<(Handle<Image>, SamplerDescriptor<'static>)>,
-        probe: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        textures: Vec<MaterialTexture>,
+        probe: Option<MaterialTexture>,
         constants: NativeEffectModelConstants,
     },
     SourceCharacter {
         program: SourceCharacterProgram,
         base: NativeModelTextures,
-        specular: (Handle<Image>, SamplerDescriptor<'static>),
-        emission: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
-        mask: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
-        reveal: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        specular: MaterialTexture,
+        emission: Option<MaterialTexture>,
+        mask: Option<MaterialTexture>,
+        reveal: Option<MaterialTexture>,
         constants: NativeSourceCharacterConstants,
     },
     SourceLit {
         program: SourceLitProgram,
-        color: NativeModelColorTexture,
-        normal: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
-        specular: (Handle<Image>, SamplerDescriptor<'static>),
-        probe: (Handle<Image>, SamplerDescriptor<'static>),
-        detail: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        color: MaterialTexture,
+        normal: Option<MaterialTexture>,
+        specular: MaterialTexture,
+        probe: MaterialTexture,
+        detail: Option<MaterialTexture>,
         occlusion: Vec4,
         detail_parameters: Vec4,
     },
     SmokePillar {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 6],
+        textures: [MaterialTexture; 6],
         constants: NativeModelSmokeConstants,
     },
     Flag {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 3],
+        textures: [MaterialTexture; 3],
         detail: Option<NativeModelFlagDetail>,
         occlusion_amount: Vec4,
         params: Vec4,
     },
     Canopy {
         quasi: bool,
-        base: NativeModelColorTexture,
+        base: MaterialTexture,
         constants: NativeModelCanopyConstants,
     },
     RevealDiffuse {
@@ -473,47 +454,42 @@ pub(crate) enum NativeModelMaterial {
     MappedOcclusion {
         detail: Option<NativeWeaponDetail>,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
-        occlusion_map: Handle<Image>,
-        occlusion_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
+        occlusion_map: MaterialTexture,
     },
     Feather3Layer {
-        layers: [(Handle<Image>, SamplerDescriptor<'static>); 3],
+        layers: [MaterialTexture; 3],
         constants: NativeModelParallaxConstants,
     },
     Unlit3Layer {
-        layers: [(Handle<Image>, SamplerDescriptor<'static>); 3],
-        probe: Handle<Image>,
-        probe_sampler: SamplerDescriptor<'static>,
+        layers: [MaterialTexture; 3],
+        probe: MaterialTexture,
         constants: NativeModelParallaxConstants,
         vertex_lit: bool,
         program: Unlit3LayerProgram,
     },
     FourLayers {
-        layers: [(Handle<Image>, SamplerDescriptor<'static>); 4],
-        probe: Handle<Image>,
-        probe_sampler: SamplerDescriptor<'static>,
+        layers: [MaterialTexture; 4],
+        probe: MaterialTexture,
         constants: NativeModelFourLayerConstants,
         vertex_lit: bool,
         fog: bool,
     },
     DetailDiffuse {
         base: NativeModelDiffuseTextures,
-        detail_map: Handle<Image>,
-        detail_sampler: SamplerDescriptor<'static>,
+        detail_map: MaterialTexture,
         detail_scale: Vec4,
         vertex_lit: bool,
     },
     Unlit {
-        base: NativeModelColorTexture,
+        base: MaterialTexture,
         program: NativeModelUnlitProgram,
         scale_rgb: Vec4,
     },
-    DecalMultiply(NativeModelColorTexture),
-    DecalAdd(NativeModelColorTexture),
+    DecalMultiply(MaterialTexture),
+    DecalAdd(MaterialTexture),
     TileBlend {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 6],
+        textures: [MaterialTexture; 6],
         specular: Option<NativeModelTileSpecular>,
         constants: NativeModelTileConstants,
         vertex_lit: bool,
@@ -525,15 +501,13 @@ pub(crate) enum NativeModelMaterial {
     BlendedDiffuse(NativeModelDiffuseTextures, bool),
     AlphaDiffuse(NativeModelDiffuseTextures),
     GeometricDiffuse {
-        base: NativeModelColorTexture,
+        base: MaterialTexture,
         program: GeometricProgram,
     },
     GeometricSpecular {
-        base: NativeModelColorTexture,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
-        reflection_probe: Handle<Image>,
-        reflection_sampler: SamplerDescriptor<'static>,
+        base: MaterialTexture,
+        specular_map: MaterialTexture,
+        reflection_probe: MaterialTexture,
         occlusion_amount: Vec4,
         vertex_lit: bool,
         transparent: bool,
@@ -541,45 +515,41 @@ pub(crate) enum NativeModelMaterial {
     NormalSpecular {
         program: NormalSpecularProgram,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
         occlusion_amount: Vec4,
     },
     AlphaSpecular {
         vertex_lit: bool,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
         occlusion_amount: Vec4,
     },
     Ui3dReticle {
-        noise: (Handle<Image>, SamplerDescriptor<'static>),
+        noise: MaterialTexture,
         constants: NativeReticleConstants,
     },
     Sonar {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 2],
+        textures: [MaterialTexture; 2],
         constants: NativeSonarConstants,
     },
     Reticle {
         program: NativeReticleProgram,
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 2],
+        textures: [MaterialTexture; 2],
         constants: NativeReticleConstants,
     },
     OpticLens {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 4],
-        probe: Handle<Image>,
-        probe_sampler: SamplerDescriptor<'static>,
+        textures: [MaterialTexture; 4],
+        probe: MaterialTexture,
         controls: Vec4,
     },
     SingleLayer {
-        layer: (Handle<Image>, SamplerDescriptor<'static>),
-        probe: Handle<Image>,
-        probe_sampler: SamplerDescriptor<'static>,
+        layer: MaterialTexture,
+        probe: MaterialTexture,
         constants: NativeModelSingleLayerConstants,
     },
     Staff3Layer {
         textures: NativeModelThreeLayerTextures,
-        off: (Handle<Image>, SamplerDescriptor<'static>),
+        off: MaterialTexture,
         constants: NativeModelParallaxConstants,
         emission_on: Vec4,
     },
@@ -591,8 +561,7 @@ pub(crate) enum NativeModelMaterial {
     Camo3Layer {
         textures: NativeModelThreeLayerTextures,
         constants: NativeModelParallaxConstants,
-        weapon_normal_map: Handle<Image>,
-        weapon_normal_sampler: SamplerDescriptor<'static>,
+        weapon_normal_map: MaterialTexture,
         weapon_param6: Vec4,
         metal: bool,
     },
@@ -600,92 +569,82 @@ pub(crate) enum NativeModelMaterial {
         program: EmissiveProgram,
         vertex_lit: bool,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
-        glow_map: Handle<Image>,
-        glow_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
+        glow_map: MaterialTexture,
         constants: NativeModelEmissiveConstants,
     },
     Flicker {
         base: NativeModelTextures,
-        flicker_map: Handle<Image>,
-        flicker_sampler: SamplerDescriptor<'static>,
-        emissive_map: Handle<Image>,
-        emissive_sampler: SamplerDescriptor<'static>,
+        flicker_map: MaterialTexture,
+        emissive_map: MaterialTexture,
         constants: NativeFlickerConstants,
     },
     ClanTag {
         base: NativeModelTextures,
-        detail_map: Handle<Image>,
-        detail_sampler: SamplerDescriptor<'static>,
+        detail_map: MaterialTexture,
         constants: NativeClanTagConstants,
     },
     TransparentPhong {
         player_icon: bool,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
         controls: Vec4,
     },
     Cloth {
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
     },
     ClothReveal {
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
-        temporal_map: Handle<Image>,
-        temporal_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
+        temporal_map: MaterialTexture,
         constants: NativeClothRevealConstants,
         alpha_test: bool,
     },
-    ZombieEyes(NativeModelColorTexture),
+    ZombieEyes(MaterialTexture),
 }
 
 impl NativeModelMaterial {
     pub(crate) fn images(&self) -> impl Iterator<Item = &Handle<Image>> {
-        self.textures().map(|(_, image, _)| image)
+        self.textures().map(|(_, (image, _))| image)
     }
 
-    fn textures(&self) -> impl Iterator<Item = (u32, &Handle<Image>, &SamplerDescriptor<'static>)> {
-        let bindings = match self {
-            Self::Map(material) => material.bindings(),
-            Self::Objective { base, .. } | Self::ProjectedDecal(base) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Cornea { normal, mask, .. } => [
-                Some((0, &normal.0, &normal.1)),
-                Some((2, &mask.0, &mask.1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Effect {
+    /// Bindings are sparse and several programs put the normal map first.
+    /// Preserve source order for the raster pass and the ray tracing atlas.
+    fn textures<'a>(&'a self) -> impl Iterator<Item = (u32, &'a MaterialTexture)> {
+        use NativeModelMaterial::*;
+        // Up to eight image/sampler pairs and one reflection probe.
+        let mut bindings = [None; 9];
+        let mut free = bindings.iter_mut();
+        let mut bind = |index: u32, texture: &'a MaterialTexture| {
+            *free.next().expect("model texture binding limit") = Some((index, texture));
+        };
+        match self {
+            Map(material) => bindings = material.bindings(),
+            Objective { base, .. }
+            | ProjectedDecal(base)
+            | Canopy { base, .. }
+            | GeometricDiffuse { base, .. }
+            | Unlit { base, .. }
+            | DecalMultiply(base)
+            | DecalAdd(base)
+            | ZombieEyes(base)
+            | Ui3dReticle { noise: base, .. } => bind(0, base),
+            Cornea { normal, mask, .. } => {
+                bind(0, normal);
+                bind(2, mask);
+            }
+            Effect {
                 textures, probe, ..
-            } => std::array::from_fn(|index| {
-                if index == 8 {
-                    probe.as_ref().map(|(image, sampler)| (28, image, sampler))
-                } else {
-                    textures
-                        .get(index)
-                        .map(|(image, sampler)| (index as u32 * 2, image, sampler))
+            } => {
+                for (i, texture) in textures.iter().enumerate() {
+                    bind(i as u32 * 2, texture);
                 }
-            }),
-            Self::SourceCharacter {
+                if let Some(probe) = probe {
+                    bind(28, probe);
+                }
+            }
+            SourceCharacter {
                 base,
                 specular,
                 emission,
@@ -693,471 +652,191 @@ impl NativeModelMaterial {
                 reveal,
                 ..
             } => {
-                let mut layers = [emission, mask, reveal]
-                    .into_iter()
-                    .flatten()
-                    .zip([6, 10, 27])
-                    .map(|((image, sampler), index)| (index, image, sampler));
-                [
-                    Some((0, &base.normal_map, &base.normal_sampler)),
-                    Some((2, &base.color_map, &base.color_sampler)),
-                    Some((4, &specular.0, &specular.1)),
-                    layers.next(),
-                    Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                    layers.next(),
-                    layers.next(),
-                    None,
-                    None,
-                ]
+                bind(0, &base.normal_map);
+                bind(2, &base.color_map);
+                bind(4, specular);
+                // The first available extra map always occupies slot 6.
+                let mut layers = [emission, mask, reveal].into_iter().flatten();
+                if let Some(first) = layers.next() {
+                    bind(6, first);
+                }
+                bind(8, &base.reflection_probe);
+                for (index, layer) in [10, 27].into_iter().zip(layers) {
+                    bind(index, layer);
+                }
             }
-            Self::SourceLit {
+            SourceLit {
                 color,
                 normal,
                 specular,
                 probe,
                 detail,
                 ..
-            } => [
-                Some((0, &color.color_map, &color.color_sampler)),
-                normal.as_ref().map(|(image, sampler)| (2, image, sampler)),
-                Some((4, &probe.0, &probe.1)),
-                Some((6, &specular.0, &specular.1)),
-                detail.as_ref().map(|(image, sampler)| (10, image, sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::SmokePillar { textures, .. } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                Some((4, &textures[2].0, &textures[2].1)),
-                Some((6, &textures[3].0, &textures[3].1)),
-                Some((8, &textures[4].0, &textures[4].1)),
-                Some((10, &textures[5].0, &textures[5].1)),
-                None,
-                None,
-                None,
-            ],
-            Self::Flag {
+            } => {
+                bind(0, color);
+                if let Some(normal) = normal {
+                    bind(2, normal);
+                }
+                bind(4, probe);
+                bind(6, specular);
+                if let Some(detail) = detail {
+                    bind(10, detail);
+                }
+            }
+            SmokePillar { textures, .. } | TileBlend { textures, .. } => {
+                for (i, texture) in textures.iter().enumerate() {
+                    bind(i as u32 * 2, texture);
+                }
+                if let TileBlend {
+                    specular: Some(specular),
+                    ..
+                } = self
+                {
+                    bind(12, &specular.layers[0]);
+                    bind(14, &specular.layers[1]);
+                    bind(16, &specular.probe);
+                }
+            }
+            Flag {
                 textures, detail, ..
-            } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((6, &textures[1].0, &textures[1].1)),
-                Some((4, &textures[2].0, &textures[2].1)),
-                detail
-                    .as_ref()
-                    .map(|d| (2, &d.normal_map, &d.normal_sampler)),
-                detail
-                    .as_ref()
-                    .map(|d| (10, &d.detail_map, &d.detail_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Canopy { base, .. } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::MappedOcclusion {
-                detail,
+            } => {
+                bind(0, &textures[0]);
+                bind(6, &textures[1]);
+                bind(4, &textures[2]);
+                if let Some(detail) = detail {
+                    bind(2, &detail.normal_map);
+                    bind(10, &detail.detail_map);
+                }
+            }
+            MappedOcclusion {
+                base, specular_map, ..
+            }
+            | NormalSpecular {
+                base, specular_map, ..
+            }
+            | AlphaSpecular {
+                base, specular_map, ..
+            } => {
+                bind(0, &base.color_map);
+                bind(2, &base.normal_map);
+                bind(4, &base.reflection_probe);
+                bind(6, specular_map);
+                if let MappedOcclusion {
+                    occlusion_map,
+                    detail,
+                    ..
+                } = self
+                {
+                    bind(14, occlusion_map);
+                    if let Some(detail) = detail {
+                        bind(10, &detail.map);
+                    }
+                }
+            }
+            Feather3Layer { layers, .. } | Unlit3Layer { layers, .. } => {
+                for (i, layer) in layers.iter().enumerate() {
+                    bind(i as u32 * 2, layer);
+                }
+                if let Unlit3Layer { probe, .. } = self {
+                    bind(8, probe);
+                }
+            }
+            FourLayers { layers, probe, .. }
+            | OpticLens {
+                textures: layers,
+                probe,
+                ..
+            } => {
+                for (i, layer) in layers.iter().enumerate() {
+                    bind(i as u32 * 2, layer);
+                }
+                bind(8, probe);
+            }
+            DetailDiffuse { base, .. }
+            | RevealDiffuse { base, .. }
+            | Diffuse(base, _)
+            | BlendedDiffuse(base, _)
+            | AlphaDiffuse(base) => {
+                bind(0, &base.color_map);
+                bind(2, &base.normal_map);
+                if let DetailDiffuse { detail_map, .. } = self {
+                    bind(10, detail_map);
+                }
+            }
+            ImplicitSpecular(base) | VertexLitSpecular(base) | VertexOcclusion(base, _) => {
+                bind(0, &base.color_map);
+                bind(2, &base.normal_map);
+                bind(4, &base.reflection_probe);
+            }
+            GeometricSpecular {
                 base,
                 specular_map,
-                specular_sampler,
-                occlusion_map,
-                occlusion_sampler,
-            } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                Some((4, &base.reflection_probe, &base.reflection_sampler)),
-                Some((6, specular_map, specular_sampler)),
-                Some((14, occlusion_map, occlusion_sampler)),
-                detail
-                    .as_ref()
-                    .map(|detail| (10, &detail.map, &detail.sampler)),
-                None,
-                None,
-                None,
-            ],
-            Self::Feather3Layer { layers, .. } => [
-                Some((0, &layers[0].0, &layers[0].1)),
-                Some((2, &layers[1].0, &layers[1].1)),
-                Some((4, &layers[2].0, &layers[2].1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Unlit3Layer {
-                layers,
-                probe,
-                probe_sampler,
-                ..
-            } => [
-                Some((0, &layers[0].0, &layers[0].1)),
-                Some((2, &layers[1].0, &layers[1].1)),
-                Some((4, &layers[2].0, &layers[2].1)),
-                Some((8, probe, probe_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::FourLayers {
-                layers,
-                probe,
-                probe_sampler,
-                ..
-            } => [
-                Some((0, &layers[0].0, &layers[0].1)),
-                Some((2, &layers[1].0, &layers[1].1)),
-                Some((4, &layers[2].0, &layers[2].1)),
-                Some((6, &layers[3].0, &layers[3].1)),
-                Some((8, probe, probe_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::DetailDiffuse {
-                base,
-                detail_map,
-                detail_sampler,
-                ..
-            } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                Some((10, detail_map, detail_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Unlit { base, .. } | Self::DecalMultiply(base) | Self::DecalAdd(base) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::TileBlend {
-                textures, specular, ..
-            } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                Some((4, &textures[2].0, &textures[2].1)),
-                Some((6, &textures[3].0, &textures[3].1)),
-                Some((8, &textures[4].0, &textures[4].1)),
-                Some((10, &textures[5].0, &textures[5].1)),
-                specular
-                    .as_ref()
-                    .map(|v| (12, &v.layers[0].0, &v.layers[0].1)),
-                specular
-                    .as_ref()
-                    .map(|v| (14, &v.layers[1].0, &v.layers[1].1)),
-                specular.as_ref().map(|v| (16, &v.probe, &v.probe_sampler)),
-            ],
-            Self::ImplicitSpecular(base)
-            | Self::VertexLitSpecular(base)
-            | Self::VertexOcclusion(base, _) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                Some((4, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::RevealDiffuse { base, .. }
-            | Self::Diffuse(base, _)
-            | Self::BlendedDiffuse(base, _)
-            | Self::AlphaDiffuse(base) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::GeometricDiffuse { base, .. } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::GeometricSpecular {
-                base,
-                specular_map,
-                specular_sampler,
                 reflection_probe,
-                reflection_sampler,
                 ..
-            } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((4, reflection_probe, reflection_sampler)),
-                Some((6, specular_map, specular_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::NormalSpecular {
+            } => {
+                bind(0, base);
+                bind(4, reflection_probe);
+                bind(6, specular_map);
+            }
+            Sonar { textures, .. } | Reticle { textures, .. } => {
+                bind(0, &textures[0]);
+                bind(2, &textures[1]);
+            }
+            SingleLayer { layer, probe, .. } => {
+                bind(0, layer);
+                bind(8, probe);
+            }
+            Staff3Layer { textures, .. }
+            | Crystal3Layer { textures, .. }
+            | Camo3Layer { textures, .. } => {
+                bind(0, &textures.normal_map);
+                bind(2, &textures.layer1_map);
+                bind(4, &textures.layer2_map);
+                bind(6, &textures.layer3_map);
+                bind(8, &textures.reflection_probe);
+                match self {
+                    Staff3Layer { off, .. } => bind(10, off),
+                    Camo3Layer {
+                        weapon_normal_map, ..
+                    } => bind(10, weapon_normal_map),
+                    _ => {}
+                }
+            }
+            PhongEmissive {
+                base, specular_map, ..
+            }
+            | ClothReveal {
+                base, specular_map, ..
+            }
+            | Flicker {
                 base,
-                specular_map,
-                specular_sampler,
+                flicker_map: specular_map,
                 ..
             }
-            | Self::AlphaSpecular {
-                base,
-                specular_map,
-                specular_sampler,
-                ..
-            } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                Some((4, &base.reflection_probe, &base.reflection_sampler)),
-                Some((6, specular_map, specular_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Ui3dReticle { noise, .. } => [
-                Some((0, &noise.0, &noise.1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Sonar { textures, .. } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Reticle { textures, .. } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::OpticLens {
-                textures,
-                probe,
-                probe_sampler,
-                ..
-            } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                Some((4, &textures[2].0, &textures[2].1)),
-                Some((6, &textures[3].0, &textures[3].1)),
-                Some((8, probe, probe_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::SingleLayer {
-                layer,
-                probe,
-                probe_sampler,
-                ..
-            } => [
-                Some((0, &layer.0, &layer.1)),
-                Some((8, probe, probe_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Staff3Layer { textures, off, .. } => [
-                Some((0, &textures.normal_map, &textures.normal_sampler)),
-                Some((2, &textures.layer1_map, &textures.layer1_sampler)),
-                Some((4, &textures.layer2_map, &textures.layer2_sampler)),
-                Some((6, &textures.layer3_map, &textures.layer3_sampler)),
-                Some((8, &textures.reflection_probe, &textures.reflection_sampler)),
-                Some((10, &off.0, &off.1)),
-                None,
-                None,
-                None,
-            ],
-            Self::Crystal3Layer { textures, .. } => [
-                Some((0, &textures.normal_map, &textures.normal_sampler)),
-                Some((2, &textures.layer1_map, &textures.layer1_sampler)),
-                Some((4, &textures.layer2_map, &textures.layer2_sampler)),
-                Some((6, &textures.layer3_map, &textures.layer3_sampler)),
-                Some((8, &textures.reflection_probe, &textures.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Camo3Layer {
-                textures,
-                weapon_normal_map,
-                weapon_normal_sampler,
-                ..
-            } => [
-                Some((0, &textures.normal_map, &textures.normal_sampler)),
-                Some((2, &textures.layer1_map, &textures.layer1_sampler)),
-                Some((4, &textures.layer2_map, &textures.layer2_sampler)),
-                Some((6, &textures.layer3_map, &textures.layer3_sampler)),
-                Some((8, &textures.reflection_probe, &textures.reflection_sampler)),
-                Some((10, weapon_normal_map, weapon_normal_sampler)),
-                None,
-                None,
-                None,
-            ],
-            Self::PhongEmissive {
-                base,
-                specular_map,
-                specular_sampler,
-                glow_map,
-                glow_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, specular_map, specular_sampler)),
-                Some((6, glow_map, glow_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Flicker {
-                base,
-                flicker_map,
-                flicker_sampler,
-                emissive_map,
-                emissive_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, flicker_map, flicker_sampler)),
-                Some((6, emissive_map, emissive_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::ClanTag {
-                base,
-                detail_map,
-                detail_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, detail_map, detail_sampler)),
-                Some((4, &base.color_map, &base.color_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::ClothReveal {
-                base,
-                specular_map,
-                specular_sampler,
-                temporal_map,
-                temporal_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, specular_map, specular_sampler)),
-                Some((6, temporal_map, temporal_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Cloth {
-                base,
-                specular_map,
-                specular_sampler,
+            | Cloth { base, specular_map }
+            | TransparentPhong {
+                base, specular_map, ..
+            } => {
+                bind(0, &base.normal_map);
+                bind(2, &base.color_map);
+                bind(4, specular_map);
+                match self {
+                    PhongEmissive { glow_map, .. } => bind(6, glow_map),
+                    Flicker { emissive_map, .. } => bind(6, emissive_map),
+                    ClothReveal { temporal_map, .. } => bind(6, temporal_map),
+                    _ => {}
+                }
+                bind(8, &base.reflection_probe);
             }
-            | Self::TransparentPhong {
-                base,
-                specular_map,
-                specular_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, specular_map, specular_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::ZombieEyes(base) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-        };
+            ClanTag {
+                base, detail_map, ..
+            } => {
+                bind(0, &base.normal_map);
+                bind(2, detail_map);
+                bind(4, &base.color_map);
+                bind(8, &base.reflection_probe);
+            }
+        }
         bindings.into_iter().flatten()
     }
 
@@ -3071,7 +2750,7 @@ impl RenderAsset for PreparedModelMaterial {
         let textures: Vec<_> = source.textures().collect();
         let Some(gpu_images): Option<Vec<_>> = textures
             .iter()
-            .map(|(_, handle, _)| images.get(handle.id()))
+            .map(|(_, (handle, _))| images.get(handle.id()))
             .collect()
         else {
             drop(textures);
@@ -3079,7 +2758,7 @@ impl RenderAsset for PreparedModelMaterial {
         };
         let mut views = Vec::with_capacity(textures.len());
         let mut samplers = Vec::with_capacity(textures.len());
-        for ((binding, handle, descriptor), image) in textures.into_iter().zip(gpu_images) {
+        for ((binding, (handle, descriptor)), image) in textures.into_iter().zip(gpu_images) {
             assert!(
                 !super::is_srgb(image.texture_descriptor.format),
                 "native model binding {binding} image {:?} has {:?}; original encoded UNORM texture reads are required",

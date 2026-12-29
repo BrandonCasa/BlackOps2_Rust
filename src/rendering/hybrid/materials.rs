@@ -1,5 +1,6 @@
 use super::super::{
     native::{NativeUnlitProgram, NativeWorldMaterial, PreparedNativeMaterial},
+    native_map::MapMaterial,
     native_model::{NativeModelMaterial, PreparedModelMaterial, SourceCharacterProgram},
     native_water::{NativeWaterMaterial, PreparedWaterMaterial},
 };
@@ -48,11 +49,27 @@ impl Emission {
 }
 
 impl HitTexture {
-    pub(crate) fn world(source: &NativeWorldMaterial) -> Self {
+    fn map(material: &MapMaterial) -> Option<Self> {
+        // Probe cubes and the resolved scene are not 2D material albedo.
+        if material.layout.textures <= u8::from(material.layout.material_cube)
+            || material.resolved_slot == Some(0)
+        {
+            return None;
+        }
+        Some(Self {
+            color: material.textures.first()?.0.id(),
+            emission: None,
+        })
+    }
+
+    pub(crate) fn world(source: &NativeWorldMaterial) -> Option<Self> {
         use NativeWorldMaterial::*;
-        let color = source.images().next().expect("world base color").id();
+        if let Map(material) = source {
+            return Self::map(material);
+        }
+        let color = source.images().next()?.id();
         let emission = match source {
-            Ember { ember_map, .. } => Some(Emission::new(ember_map.id(), 6.0, false)),
+            Ember { ember_map, .. } => Some(Emission::new(ember_map.0.id(), 6.0, false)),
             Lava { .. } => Some(Emission::new(color, 1.0, false)),
             Unlit {
                 program: NativeUnlitProgram::Add,
@@ -65,26 +82,27 @@ impl HitTexture {
             )),
             _ => None,
         };
-        Self { color, emission }
+        Some(Self { color, emission })
     }
 
     pub(crate) fn model(source: &NativeModelMaterial) -> Option<Self> {
         use NativeModelMaterial::*;
         // Character, Phong and scripted models bind normals at slot zero.
         let color = match source {
+            Map(material) => return Self::map(material),
             SourceCharacter { base, .. }
             | PhongEmissive { base, .. }
             | Flicker { base, .. }
             | ClanTag { base, .. }
             | ClothReveal { base, .. }
             | Cloth { base, .. }
-            | TransparentPhong { base, .. } => base.color_map.id(),
+            | TransparentPhong { base, .. } => base.color_map.0.id(),
             Cornea { mask, .. } => mask.0.id(),
             Effect { textures, .. } => textures.first()?.0.id(),
             TileBlend { textures, .. } => textures[4].0.id(),
             Staff3Layer { textures, .. }
             | Crystal3Layer { textures, .. }
-            | Camo3Layer { textures, .. } => textures.layer1_map.id(),
+            | Camo3Layer { textures, .. } => textures.layer1_map.0.id(),
             _ => source.images().next()?.id(),
         };
         let emission = match source {
@@ -92,12 +110,16 @@ impl HitTexture {
                 glow_map,
                 constants,
                 ..
-            } => Some(Emission::new(glow_map.id(), constants.controls.z, true)),
+            } => Some(Emission::new(glow_map.0.id(), constants.controls.z, true)),
             Flicker {
                 emissive_map,
                 constants,
                 ..
-            } => Some(Emission::new(emissive_map.id(), constants.controls.x, true)),
+            } => Some(Emission::new(
+                emissive_map.0.id(),
+                constants.controls.x,
+                true,
+            )),
             SourceCharacter {
                 emission: Some((map, _)),
                 program,
@@ -361,26 +383,33 @@ fn update(
         if slot.is_some() {
             continue;
         }
-        let (texture, cutoff) = match key {
-            MaterialKey::World(id, cutoff) => (world.get(id).and_then(|m| m.hit_texture), cutoff),
-            MaterialKey::Model(id, cutoff) => (models.get(id).and_then(|m| m.hit_texture), cutoff),
-            MaterialKey::Water(id) => {
-                if water.get(id).is_some() {
-                    table.records[index] = [0u32, 0, 0, 1].map(u32::to_le_bytes);
-                    changed = true;
-                    *slot = Some((key, None));
-                    continue;
-                }
-                (None, 0)
-            }
+        // A loaded material without an albedo tile is complete. A material
+        // whose GPU resources are still arriving needs another update.
+        let ready = match key {
+            MaterialKey::World(id, cutoff) => world.get(id).map(|m| (m.hit_texture, cutoff)),
+            MaterialKey::Model(id, cutoff) => models.get(id).map(|m| (m.hit_texture, cutoff)),
+            MaterialKey::Water(id) => water.get(id).map(|_| (None, 0)),
         };
-        let Some(texture) = texture.filter(|t| {
-            images.get(t.color).is_some() && t.emission.is_none_or(|e| images.get(e.map).is_some())
-        }) else {
-            if index < scene.rigid_material_count {
-                table.ready_rigid = None;
+        let (texture, cutoff) = match ready {
+            Some((None, _)) => {
+                let water = matches!(key, MaterialKey::Water(_));
+                table.records[index] = [0, 0, 0, u32::from(water)].map(u32::to_le_bytes);
+                changed = true;
+                *slot = Some((key, None));
+                continue;
             }
-            continue;
+            Some((Some(texture), cutoff))
+                if images.get(texture.color).is_some()
+                    && texture.emission.is_none_or(|e| images.get(e.map).is_some()) =>
+            {
+                (texture, cutoff)
+            }
+            _ => {
+                if index < scene.rigid_material_count {
+                    table.ready_rigid = None;
+                }
+                continue;
+            }
         };
         let Some((tile, color)) = table.tiles.reserve(TileKey::Color(texture.color)) else {
             if index < scene.rigid_material_count {
@@ -467,4 +496,28 @@ fn update(
         let groups = TILE_SIZE / 8;
         pass.dispatch_workgroups(groups, groups, 1);
     }
+}
+
+#[test]
+fn only_material_images_can_feed_the_planar_ray_atlas() {
+    let mut map = MapMaterial {
+        layout: default(),
+        shader: default(),
+        textures: Vec::new(),
+        constants: default(),
+        resolved_slot: None,
+    };
+    assert!(HitTexture::map(&map).is_none());
+    map.textures.push(default());
+    map.layout.probe = true;
+    assert!(HitTexture::map(&map).is_none());
+    map.layout.probe = false;
+    map.layout.textures = 1;
+    map.layout.material_cube = true;
+    assert!(HitTexture::map(&map).is_none());
+    map.layout.material_cube = false;
+    map.resolved_slot = Some(0);
+    assert!(HitTexture::map(&map).is_none());
+    map.resolved_slot = None;
+    assert_eq!(HitTexture::map(&map).unwrap().color, map.textures[0].0.id());
 }

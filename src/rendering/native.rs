@@ -1,3 +1,4 @@
+use super::material::MaterialTexture;
 use bevy::{
     asset::{RenderAssetUsages, UntypedAssetId, embedded_asset, load_embedded_asset},
     camera::visibility::{self, VisibilityClass},
@@ -186,65 +187,49 @@ pub struct NativeWorldObject {
 
 #[derive(Clone)]
 pub struct NativeWorldTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub lightmap_secondary: Handle<Image>,
-    pub lightmap_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
+    pub lightmap_secondary: MaterialTexture,
+    pub reflection_probe: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldLayerTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldSpecularLayerTextures {
     pub layer: NativeWorldLayerTextures,
-    pub specular_map: Handle<Image>,
-    pub specular_sampler: SamplerDescriptor<'static>,
+    pub specular_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldSpecularTextures {
     pub base: NativeWorldTextures,
-    pub specular_map: Handle<Image>,
-    pub specular_sampler: SamplerDescriptor<'static>,
+    pub specular_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldColorLayerTextures {
     pub base: NativeWorldTextures,
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldDiffuseTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub lightmap_secondary: Handle<Image>,
-    pub lightmap_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
+    pub lightmap_secondary: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub struct NativeWorldGeometricSpecularTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub specular_map: Handle<Image>,
-    pub specular_sampler: SamplerDescriptor<'static>,
-    pub lightmap_secondary: Handle<Image>,
-    pub lightmap_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub specular_map: MaterialTexture,
+    pub lightmap_secondary: MaterialTexture,
+    pub reflection_probe: MaterialTexture,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -293,40 +278,31 @@ pub enum NativeWorldMaterial {
     Map(Box<super::native_map::MapMaterial>),
     Ember {
         base: NativeWorldTextures,
-        super_map: Handle<Image>,
-        super_sampler: SamplerDescriptor<'static>,
-        ember_map: Handle<Image>,
-        ember_sampler: SamplerDescriptor<'static>,
+        super_map: MaterialTexture,
+        ember_map: MaterialTexture,
         constants: NativeEmberConstants,
     },
     Lava {
-        layers: [(Handle<Image>, SamplerDescriptor<'static>); 3],
+        layers: [MaterialTexture; 3],
         constants: NativeLavaConstants,
     },
     Wallbuy {
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
         constants: NativeWorldParallaxLayer,
     },
     Unlit {
         program: NativeUnlitProgram,
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
         scale_rgb: Option<Vec4>,
     },
     GeometricGloss {
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
-        lightmap_secondary: Handle<Image>,
-        lightmap_sampler: SamplerDescriptor<'static>,
-        reflection_probe: Handle<Image>,
-        reflection_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
+        lightmap_secondary: MaterialTexture,
+        reflection_probe: MaterialTexture,
     },
     GeometricDiffuse {
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
-        lightmap_secondary: Handle<Image>,
-        lightmap_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
+        lightmap_secondary: MaterialTexture,
     },
     Lightmapped(NativeWorldTextures),
     Diffuse(NativeWorldDiffuseTextures),
@@ -336,21 +312,18 @@ pub enum NativeWorldMaterial {
     },
     NormalSpecular {
         base: NativeWorldTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
     },
     RevealNormalSpecular {
         base: NativeWorldTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
         alpha_reveal_parms: Vec4,
     },
     GeometricSpecular(NativeWorldGeometricSpecularTextures),
     DiffuseColorMultiply {
         base: NativeWorldDiffuseTextures,
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
-        second_layer: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        color_map: MaterialTexture,
+        second_layer: Option<MaterialTexture>,
     },
     ColorMultiply(NativeWorldColorLayerTextures),
     ColorBlend(NativeWorldColorLayerTextures),
@@ -368,52 +341,44 @@ pub enum NativeWorldMaterial {
     SpecularLayered {
         base: NativeWorldTextures,
         layer: NativeWorldLayerTextures,
-        layer_specular_map: Handle<Image>,
-        layer_specular_sampler: SamplerDescriptor<'static>,
+        layer_specular_map: MaterialTexture,
     },
     RevealSpecularLayered {
         base: NativeWorldTextures,
         layer: NativeWorldLayerTextures,
-        layer_specular_map: Handle<Image>,
-        layer_specular_sampler: SamplerDescriptor<'static>,
+        layer_specular_map: MaterialTexture,
         alpha_reveal_parms1: Vec4,
     },
     DiffuseLayerMultiply {
         base: NativeWorldDiffuseTextures,
         layer1: NativeWorldLayerTextures,
-        color_map2: Handle<Image>,
-        color_sampler2: SamplerDescriptor<'static>,
+        color_map2: MaterialTexture,
         alpha_reveal_parms1: Option<Vec4>,
     },
     LayerAdd {
         base: NativeWorldTextures,
         layer1: NativeWorldLayerTextures,
-        color_map2: Handle<Image>,
-        color_sampler2: SamplerDescriptor<'static>,
+        color_map2: MaterialTexture,
     },
     RevealOverlay {
         additive: bool,
-        multiply3: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        multiply3: Option<MaterialTexture>,
         base: NativeWorldTextures,
         layer1: NativeWorldSpecularLayerTextures,
-        color_map2: Handle<Image>,
-        color_sampler2: SamplerDescriptor<'static>,
+        color_map2: MaterialTexture,
         alpha_reveal_parms1: Vec4,
     },
     ColorOverlays {
         base: NativeWorldTextures,
-        color_map1: Handle<Image>,
-        color_sampler1: SamplerDescriptor<'static>,
-        color_map2: Handle<Image>,
-        color_sampler2: SamplerDescriptor<'static>,
+        color_map1: MaterialTexture,
+        color_map2: MaterialTexture,
         add_multiply: bool,
     },
     ColorThreeLayer {
         base: NativeWorldTextures,
-        color_map1: Handle<Image>,
-        color_sampler1: SamplerDescriptor<'static>,
+        color_map1: MaterialTexture,
         layer2: NativeWorldLayerTextures,
-        specular2: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        specular2: Option<MaterialTexture>,
         alpha_reveal_parms2: Option<Vec4>,
     },
     ThreeLayerNormals {
@@ -479,41 +444,40 @@ pub enum NativeWorldMaterial {
     },
     GeometricLayered {
         base: NativeWorldGeometricSpecularTextures,
-        color_map: Handle<Image>,
-        color_sampler: SamplerDescriptor<'static>,
+        color_map: MaterialTexture,
     },
 }
 
 impl NativeWorldMaterial {
     pub(crate) fn images(&self) -> impl Iterator<Item = &Handle<Image>> {
-        self.textures().map(|(_, image, _)| image)
+        self.textures().map(|(_, (image, _))| image)
     }
 
     pub(crate) fn auxiliary_stride(&self) -> Option<u64> {
         self.family().auxiliary_stride()
     }
 
-    fn textures(&self) -> impl Iterator<Item = (u32, &Handle<Image>, &SamplerDescriptor<'static>)> {
-        type Binding<'a> = (u32, &'a Handle<Image>, &'a SamplerDescriptor<'static>);
+    fn textures(&self) -> impl Iterator<Item = (u32, &MaterialTexture)> {
+        type Binding<'a> = (u32, &'a MaterialTexture);
         type Bindings<'a> = [Option<Binding<'a>>; 11];
         fn base_bindings(base: &NativeWorldTextures) -> Bindings<'_> {
             let mut out = [None; 11];
-            out[0] = Some((0, &base.color_map, &base.color_sampler));
-            out[1] = Some((2, &base.normal_map, &base.normal_sampler));
-            out[2] = Some((4, &base.lightmap_secondary, &base.lightmap_sampler));
-            out[3] = Some((6, &base.reflection_probe, &base.reflection_sampler));
+            out[0] = Some((0, &base.color_map));
+            out[1] = Some((2, &base.normal_map));
+            out[2] = Some((4, &base.lightmap_secondary));
+            out[3] = Some((6, &base.reflection_probe));
             out
         }
         fn diffuse_bindings(base: &NativeWorldDiffuseTextures) -> Bindings<'_> {
             let mut out = [None; 11];
-            out[0] = Some((0, &base.color_map, &base.color_sampler));
-            out[1] = Some((2, &base.normal_map, &base.normal_sampler));
-            out[2] = Some((4, &base.lightmap_secondary, &base.lightmap_sampler));
+            out[0] = Some((0, &base.color_map));
+            out[1] = Some((2, &base.normal_map));
+            out[2] = Some((4, &base.lightmap_secondary));
             out
         }
         fn specular_bindings(base: &NativeWorldSpecularTextures) -> Bindings<'_> {
             let mut out = base_bindings(&base.base);
-            out[10] = Some((22, &base.specular_map, &base.specular_sampler));
+            out[10] = Some((22, &base.specular_map));
             out
         }
         fn layer_bindings<'a>(
@@ -522,8 +486,8 @@ impl NativeWorldMaterial {
             binding: u32,
             layer: &'a NativeWorldLayerTextures,
         ) {
-            out[slot] = Some((binding, &layer.color_map, &layer.color_sampler));
-            out[slot + 1] = Some((binding + 2, &layer.normal_map, &layer.normal_sampler));
+            out[slot] = Some((binding, &layer.color_map));
+            out[slot + 1] = Some((binding + 2, &layer.normal_map));
         }
         fn specular_layer_bindings<'a>(
             out: &mut Bindings<'a>,
@@ -532,7 +496,7 @@ impl NativeWorldMaterial {
             layer: &'a NativeWorldSpecularLayerTextures,
         ) {
             layer_bindings(out, slot, binding, &layer.layer);
-            out[slot + 2] = Some((binding + 4, &layer.specular_map, &layer.specular_sampler));
+            out[slot + 2] = Some((binding + 4, &layer.specular_map));
         }
         let mut out = match self {
             Self::Map(material) => material.bindings(),
@@ -540,47 +504,33 @@ impl NativeWorldMaterial {
             Self::Lava { layers, .. } => {
                 let mut out = [None; 11];
                 for (slot, binding) in [0, 8, 10].into_iter().enumerate() {
-                    out[slot] = Some((binding, &layers[slot].0, &layers[slot].1));
+                    out[slot] = Some((binding, &layers[slot]));
                 }
                 out
             }
-            Self::Wallbuy {
-                color_map,
-                color_sampler,
-                ..
-            }
-            | Self::Unlit {
-                color_map,
-                color_sampler,
-                ..
-            } => {
+            Self::Wallbuy { color_map, .. } | Self::Unlit { color_map, .. } => {
                 let mut out = [None; 11];
-                out[0] = Some((0, color_map, color_sampler));
+                out[0] = Some((0, color_map));
                 out
             }
             Self::GeometricGloss {
                 color_map,
-                color_sampler,
                 lightmap_secondary,
-                lightmap_sampler,
                 reflection_probe,
-                reflection_sampler,
             } => {
                 let mut out = [None; 11];
-                out[0] = Some((0, color_map, color_sampler));
-                out[2] = Some((4, lightmap_secondary, lightmap_sampler));
-                out[3] = Some((6, reflection_probe, reflection_sampler));
+                out[0] = Some((0, color_map));
+                out[2] = Some((4, lightmap_secondary));
+                out[3] = Some((6, reflection_probe));
                 out
             }
             Self::GeometricDiffuse {
                 color_map,
-                color_sampler,
                 lightmap_secondary,
-                lightmap_sampler,
             } => {
                 let mut out = [None; 11];
-                out[0] = Some((0, color_map, color_sampler));
-                out[2] = Some((4, lightmap_secondary, lightmap_sampler));
+                out[0] = Some((0, color_map));
+                out[2] = Some((4, lightmap_secondary));
                 out
             }
             Self::Diffuse(base)
@@ -595,13 +545,13 @@ impl NativeWorldMaterial {
             | Self::BaseSpecularThreeLayerDoubleReveal { base, .. } => specular_bindings(base),
             Self::GeometricSpecular(base) | Self::GeometricLayered { base, .. } => {
                 let mut out = [None; 11];
-                out[0] = Some((0, &base.color_map, &base.color_sampler));
-                out[2] = Some((4, &base.lightmap_secondary, &base.lightmap_sampler));
-                out[3] = Some((6, &base.reflection_probe, &base.reflection_sampler));
+                out[0] = Some((0, &base.color_map));
+                out[2] = Some((4, &base.lightmap_secondary));
+                out[3] = Some((6, &base.reflection_probe));
                 if matches!(self, Self::GeometricSpecular(_)) {
-                    out[4] = Some((8, &base.specular_map, &base.specular_sampler));
+                    out[4] = Some((8, &base.specular_map));
                 } else {
-                    out[10] = Some((22, &base.specular_map, &base.specular_sampler));
+                    out[10] = Some((22, &base.specular_map));
                 }
                 out
             }
@@ -628,43 +578,26 @@ impl NativeWorldMaterial {
         match self {
             Self::Ember {
                 super_map,
-                super_sampler,
                 ember_map,
-                ember_sampler,
                 ..
             } => {
-                out[4] = Some((8, super_map, super_sampler));
-                out[5] = Some((10, ember_map, ember_sampler));
+                out[4] = Some((8, super_map));
+                out[5] = Some((10, ember_map));
             }
-            Self::NormalSpecular {
-                specular_map,
-                specular_sampler,
-                ..
-            }
-            | Self::RevealNormalSpecular {
-                specular_map,
-                specular_sampler,
-                ..
-            } => out[4] = Some((8, specular_map, specular_sampler)),
+            Self::NormalSpecular { specular_map, .. }
+            | Self::RevealNormalSpecular { specular_map, .. } => out[4] = Some((8, specular_map)),
             Self::ColorMultiply(layer) | Self::ColorBlend(layer) | Self::ColorAdd(layer) => {
-                out[4] = Some((8, &layer.color_map, &layer.color_sampler))
+                out[4] = Some((8, &layer.color_map))
             }
             Self::DiffuseColorMultiply {
                 color_map,
-                color_sampler,
                 second_layer,
                 ..
             } => {
-                out[4] = Some((8, color_map, color_sampler));
-                if let Some((image, sampler)) = second_layer {
-                    out[7] = Some((14, image, sampler));
-                }
+                out[4] = Some((8, color_map));
+                out[7] = second_layer.as_ref().map(|t| (14, t));
             }
-            Self::GeometricLayered {
-                color_map,
-                color_sampler,
-                ..
-            } => out[4] = Some((8, color_map, color_sampler)),
+            Self::GeometricLayered { color_map, .. } => out[4] = Some((8, color_map)),
             Self::Layered { layer, .. }
             | Self::RevealLayered { layer, .. }
             | Self::BaseSpecularLayered { layer, .. }
@@ -673,72 +606,56 @@ impl NativeWorldMaterial {
             Self::SpecularLayered {
                 layer,
                 layer_specular_map,
-                layer_specular_sampler,
                 ..
             }
             | Self::RevealSpecularLayered {
                 layer,
                 layer_specular_map,
-                layer_specular_sampler,
                 ..
             } => {
                 layer_bindings(&mut out, 4, 8, layer);
-                out[6] = Some((12, layer_specular_map, layer_specular_sampler));
+                out[6] = Some((12, layer_specular_map));
             }
             Self::BaseSpecularRevealLayered { layer, .. }
             | Self::NoBaseGlossRevealLayered { layer, .. } => {
                 specular_layer_bindings(&mut out, 4, 8, layer)
             }
             Self::LayerAdd {
-                layer1,
-                color_map2,
-                color_sampler2,
-                ..
+                layer1, color_map2, ..
             }
             | Self::DiffuseLayerMultiply {
-                layer1,
-                color_map2,
-                color_sampler2,
-                ..
+                layer1, color_map2, ..
             } => {
                 layer_bindings(&mut out, 4, 8, layer1);
-                out[7] = Some((14, color_map2, color_sampler2));
+                out[7] = Some((14, color_map2));
             }
             Self::RevealOverlay {
                 multiply3,
                 layer1,
                 color_map2,
-                color_sampler2,
                 ..
             } => {
                 specular_layer_bindings(&mut out, 4, 8, layer1);
-                out[7] = Some((14, color_map2, color_sampler2));
-                if let Some((image, sampler)) = multiply3 {
-                    out[8] = Some((26, image, sampler));
-                }
+                out[7] = Some((14, color_map2));
+                out[8] = multiply3.as_ref().map(|t| (26, t));
             }
             Self::ColorOverlays {
                 color_map1,
-                color_sampler1,
                 color_map2,
-                color_sampler2,
                 ..
             } => {
-                out[4] = Some((8, color_map1, color_sampler1));
-                out[7] = Some((14, color_map2, color_sampler2));
+                out[4] = Some((8, color_map1));
+                out[7] = Some((14, color_map2));
             }
             Self::ColorThreeLayer {
                 color_map1,
-                color_sampler1,
                 layer2,
                 specular2,
                 ..
             } => {
-                out[4] = Some((8, color_map1, color_sampler1));
+                out[4] = Some((8, color_map1));
                 layer_bindings(&mut out, 7, 14, layer2);
-                if let Some((image, sampler)) = specular2 {
-                    out[9] = Some((18, image, sampler));
-                }
+                out[9] = specular2.as_ref().map(|t| (18, t));
             }
             Self::ThreeLayerNormals { layer1, layer2, .. } => {
                 layer_bindings(&mut out, 4, 8, layer1);
@@ -1952,7 +1869,7 @@ impl RenderAsset for PreparedNativeMaterial {
         let textures: Vec<_> = source.textures().collect();
         let Some(gpu_images): Option<Vec<_>> = textures
             .iter()
-            .map(|(_, handle, _)| images.get(handle.id()))
+            .map(|(_, (handle, _))| images.get(handle.id()))
             .collect()
         else {
             drop(textures);
@@ -1960,7 +1877,7 @@ impl RenderAsset for PreparedNativeMaterial {
         };
         let mut views = Vec::with_capacity(textures.len());
         let mut samplers = Vec::with_capacity(textures.len());
-        for ((binding, _, sampler), image) in textures.into_iter().zip(gpu_images) {
+        for ((binding, (_, sampler)), image) in textures.into_iter().zip(gpu_images) {
             assert!(
                 !super::is_srgb(image.texture_descriptor.format),
                 "native world inputs must preserve original UNORM shader reads"
@@ -2125,8 +2042,11 @@ impl RenderAsset for PreparedNativeMaterial {
             &cache.get_bind_group_layout(pipeline.material_layout(family)),
             &entries,
         );
-        let hit_texture =
-            super::hybrid::enabled().then(|| super::hybrid::materials::HitTexture::world(&source));
+        let hit_texture = if super::hybrid::enabled() {
+            super::hybrid::materials::HitTexture::world(&source)
+        } else {
+            None
+        };
         Ok(Self {
             map_shader,
             bind_group,

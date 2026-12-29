@@ -138,7 +138,7 @@ pub(super) struct Constants {
 pub struct MapMaterial {
     pub(super) layout: Layout,
     pub(super) shader: Handle<Shader>,
-    pub(super) textures: Vec<(Handle<Image>, SamplerDescriptor<'static>)>,
+    pub(super) textures: Vec<super::material::MaterialTexture>,
     pub(super) constants: Constants,
     pub(super) resolved_slot: Option<usize>,
 }
@@ -146,11 +146,11 @@ pub struct MapMaterial {
 impl MapMaterial {
     pub(super) fn bindings<const N: usize>(
         &self,
-    ) -> [Option<(u32, &Handle<Image>, &SamplerDescriptor<'static>)>; N] {
+    ) -> [Option<(u32, &super::material::MaterialTexture)>; N] {
         std::array::from_fn(|index| {
             self.textures
                 .get(index)
-                .map(|(image, sampler)| (index as u32 * 2, image, sampler))
+                .map(|texture| (index as u32 * 2, texture))
         })
     }
 }
@@ -208,7 +208,7 @@ mod tests {
         };
         let slots = map.bindings::<3>();
         for (i, expected) in handles.iter().enumerate() {
-            let (binding, image, _) = slots[i].unwrap();
+            let (binding, (image, _)) = slots[i].unwrap();
             assert_eq!(binding, (2 * i) as u32);
             assert_eq!(image, expected);
         }
