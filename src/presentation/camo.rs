@@ -106,7 +106,7 @@ impl PackMaterials {
             *weapon_normal_map = original.texture(server, "normalMap", "normalMap")?;
         }
         if specular {
-            textures.layer3_map = original.texture(server, "specularMap", "specularMap")?;
+            textures.layers[2] = original.texture(server, "specularMap", "specularMap")?;
         }
         params.w += 10.;
         *weapon_param6 = params;

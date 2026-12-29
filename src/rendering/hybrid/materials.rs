@@ -102,7 +102,7 @@ impl HitTexture {
             TileBlend { textures, .. } => textures[4].0.id(),
             Staff3Layer { textures, .. }
             | Crystal3Layer { textures, .. }
-            | Camo3Layer { textures, .. } => textures.layer1_map.0.id(),
+            | Camo3Layer { textures, .. } => textures.layers[0].0.id(),
             _ => source.images().next()?.id(),
         };
         let emission = match source {

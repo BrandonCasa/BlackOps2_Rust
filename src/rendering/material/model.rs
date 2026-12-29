@@ -1,9 +1,9 @@
 //! Material family selection and original T6 inputs for model surfaces.
-use super::{MaterialDefinition, NativeWorldState, Slot, reflection};
+use super::{MaterialDefinition, NativeWorldState, Slot, layers::Layers, reflection};
 use crate::rendering::native_model::*;
 use bevy::prelude::*;
 
-type ModelResult = Result<(NativeModelMaterial, NativeWorldState), String>;
+pub(super) type ModelResult = Result<(NativeModelMaterial, NativeWorldState), String>;
 
 impl MaterialDefinition {
     pub(crate) fn model(&self, server: &AssetServer, probe: Handle<Image>) -> ModelResult {
@@ -13,6 +13,8 @@ impl MaterialDefinition {
 
     fn bind_model(&self, server: &AssetServer, probe: Handle<Image>) -> ModelResult {
         use NativeModelUnlitProgram::*;
+        use Unlit3LayerProgram as Falloff;
+
         let family = self.technique_set();
         if let Some(program) = self.source_program.as_deref() {
             let (material, state) = self.map_material(program, server, None, probe, true)?;
@@ -80,38 +82,7 @@ impl MaterialDefinition {
                 },
                 self.world_state("gt0")?,
             )),
-            "mc_sw4_3d_unlit_1layer_nofog_91f00f80" => {
-                let scale = self.constant("Layer1Scale")?;
-                let offset = self.constant("Layer1Offset")?;
-                let scroll = self.constant("Layer1Scroll")?;
-                let origin = self.constant("Layer1Origin")?;
-                let rotation = self.constant("Layer1Rotation")?;
-                Ok((
-                    NativeModelMaterial::SingleLayer {
-                        layer: self.texture(server, "Layer1Map", "colorMap")?,
-                        probe: reflection(probe),
-                        constants: NativeModelSingleLayerConstants {
-                            source: [
-                                Vec4::new(scale.x, scale.y, offset.x, offset.y),
-                                Vec4::new(
-                                    scroll.x,
-                                    scroll.y,
-                                    self.constant("Layer1Alpha")?.x,
-                                    self.constant("hdrAmount")?.x,
-                                ),
-                                Vec4::new(rotation.x, rotation.y, origin.x, origin.y),
-                                Vec4::new(
-                                    self.constant("Layer1Depth")?.x,
-                                    self.hashed_constant("Gloss_Amount")?.x,
-                                    self.hashed_constant("Reflection_Amount")?.x,
-                                    0.,
-                                ),
-                            ],
-                        },
-                    },
-                    self.world_state("gt0")?,
-                ))
-            }
+            "mc_sw4_3d_unlit_1layer_nofog_91f00f80" => self.single_layer(server, probe),
             "mc_sw4_3d_player_icon_jef08712" => {
                 let color_map = self.texture(server, "colorMap", "colorMap")?;
                 let normal_map = self.texture(server, "NormalDetailMap", "normalMap")?;
@@ -219,17 +190,31 @@ impl MaterialDefinition {
             | "mlv_sw4_3d_cod7_tile_blend_26zq1w22" => self.tile_blend(server, probe),
             "mc_sw4_3d_weapon_camo_7q56e02q" => self.metal_camo(server, probe),
             "mc_sw4_3d_unlit_3layer_normal_script_q0zez5ju"
-            | "mc_sw4_3d_wpn_zmb_staff_3layer_94jz2ff5"
-            | "mc_sw4_3d_weapon_camo_3layer_w1w78372"
-            | "mlv_sw4_3d_unlit_3layer_normal_script_766fz50u"
-            | "mc_sw4_3d_unlit_3layer_nofog_falloff_5z943qe4"
-            | "mc_sw4_3d_unlit_3layer_nofog_falloff_w840w777"
-            | "mc_sw4_3d_unlit_3layer_nofog_falloff_5z909874"
-            | "mc_sw4_3d_unlit_3layer_nofog_qw71w785"
-            | "mlv_sw4_3d_unlit_3layer_nofog_falloff_fjz6ze0u"
-            | "mc_sw4_3d_unlit_3layer_nofog_falloff_zfeather_wq4jwzz6"
+            | "mlv_sw4_3d_unlit_3layer_normal_script_766fz50u" => {
+                self.layered_model(server, probe, Layers::Crystal)
+            }
+            "mc_sw4_3d_wpn_zmb_staff_3layer_94jz2ff5" => {
+                self.layered_model(server, probe, Layers::Staff)
+            }
+            "mc_sw4_3d_weapon_camo_3layer_w1w78372" => {
+                self.layered_model(server, probe, Layers::Camo)
+            }
+            "mc_sw4_3d_unlit_3layer_nofog_falloff_5z943qe4" => {
+                self.layered_model(server, probe, Layers::Unlit(Falloff::Opaque))
+            }
+            "mc_sw4_3d_unlit_3layer_nofog_falloff_w840w777"
+            | "mlv_sw4_3d_unlit_3layer_nofog_falloff_fjz6ze0u" => {
+                self.layered_model(server, probe, Layers::Unlit(Falloff::Coverage))
+            }
+            "mc_sw4_3d_unlit_3layer_nofog_falloff_5z909874" => {
+                self.layered_model(server, probe, Layers::Unlit(Falloff::Alpha))
+            }
+            "mc_sw4_3d_unlit_3layer_nofog_qw71w785" => {
+                self.layered_model(server, probe, Layers::Unlit(Falloff::AlphaNoFalloff))
+            }
+            "mc_sw4_3d_unlit_3layer_nofog_falloff_zfeather_wq4jwzz6"
             | "mlv_sw4_3d_unlit_3layer_nofog_falloff_zfeather_z0zw1090" => {
-                self.three_layer_model(server, probe)
+                self.layered_model(server, probe, Layers::Feather)
             }
             "mc_unlitdecalblend_multiply_34w7q3jw" | "mc_unlitdecalblend_add_fzw1z66f" => {
                 let color_map = self.texture(server, "colorMap", "colorMap")?;
@@ -261,9 +246,12 @@ impl MaterialDefinition {
                     state,
                 ))
             }
-            "mc_sw4_3d_unlit_4layer_nofog_eee768jw"
-            | "mlv_sw4_3d_unlit_4layer_nofog_2j0ezz67"
-            | "mc_sw4_3d_unlit_4layer_jw0z1973" => self.four_layer_model(server, probe),
+            "mc_sw4_3d_unlit_4layer_nofog_eee768jw" | "mlv_sw4_3d_unlit_4layer_nofog_2j0ezz67" => {
+                self.layered_model(server, probe, Layers::Four { fog: false })
+            }
+            "mc_sw4_3d_unlit_4layer_jw0z1973" => {
+                self.layered_model(server, probe, Layers::Four { fog: true })
+            }
             "mc_sw4_3d_viewmodel_transparent_z9z0z75f" => {
                 let color_map = self.hashed_texture(server, "Color_Map", "colorMap")?;
                 let normal_map = self.hashed_texture(server, "Normal_Map", "normalMap")?;
@@ -886,11 +874,7 @@ impl MaterialDefinition {
             server,
             Some("color2Map"),
         )?;
-        let weapon_normal_map = Slot::Hashed("WeaponNormalMap", 1002983661).texture(
-            &self.textures,
-            server,
-            Some("color1Map"),
-        )?;
+        let weapon_normal_map = self.weapon_normal(server)?;
         let mut source = [Vec4::ZERO; 11];
         source[0].x = self.constant("ReflectionAmount")?.x;
         source[0].y = self.constant("SpecularAmount")?.x;
@@ -899,9 +883,7 @@ impl MaterialDefinition {
             NativeModelMaterial::Camo3Layer {
                 textures: NativeModelThreeLayerTextures {
                     normal_map,
-                    layer1_map,
-                    layer2_map,
-                    layer3_map,
+                    layers: [layer1_map, layer2_map, layer3_map],
                     reflection_probe: reflection(probe),
                 },
                 constants: NativeModelParallaxConstants { source },
@@ -910,395 +892,6 @@ impl MaterialDefinition {
                 metal: true,
             },
             self.lit_state()?,
-        ))
-    }
-
-    fn three_layer_model(&self, server: &AssetServer, probe: Handle<Image>) -> ModelResult {
-        let family = self.technique_set();
-
-        let staff = family == "mc_sw4_3d_wpn_zmb_staff_3layer_94jz2ff5";
-        let camo = family == "mc_sw4_3d_weapon_camo_3layer_w1w78372";
-        let no_falloff = family == "mc_sw4_3d_unlit_3layer_nofog_qw71w785";
-        let falloff = family.contains("_nofog_falloff_");
-        let feather = family.contains("_zfeather_");
-        let alpha_falloff = family == "mc_sw4_3d_unlit_3layer_nofog_falloff_5z909874";
-        let coverage =
-            (falloff || no_falloff) && family != "mc_sw4_3d_unlit_3layer_nofog_falloff_5z943qe4";
-        let state = if feather {
-            if self.camera_region != "emissiveTrans" {
-                return Err(format!(
-                    "Plinth glow requires source emissiveTrans, got {}",
-                    self.camera_region
-                ));
-            }
-            self.state_bits_for(3, "disabled")?
-        } else if alpha_falloff || no_falloff {
-            self.world_state("gt0")?
-        } else {
-            self.world_state("disabled")?
-        };
-        let layer3_alpha = if coverage {
-            self.constant("Layer3Alpha")?
-        } else {
-            Vec4::ZERO
-        };
-        let layer1_scale = self.constant("Layer1Scale")?;
-        let layer1_offset = self.constant("Layer1Offset")?;
-        let layer1_scroll = self.constant("Layer1Scroll")?;
-        let layer2_scale = self.constant("Layer2Scale")?;
-        let layer2_scroll = self.constant("Layer2Scroll")?;
-        let layer2_offset = self.constant("Layer2Offset")?;
-        let layer3_scale = self.constant("Layer3Scale")?;
-        let layer3_offset = self.constant("Layer3Offset")?;
-        let layer3_scroll = self.constant("Layer3Scroll")?;
-        let layer1_alpha = self.constant("Layer1Alpha")?;
-        let layer2_alpha = self.constant("Layer2Alpha")?;
-        let layer1_rotation = self.constant("Layer1Rotation")?;
-        let layer2_rotation = self.constant("Layer2Rotation")?;
-        let layer3_rotation = self.constant("Layer3Rotation")?;
-        let layer3_origin = self.constant("Layer3Origin")?;
-        let layer2_origin = self.constant("Layer2Origin")?;
-        let layer1_origin = self.constant("Layer1Origin")?;
-        let layer1_depth = self.constant("Layer1Depth")?;
-        let layer2_depth = self.constant("Layer2Depth")?;
-        let layer3_depth = self.constant("Layer3Depth")?;
-        let gloss_amount = if feather {
-            Vec4::ZERO
-        } else {
-            self.hashed_constant("Gloss_Amount")?
-        };
-        let hdr_amount = if staff || camo {
-            self.hashed_constant("Emissive_Amount_Off")?
-        } else {
-            self.constant("hdrAmount")?
-        };
-        let reflection_amount = if feather {
-            Vec4::ZERO
-        } else {
-            self.hashed_constant("Reflection_Amount")?
-        };
-        let last = if feather {
-            Vec4::new(self.constant("FadeFactor")?.x, 0., 0., 0.)
-        } else if no_falloff {
-            Vec4::ZERO
-        } else if falloff {
-            Vec4::new(
-                self.constant("FalloffPower")?.x,
-                self.constant("FalloffBoost")?.x,
-                0.,
-                0.,
-            )
-        } else {
-            let warp = self.constant("WarpScale")?;
-            Vec4::new(
-                warp.x,
-                warp.y,
-                self.constant("NormalHeight")?.x,
-                if staff {
-                    self.hashed_constant("Charge_Level")?.x
-                } else {
-                    0.
-                },
-            )
-        };
-        let constants = NativeModelParallaxConstants {
-            source: [
-                Vec4::new(
-                    layer1_scale.x,
-                    layer1_scale.y,
-                    layer1_offset.x,
-                    layer1_offset.y,
-                ),
-                Vec4::new(
-                    layer1_scroll.x,
-                    layer1_scroll.y,
-                    layer2_scale.x,
-                    layer2_scale.y,
-                ),
-                Vec4::new(
-                    layer2_scroll.x,
-                    layer2_scroll.y,
-                    layer2_offset.x,
-                    layer2_offset.y,
-                ),
-                Vec4::new(
-                    layer3_scale.x,
-                    layer3_scale.y,
-                    layer3_offset.x,
-                    layer3_offset.y,
-                ),
-                Vec4::new(
-                    layer3_scroll.x,
-                    layer3_scroll.y,
-                    layer1_alpha.x,
-                    layer2_alpha.x,
-                ),
-                Vec4::new(layer3_alpha.x, layer1_rotation.x, layer1_rotation.y, 0.),
-                Vec4::new(
-                    layer2_rotation.x,
-                    layer2_rotation.y,
-                    layer3_rotation.x,
-                    layer3_rotation.y,
-                ),
-                Vec4::new(
-                    layer3_origin.x,
-                    layer3_origin.y,
-                    layer2_origin.x,
-                    layer2_origin.y,
-                ),
-                Vec4::new(
-                    layer1_origin.x,
-                    layer1_origin.y,
-                    layer1_depth.x,
-                    layer2_depth.x,
-                ),
-                if feather {
-                    Vec4::new(
-                        layer3_depth.x,
-                        hdr_amount.x,
-                        self.constant("FalloffPower")?.x,
-                        self.constant("FalloffBoost")?.x,
-                    )
-                } else {
-                    Vec4::new(
-                        layer3_depth.x,
-                        gloss_amount.x,
-                        hdr_amount.x,
-                        reflection_amount.x,
-                    )
-                },
-                last,
-            ],
-        };
-        if feather {
-            return Ok((
-                NativeModelMaterial::Feather3Layer {
-                    layers: [
-                        self.texture(server, "Layer1Map", "colorMap")?,
-                        self.texture(server, "Layer2Map", "colorMap")?,
-                        self.texture(server, "Layer3Map", "colorMap")?,
-                    ],
-                    constants,
-                },
-                state,
-            ));
-        }
-        if falloff || no_falloff {
-            return Ok((
-                NativeModelMaterial::Unlit3Layer {
-                    layers: [
-                        self.texture(server, "Layer1Map", "colorMap")?,
-                        self.texture(server, "Layer2Map", "colorMap")?,
-                        self.texture(server, "Layer3Map", "colorMap")?,
-                    ],
-                    probe: reflection(probe),
-                    constants,
-                    vertex_lit: family.starts_with("mlv_"),
-                    program: if no_falloff {
-                        Unlit3LayerProgram::AlphaNoFalloff
-                    } else if alpha_falloff {
-                        Unlit3LayerProgram::Alpha
-                    } else if coverage {
-                        Unlit3LayerProgram::Coverage
-                    } else {
-                        Unlit3LayerProgram::Opaque
-                    },
-                },
-                state,
-            ));
-        }
-        if staff {
-            let normal_map = self.texture(server, "normalMap", "normalMap")?;
-            let layer1_map = self.texture(server, "Layer1Map", "colorMap")?;
-            let layer2_map = self.texture(server, "Layer2Map", "colorMap")?;
-            let layer3_map = self.hashed_texture(server, "Layer3MapOn", "colorMap")?;
-            let off = self.hashed_texture(server, "Layer3Map_Off", "colorMap")?;
-            return Ok((
-                NativeModelMaterial::Staff3Layer {
-                    textures: NativeModelThreeLayerTextures {
-                        normal_map,
-                        layer1_map,
-                        layer2_map,
-                        layer3_map,
-                        reflection_probe: reflection(probe),
-                    },
-                    off,
-                    constants,
-                    emission_on: self.hashed_constant("Emissive_Amount_On")?,
-                },
-                state,
-            ));
-        }
-        let normal_map = self.texture(server, "normalMap", "normalMap")?;
-        let layer1_map = self.texture(server, "Layer1Map", "colorMap")?;
-        let layer2_map = self.texture(server, "Layer2Map", "colorMap")?;
-        let layer3_map = if camo {
-            self.hashed_texture(server, "Layer3Map_Off", "colorMap")?
-        } else {
-            self.texture(server, "Layer3Map", "colorMap")?
-        };
-        let textures = NativeModelThreeLayerTextures {
-            normal_map,
-            layer1_map,
-            layer2_map,
-            layer3_map,
-            reflection_probe: reflection(probe),
-        };
-        let material = if camo {
-            let weapon_normal_map = Slot::Hashed("WeaponNormalMap", 1002983661).texture(
-                &self.textures,
-                server,
-                Some("color1Map"),
-            )?;
-            NativeModelMaterial::Camo3Layer {
-                textures,
-                constants,
-                weapon_normal_map,
-                weapon_param6: Vec4::ZERO,
-                metal: false,
-            }
-        } else {
-            NativeModelMaterial::Crystal3Layer {
-                vertex_lit: family.starts_with("mlv_"),
-                constants,
-                textures,
-            }
-        };
-        Ok((material, state))
-    }
-
-    fn four_layer_model(&self, server: &AssetServer, probe: Handle<Image>) -> ModelResult {
-        let family = self.technique_set();
-
-        let fog = family == "mc_sw4_3d_unlit_4layer_jw0z1973";
-        let state = self.world_state("disabled")?;
-        let layer1_scale = self.constant("Layer1Scale")?;
-        let layer1_offset = self.constant("Layer1Offset")?;
-        let layer1_scroll = self.constant("Layer1Scroll")?;
-        let layer2_scale = self.constant("Layer2Scale")?;
-        let layer2_scroll = self.constant("Layer2Scroll")?;
-        let layer2_offset = self.constant("Layer2Offset")?;
-        let layer3_scale = self.constant("Layer3Scale")?;
-        let layer3_offset = self.constant("Layer3Offset")?;
-        let layer3_scroll = self.constant("Layer3Scroll")?;
-        let layer1_alpha = self.constant("Layer1Alpha")?;
-        let layer2_alpha = self.constant("Layer2Alpha")?;
-        let layer3_alpha = self.constant("Layer3Alpha")?;
-        let hdr_amount = self.constant("hdrAmount")?;
-        let layer1_rotation = self.constant("Layer1Rotation")?;
-        let layer2_rotation = self.constant("Layer2Rotation")?;
-        let layer3_rotation = self.constant("Layer3Rotation")?;
-        let layer3_origin = self.constant("Layer3Origin")?;
-        let layer2_origin = self.constant("Layer2Origin")?;
-        let layer1_origin = self.constant("Layer1Origin")?;
-        let layer1_depth = self.constant("Layer1Depth")?;
-        let layer2_depth = self.constant("Layer2Depth")?;
-        let layer3_depth = self.constant("Layer3Depth")?;
-        let gloss_amount = self.hashed_constant("Gloss_Amount")?;
-        let reflection_amount = self.hashed_constant("Reflection_Amount")?;
-        let layer4_scale = self.constant("Layer4Scale")?;
-        let layer4_offset = self.constant("Layer4Offset")?;
-        let layer4_scroll = self.constant("Layer4Scroll")?;
-        let layer4_origin = self.constant("Layer4Origin")?;
-        let layer4_alpha = if fog {
-            Vec4::ZERO
-        } else {
-            self.constant("Layer4Alpha")?
-        };
-        let layer4_depth = self.constant("Layer4Depth")?;
-        let layer4_rotation = self.constant("Layer4Rotation")?;
-        let constants = NativeModelFourLayerConstants {
-            source: [
-                Vec4::new(
-                    layer1_scale.x,
-                    layer1_scale.y,
-                    layer1_offset.x,
-                    layer1_offset.y,
-                ),
-                Vec4::new(
-                    layer1_scroll.x,
-                    layer1_scroll.y,
-                    layer2_scale.x,
-                    layer2_scale.y,
-                ),
-                Vec4::new(
-                    layer2_scroll.x,
-                    layer2_scroll.y,
-                    layer2_offset.x,
-                    layer2_offset.y,
-                ),
-                Vec4::new(
-                    layer3_scale.x,
-                    layer3_scale.y,
-                    layer3_offset.x,
-                    layer3_offset.y,
-                ),
-                Vec4::new(
-                    layer3_scroll.x,
-                    layer3_scroll.y,
-                    layer1_alpha.x,
-                    layer2_alpha.x,
-                ),
-                Vec4::new(
-                    layer3_alpha.x,
-                    hdr_amount.x,
-                    layer1_rotation.x,
-                    layer1_rotation.y,
-                ),
-                Vec4::new(
-                    layer2_rotation.x,
-                    layer2_rotation.y,
-                    layer3_rotation.x,
-                    layer3_rotation.y,
-                ),
-                Vec4::new(
-                    layer3_origin.x,
-                    layer3_origin.y,
-                    layer2_origin.x,
-                    layer2_origin.y,
-                ),
-                Vec4::new(
-                    layer1_origin.x,
-                    layer1_origin.y,
-                    layer1_depth.x,
-                    layer2_depth.x,
-                ),
-                Vec4::new(layer3_depth.x, gloss_amount.x, reflection_amount.x, 0.),
-                Vec4::new(
-                    layer4_scale.x,
-                    layer4_scale.y,
-                    layer4_offset.x,
-                    layer4_offset.y,
-                ),
-                Vec4::new(
-                    layer4_scroll.x,
-                    layer4_scroll.y,
-                    layer4_origin.x,
-                    layer4_origin.y,
-                ),
-                Vec4::new(
-                    layer4_alpha.x,
-                    layer4_depth.x,
-                    layer4_rotation.x,
-                    layer4_rotation.y,
-                ),
-            ],
-        };
-        let layers = [
-            self.texture(server, "Layer1Map", "colorMap")?,
-            self.texture(server, "Layer2Map", "colorMap")?,
-            self.texture(server, "Layer3Map", "colorMap")?,
-            self.texture(server, "Layer4Map", "colorMap")?,
-        ];
-        Ok((
-            NativeModelMaterial::FourLayers {
-                layers,
-                probe: reflection(probe),
-                constants,
-                vertex_lit: family.starts_with("mlv_"),
-                fog,
-            },
-            state,
         ))
     }
 

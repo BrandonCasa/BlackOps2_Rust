@@ -79,9 +79,7 @@ pub(crate) struct NativeModelDiffuseTextures {
 #[derive(Clone)]
 pub(crate) struct NativeModelThreeLayerTextures {
     pub normal_map: MaterialTexture,
-    pub layer1_map: MaterialTexture,
-    pub layer2_map: MaterialTexture,
-    pub layer3_map: MaterialTexture,
+    pub layers: [MaterialTexture; 3],
     pub reflection_probe: MaterialTexture,
 }
 
@@ -785,9 +783,9 @@ impl NativeModelMaterial {
             | Crystal3Layer { textures, .. }
             | Camo3Layer { textures, .. } => {
                 bind(0, &textures.normal_map);
-                bind(2, &textures.layer1_map);
-                bind(4, &textures.layer2_map);
-                bind(6, &textures.layer3_map);
+                for (index, layer) in textures.layers.iter().enumerate() {
+                    bind(2 + index as u32 * 2, layer);
+                }
                 bind(8, &textures.reflection_probe);
                 match self {
                     Staff3Layer { off, .. } => bind(10, off),
@@ -3562,9 +3560,7 @@ fn weapon_camo_keeps_the_six_texture_slots_and_packed_material_flags() {
     let camo = NativeModelMaterial::Camo3Layer {
         textures: NativeModelThreeLayerTextures {
             normal_map,
-            layer1_map,
-            layer2_map,
-            layer3_map,
+            layers: [layer1_map, layer2_map, layer3_map],
             reflection_probe,
         },
         weapon_normal_map,

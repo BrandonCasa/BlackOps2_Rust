@@ -1,5 +1,6 @@
 mod bindings;
 mod effect;
+mod layers;
 mod model;
 mod state;
 mod world;
@@ -394,25 +395,6 @@ impl MaterialDefinition {
         semantic: &str,
     ) -> Result<MaterialTexture, String> {
         Slot::hashed(name).texture(&self.textures, server, Some(semantic))
-    }
-
-    fn parallax_layer(
-        &self,
-        layer: usize,
-        hdr: f32,
-    ) -> Result<super::native::NativeWorldParallaxLayer, String> {
-        let read = |suffix| self.constant(&format!("Layer{layer}{suffix}"));
-        let scale = read("Scale")?;
-        let offset = read("Offset")?;
-        let scroll = read("Scroll")?;
-        let rotation = read("Rotation")?;
-        let origin = read("Origin")?;
-        Ok(super::native::NativeWorldParallaxLayer {
-            scale_offset: Vec4::new(scale.x, scale.y, offset.x, offset.y),
-            scroll_alpha_hdr: Vec4::new(scroll.x, scroll.y, read("Alpha")?.x, hdr),
-            rotation_origin: Vec4::new(rotation.x, rotation.y, origin.x, origin.y),
-            depth: read("Depth")?,
-        })
     }
 
     fn constant(&self, name: &str) -> Result<Vec4, String> {
