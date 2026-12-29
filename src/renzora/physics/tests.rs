@@ -679,3 +679,71 @@ fn an_offset_mesh_is_queryable_and_bad_indices_remove_it() {
     app.update();
     assert!(app.world().get::<Collider>(entity).is_none());
 }
+
+#[test]
+fn body_contacts_follow_attached_shapes_and_clear_on_removal() {
+    let mut app = scene_app(false);
+    app.insert_resource(PhysicsSettings {
+        loading: false,
+        paused: false,
+        gravity: Vec3::NEG_Y * 10.,
+        ..default()
+    });
+    let floor = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(0., -0.5, 0.),
+            RigidBody::Static,
+            Collider::cuboid(20., 1., 20.),
+            PhysicsContacts::default(),
+        ))
+        .id();
+    let body = app
+        .world_mut()
+        .spawn((
+            Transform::from_xyz(0., 1., 0.),
+            RuntimePhysics,
+            PhysicsBodyData::default(),
+            PhysicsContacts::default(),
+        ))
+        .id();
+    let shapes = [-2., 2.].map(|x| {
+        app.world_mut()
+            .spawn((
+                Transform::from_xyz(x, 0., 0.),
+                RuntimePhysics,
+                ResolvedCollider::new(ResolvedShape::Sphere { radius: 1. }),
+                ChildOf(body),
+            ))
+            .id()
+    });
+    for _ in 0..20 {
+        app.update();
+    }
+    let floor_contacts = &app.world().get::<PhysicsContacts>(floor).unwrap().0;
+    assert!(
+        shapes
+            .iter()
+            .all(|id| floor_contacts.iter().any(|c| c.entity == *id)),
+        "{floor_contacts:?}"
+    );
+    let contacts = &app.world().get::<PhysicsContacts>(body).unwrap().0;
+    assert_eq!(contacts.len(), 1, "{contacts:?}");
+    assert_eq!(contacts[0].entity, floor);
+    assert!(contacts[0].normal.y > 0.99);
+    let combined: f32 = floor_contacts.iter().map(|c| c.impulse).sum();
+    assert!((contacts[0].impulse - combined).abs() < 1e-5);
+    for entity in shapes {
+        app.world_mut().despawn(entity);
+    }
+    for _ in 0..3 {
+        app.update();
+    }
+    assert!(
+        app.world()
+            .get::<PhysicsContacts>(body)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+}
