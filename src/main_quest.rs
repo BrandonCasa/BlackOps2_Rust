@@ -265,10 +265,7 @@ fn progress(
     brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
     mut targets: Query<(&Target, &Transform, &mut Visibility)>,
     spatial: SpatialQuery,
-    triggers: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    triggers: crate::environment::triggers::ActiveVolumes,
     (waves, mut session, generators, crafting): (
         Res<crate::panzer::PanzerWaves>,
         ResMut<crate::gameplay::Session>,
@@ -344,24 +341,15 @@ fn progress(
         if !quest.strike_authorized() || state.seal_open || state.collapse_delay > 0. {
             continue;
         }
-        let accepted = spatial
-            .shape_intersections(
-                &Collider::sphere(0.254),
-                strike.point + Vec3::Y * 0.3048,
-                Quat::IDENTITY,
-                &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
-            )
-            .iter()
-            .filter_map(|e| triggers.get(*e).ok())
-            .filter(|(_, state)| state.enabled)
-            .map(|(trigger, _)| trigger)
-            .any(|v| {
-                game.environment.trigger(&v.0).is_some_and(|t| {
-                    t.source
-                        .get("targetname")
-                        .is_some_and(|n| n == "fire_link_damage")
-                })
-            });
+        let accepted = crate::environment::triggers::in_volume(
+            &game,
+            &triggers,
+            &spatial,
+            &Collider::sphere(0.254),
+            strike.point + Vec3::Y * 0.3048,
+            Quat::IDENTITY,
+            "fire_link_damage",
+        );
         if accepted {
             state.collapse_delay = 3.;
             crate::audio::emit(

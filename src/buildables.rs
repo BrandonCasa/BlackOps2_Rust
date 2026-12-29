@@ -255,9 +255,7 @@ fn actions(
                     .iter()
                     .all(|(_, p)| p.translation.distance_squared(position) >= 2.54_f32.powi(2))
                     && shield_reachable(&query, player.eye(pose), position, &filter)
-                    && query
-                        .shape_intersections(&shape, position, rotation, &filter)
-                        .is_empty()
+                    && crate::environment::is_clear(&query, &shape, position, rotation, &filter)
                 {
                     if let Some(previous) = equipment.deployed_shield.take() {
                         commands.entity(previous).despawn();

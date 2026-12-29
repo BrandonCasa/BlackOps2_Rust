@@ -44,10 +44,7 @@ pub(crate) fn resolve_floor_overlap(
     filter: &SpatialQueryFilter,
     tuning: &crate::origins::Tuning,
 ) -> Option<Vec3> {
-    if query
-        .shape_intersections(shape, position, Quat::IDENTITY, filter)
-        .is_empty()
-    {
+    if crate::environment::is_clear(query, shape, position, Quat::IDENTITY, filter) {
         return Some(position);
     }
     // Uneven terrain can overlap the authored spawn hull.
@@ -64,9 +61,7 @@ pub(crate) fn resolve_floor_overlap(
         return None;
     }
     let supported = position + Vec3::Y * (lift - hit.distance + tuning.physics.ground_probe);
-    query
-        .shape_intersections(shape, supported, Quat::IDENTITY, filter)
-        .is_empty()
+    crate::environment::is_clear(query, shape, supported, Quat::IDENTITY, filter)
         .then_some(supported)
 }
 
@@ -2321,9 +2316,7 @@ fn nearby_landing(
                     candidate - Vec3::Y * half_height,
                     access,
                 )
-                || !query
-                    .shape_intersections(shape, candidate, Quat::IDENTITY, filter)
-                    .is_empty()
+                || !crate::environment::is_clear(query, shape, candidate, Quat::IDENTITY, filter)
             {
                 continue;
             }
@@ -3225,14 +3218,18 @@ fn replace_distant(
             && !failed_entry
             && !failed_chase
             && !zone_probe.as_ref().is_some_and(|probe| {
-                query
-                    .shape_intersections(probe, feet, Quat::IDENTITY, &zone_filter)
-                    .into_iter()
-                    .any(|e| {
+                crate::environment::any_overlap(
+                    &query,
+                    probe,
+                    feet,
+                    Quat::IDENTITY,
+                    &zone_filter,
+                    |e| {
                         volumes
                             .get(e)
                             .is_ok_and(|s| buried_group(&s.zone.0) & !occupied != 0)
-                    })
+                    },
+                )
             })
         {
             continue;

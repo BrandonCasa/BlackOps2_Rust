@@ -136,14 +136,14 @@ fn spare_change(
         if !eligible || state.spare.contains(&entity) {
             continue;
         }
-        let touching = spatial
-            .shape_intersections(
-                &Collider::cylinder(0.889, 1.6256),
-                location.translation + Vec3::Y * 0.8128,
-                Quat::IDENTITY,
-                &SpatialQueryFilter::default(),
-            )
-            .contains(&owner);
+        let touching = crate::environment::any_overlap(
+            &spatial,
+            &Collider::cylinder(0.889, 1.6256),
+            location.translation + Vec3::Y * 0.8128,
+            Quat::IDENTITY,
+            &SpatialQueryFilter::default(),
+            |hit| hit == owner,
+        );
         if touching {
             state.spare.insert(entity);
             session.award(25);

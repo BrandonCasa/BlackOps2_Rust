@@ -422,14 +422,20 @@ fn chase(
             leaper.in_zone = false;
             leaper.in_bounds = false;
             let mut shaft = false;
-            for id in
-                spatial.shape_intersections(shape, pose.translation, pose.rotation, &zone_filter)
-            {
-                let Ok(sensor) = zones.get(id) else { continue };
-                leaper.in_bounds = true;
-                leaper.in_zone |= access.occupied.contains(&sensor.zone);
-                shaft |= sensor.zone.0 == "zone.orange_elevator_shaft_bottom";
-            }
+            spatial.shape_intersections_callback(
+                shape,
+                pose.translation,
+                pose.rotation,
+                &zone_filter,
+                |id| {
+                    if let Ok(sensor) = zones.get(id) {
+                        leaper.in_bounds = true;
+                        leaper.in_zone |= access.occupied.contains(&sensor.zone);
+                        shaft |= sensor.zone.0 == "zone.orange_elevator_shaft_bottom";
+                    }
+                    !(shaft && leaper.in_zone)
+                },
+            );
             if shaft
                 && zombie
                     .traversal_start()

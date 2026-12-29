@@ -209,10 +209,7 @@ fn track(
     game: Res<crate::assets::GameDefinition>,
     server: Res<AssetServer>,
     spatial: SpatialQuery,
-    volumes: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    volumes: crate::environment::triggers::ActiveVolumes,
     enemies: Query<(&Transform, &Collider), With<crate::enemies::Zombie>>,
     mut players: Query<
         (
@@ -268,22 +265,15 @@ fn track(
         } else {
             "oneinchpunch_bunker_volume"
         };
-        let inside = spatial
-            .shape_intersections(
-                shape,
-                pose.translation,
-                pose.rotation,
-                &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
-            )
-            .iter()
-            .filter_map(|e| volumes.get(*e).ok())
-            .filter(|(_, state)| state.enabled)
-            .map(|(volume, _)| volume)
-            .any(|v| {
-                game.environment
-                    .trigger(&v.0)
-                    .is_some_and(|t| t.source.get("targetname").is_some_and(|n| n == name))
-            });
+        let inside = crate::environment::triggers::in_volume(
+            &game,
+            &volumes,
+            &spatial,
+            shape,
+            pose.translation,
+            pose.rotation,
+            name,
+        );
         if inside {
             crate::quests::soul_effect(
                 &mut commands,
@@ -546,10 +536,7 @@ fn bombard(
     server: Res<AssetServer>,
     access: Res<crate::access::ZoneAccess>,
     spatial: SpatialQuery,
-    volumes: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    volumes: crate::environment::triggers::ActiveVolumes,
     zones: Query<&crate::access::ZoneSensor>,
     mut progress: ResMut<TabletProgress>,
     mut grenades: Query<
@@ -579,29 +566,28 @@ fn bombard(
             continue;
         }
         let Some(mut barrage) = barrage else {
-            let touching = spatial.shape_intersections(
+            let valid = crate::environment::any_overlap(
+                &spatial,
                 &Collider::sphere(0.1),
                 pose.translation,
                 Quat::IDENTITY,
                 &SpatialQueryFilter::from_mask(
                     crate::environment::triggers::TRIGGER_LAYER | crate::access::ZONE_SENSOR_LAYER,
                 ),
-            );
-            let valid = touching.iter().any(|entity| {
-                zones
-                    .get(*entity)
-                    .is_ok_and(|zone| access.reachable.contains(&zone.zone))
-                    || volumes.get(*entity).is_ok_and(|(volume, state)| {
-                        state.enabled
-                            && quest.enabled
+                |entity| {
+                    zones
+                        .get(entity)
+                        .is_ok_and(|zone| access.reachable.contains(&zone.zone))
+                        || (quest.enabled
                             && quest.stage == crate::quests::QuestStage::BreakSeal
-                            && game.environment.trigger(&volume.0).is_some_and(|t| {
-                                t.source
-                                    .get("targetname")
-                                    .is_some_and(|n| n == "fire_link_damage")
-                            })
-                    })
-            });
+                            && crate::environment::triggers::active_target(
+                                &game,
+                                &volumes,
+                                entity,
+                                "fire_link_damage",
+                            ))
+                },
+            );
             if !valid {
                 grenade.lure_active = false;
                 grenade.remaining = 100.;

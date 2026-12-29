@@ -338,9 +338,7 @@ fn rescue_destination(
     let point = Vec3::from_array(node) + Vec3::Y * (0.2032 + height * 0.5);
     let local = tank.rotation.inverse() * (point - tank.translation);
     ((local.x.abs() > 3.2 || local.z < -7.2 || local.z > 4.5)
-        && spatial
-            .shape_intersections(collider, point, Quat::IDENTITY, filter)
-            .is_empty())
+        && crate::environment::is_clear(spatial, collider, point, Quat::IDENTITY, filter))
     .then_some(point)
 }
 

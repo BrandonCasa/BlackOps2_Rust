@@ -78,6 +78,34 @@ pub(crate) struct SceneSensor;
 
 pub(crate) type SceneSensors<'w, 's> = Query<'w, 's, Entity, With<SceneSensor>>;
 
+/// Stop at the first accepted collider. Avian can start another tree after
+/// the callback returns false, so preserve the first match across trees.
+pub(crate) fn any_overlap(
+    query: &SpatialQuery,
+    shape: &Collider,
+    position: Vec3,
+    rotation: Quat,
+    filter: &SpatialQueryFilter,
+    mut accept: impl FnMut(Entity) -> bool,
+) -> bool {
+    let mut found = false;
+    query.shape_intersections_callback(shape, position, rotation, filter, |entity| {
+        found = found || accept(entity);
+        !found
+    });
+    found
+}
+
+pub(crate) fn is_clear(
+    query: &SpatialQuery,
+    shape: &Collider,
+    position: Vec3,
+    rotation: Quat,
+    filter: &SpatialQueryFilter,
+) -> bool {
+    !any_overlap(query, shape, position, rotation, filter, |_| true)
+}
+
 pub fn solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
     SpatialQueryFilter::from_mask(LayerMask::DEFAULT).with_excluded_entities(excluded)
 }
@@ -156,7 +184,7 @@ impl Plugin for EnvironmentPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (hazards::boundaries, hazards::damage)
+                hazards::boundaries
                     .run_if(crate::maps::origins_only)
                     .in_set(GameStep::Combat)
                     .run_if(in_state(GameState::Playing)),
@@ -223,17 +251,17 @@ pub(crate) fn slow(
         return;
     };
     for (pose, shape, owned, health, mut motion) in &mut players {
-        let touching = query.shape_intersections(
+        let muddy = any_overlap(
+            &query,
             shape,
             pose.translation,
             Quat::IDENTITY,
             &SpatialQueryFilter::from_mask(2u32),
+            |entity| volumes.contains(entity),
+        ) && matches!(
+            health.state(),
+            crate::life::LifeState::Standing | crate::life::LifeState::Downed
         );
-        let muddy = touching.iter().any(|entity| volumes.contains(*entity))
-            && matches!(
-                health.state(),
-                crate::life::LifeState::Standing | crate::life::LifeState::Downed
-            );
         motion.muddy = muddy;
         let steps =
             crate::gameplay::clock::advance(&mut motion.clock, time.delta_secs(), mud.interval);
@@ -308,4 +336,53 @@ fn feedback(
             });
         }
     }
+}
+
+#[test]
+fn any_overlap_preserves_filters_and_stops_across_physics_trees() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = crate::test_support::fixed_physics_app();
+    let ids = [RigidBody::Static, RigidBody::Kinematic].map(|body| {
+        app.world_mut()
+            .spawn((body, Collider::sphere(1.), Transform::IDENTITY))
+            .id()
+    });
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(move |spatial: SpatialQuery| {
+            let shape = Collider::sphere(0.5);
+            let touches = |p, filter: &SpatialQueryFilter| {
+                spatial.shape_intersections(&shape, p, Quat::IDENTITY, filter)
+            };
+            assert_eq!(touches(Vec3::ZERO, &solids([])).len(), 2);
+            for filter in [solids([]), solids([ids[0]]), solids([ids[1]]), solids(ids)] {
+                for p in [Vec3::ZERO, Vec3::X, Vec3::Y * 2.] {
+                    let hits = touches(p, &filter);
+                    let mut visited = 0;
+                    assert_eq!(
+                        any_overlap(&spatial, &shape, p, Quat::IDENTITY, &filter, |_| {
+                            visited += 1;
+                            true
+                        }),
+                        !hits.is_empty()
+                    );
+                    assert_eq!(visited, usize::from(!hits.is_empty()));
+                    for target in ids {
+                        assert_eq!(
+                            any_overlap(
+                                &spatial,
+                                &shape,
+                                p,
+                                Quat::IDENTITY,
+                                &filter,
+                                |other| other == target
+                            ),
+                            hits.contains(&target)
+                        );
+                    }
+                }
+            }
+        })
+        .unwrap();
 }

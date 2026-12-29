@@ -404,9 +404,14 @@ impl Navigation {
                         )
                         .is_some()
                 } else {
-                    spatial
-                        .shape_intersections(&shape, start, Quat::IDENTITY, &filter)
-                        .contains(&owner)
+                    crate::environment::any_overlap(
+                        spatial,
+                        &shape,
+                        start,
+                        Quat::IDENTITY,
+                        &filter,
+                        |hit| hit == owner,
+                    )
                 };
                 if hit {
                     blocked.push((from, slot));

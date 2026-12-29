@@ -773,15 +773,13 @@ fn surroundings(
         .hunched
         .as_ref()
         .is_some_and(|v| v.touches(&body, &actor.body))
-        || spatial
-            .shape_intersections(
-                &actor.body,
-                body.translation,
-                Quat::IDENTITY,
-                &avian3d::prelude::SpatialQueryFilter::from_mask(crate::access::ZONE_SENSOR_LAYER),
-            )
-            .into_iter()
-            .any(|e| {
+        || crate::environment::any_overlap(
+            &spatial,
+            &actor.body,
+            body.translation,
+            Quat::IDENTITY,
+            &avian3d::prelude::SpatialQueryFilter::from_mask(crate::access::ZONE_SENSOR_LAYER),
+            |e| {
                 zones.get(e).is_ok_and(|sensor| {
                     matches!(
                         sensor.zone.0.as_str(),
@@ -808,7 +806,8 @@ fn surroundings(
                             | "zone.tunnel_gun2saloon"
                     )
                 })
-            });
+            },
+        );
     let radius = if actor.nearby { 120. } else { 60. };
     actor.nearby = zombies.iter().any(|(other, h)| {
         h.state() == LifeState::ActorAlive

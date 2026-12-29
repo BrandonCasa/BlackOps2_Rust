@@ -362,16 +362,16 @@ pub(super) fn update(
                         ..default()
                     };
                     state.accepts_actor(&actor, Some(client_mode.0))
-                        && spatial
-                            .shape_intersections(
-                                player_shape,
-                                player_pose.translation,
-                                player_pose.rotation,
-                                &SpatialQueryFilter::from_mask(
-                                    crate::environment::triggers::TRIGGER_LAYER,
-                                ),
-                            )
-                            .contains(&trigger)
+                        && crate::environment::any_overlap(
+                            &spatial,
+                            player_shape,
+                            player_pose.translation,
+                            player_pose.rotation,
+                            &SpatialQueryFilter::from_mask(
+                                crate::environment::triggers::TRIGGER_LAYER,
+                            ),
+                            |hit| hit == trigger,
+                        )
                 });
             if inside && !machine.bump_inside {
                 crate::audio::emit(

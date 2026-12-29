@@ -1,8 +1,4 @@
-use crate::{
-    GameState,
-    damage::{DamageQueue, Impact, ImpactSource},
-    gameplay::GameStep,
-};
+use crate::{GameState, damage::ImpactSource, gameplay::GameStep};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -303,66 +299,18 @@ impl DamageEmitter {
     }
 }
 
-#[derive(Component)]
-pub struct DamageContact {
-    pub(crate) session: crate::session::SessionId,
-    pub amount: u32,
-}
-
 pub struct SupportPlugin;
 impl Plugin for SupportPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<EnvironmentalHit>().add_systems(
             FixedUpdate,
-            (
-                contacts,
-                observe_hits
-                    .after(crate::gameplay::combat)
-                    .after(crate::projectiles::flight)
-                    .after(crate::equipment::resolve_blasts),
-            )
+            observe_hits
+                .after(crate::gameplay::combat)
+                .after(crate::projectiles::flight)
+                .after(crate::equipment::resolve_blasts)
                 .in_set(GameStep::Combat)
                 .run_if(in_state(GameState::Playing)),
         );
-    }
-}
-
-fn contacts(
-    session: Res<crate::session::SessionId>,
-    spatial: SpatialQuery,
-    emitters: Query<(
-        Entity,
-        &DamageEmitter,
-        &DamageContact,
-        &Collider,
-        &GlobalTransform,
-    )>,
-    targets: Query<(), With<crate::life::Vitality>>,
-    mut damage: ResMut<DamageQueue>,
-) {
-    for (owner, emitter, contact, shape, pose) in &emitters {
-        if contact.session != *session {
-            continue;
-        }
-        let pose = pose.compute_transform();
-        for target in spatial.shape_intersections(
-            shape,
-            pose.translation,
-            pose.rotation,
-            &SpatialQueryFilter::default().with_excluded_entities([owner]),
-        ) {
-            if targets.contains(target) {
-                damage.0.push(Impact {
-                    point: None,
-                    attacker: owner,
-                    target,
-                    source: emitter.source(),
-                    category: crate::origins::DamageCategory::Crush,
-                    region: crate::weapons::HitRegion::Torso,
-                    amount: contact.amount,
-                });
-            }
-        }
     }
 }
 

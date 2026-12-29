@@ -198,14 +198,18 @@ fn drops(
             || available == 0
             || aid.network.len() >= 5
             || session.random() % 100 <= 35
-            || !spatial
-                .shape_intersections(collider, pose.translation, pose.rotation, &filter)
-                .iter()
-                .any(|e| {
+            || !crate::environment::any_overlap(
+                &spatial,
+                collider,
+                pose.translation,
+                pose.rotation,
+                &filter,
+                |e| {
                     zones
-                        .get(*e)
+                        .get(e)
                         .is_ok_and(|zone| access.reachable.contains(&zone.zone))
-                })
+                },
+            )
         {
             continue;
         }

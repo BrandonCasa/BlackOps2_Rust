@@ -265,9 +265,7 @@ fn positions(
                 &Transform::from_translation(center),
                 access,
                 volumes,
-            ) || !spatial
-                .shape_intersections(&shape, center, Quat::IDENTITY, &filter)
-                .is_empty()
+            ) || !crate::environment::is_clear(spatial, &shape, center, Quat::IDENTITY, &filter)
             {
                 continue;
             }

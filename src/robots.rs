@@ -1022,14 +1022,14 @@ fn foot_events(
             }
             if safe.iter().any(|(shape, pose)| {
                 let pose = pose.compute_transform();
-                spatial
-                    .shape_intersections(
-                        shape,
-                        pose.translation,
-                        pose.rotation,
-                        &SpatialQueryFilter::default(),
-                    )
-                    .contains(&owner)
+                crate::environment::any_overlap(
+                    &spatial,
+                    shape,
+                    pose.translation,
+                    pose.rotation,
+                    &SpatialQueryFilter::default(),
+                    |hit| hit == owner,
+                )
             }) {
                 continue;
             }
@@ -1472,14 +1472,13 @@ fn select_landing(
         !reservations
             .iter()
             .any(|r| r.point.distance_squared(feet) < 1.5_f32.powi(2))
-            && spatial
-                .shape_intersections(
-                    &shape,
-                    feet + Vec3::Y * (height * 0.5 + 0.025),
-                    Quat::IDENTITY,
-                    &filter,
-                )
-                .is_empty()
+            && crate::environment::is_clear(
+                spatial,
+                &shape,
+                feet + Vec3::Y * (height * 0.5 + 0.025),
+                Quat::IDENTITY,
+                &filter,
+            )
     };
     if occupancy.tank_bunker {
         return source::TANK_LANDINGS

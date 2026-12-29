@@ -273,8 +273,6 @@ impl DoorProp {
 }
 #[derive(Resource, Default)]
 pub struct CurrentZone(pub Option<ZoneId>);
-#[derive(Resource, Default)]
-pub struct PlayerZoneContacts(pub BTreeSet<ZoneId>);
 
 #[derive(Resource)]
 pub(crate) struct ZoneScan {
@@ -302,7 +300,7 @@ impl ZoneScan {
         &mut self,
         delta: std::time::Duration,
         content: &ContentCatalog,
-        contacts: &BTreeSet<ZoneId>,
+        contacts: &[usize],
         access: &mut ZoneAccess,
     ) -> (Vec<NewZoneActive>, bool) {
         self.timer.tick(delta);
@@ -315,11 +313,12 @@ impl ZoneScan {
         }
         let mut events = Vec::new();
         while let Some(zone) = content.zones.get(self.cursor) {
+            let index = self.cursor;
             self.cursor += 1;
             if !access.reachable.contains(&zone.id) {
                 continue;
             }
-            if contacts.contains(&zone.id) {
+            if contacts.contains(&index) {
                 self.occupied.insert(zone.id.clone());
                 self.active.insert(zone.id.clone());
                 if self.previous.as_ref() != Some(&zone.id) {
@@ -358,11 +357,9 @@ impl ZoneScan {
             self.occupied.insert(initial.id.clone());
         }
         let changed = access.active != self.active || access.occupied != self.occupied;
-        if access.active != self.active {
-            access.active.clone_from(&self.active);
-        }
-        if access.occupied != self.occupied {
-            access.occupied.clone_from(&self.occupied);
+        if changed {
+            std::mem::swap(&mut access.active, &mut self.active);
+            std::mem::swap(&mut access.occupied, &mut self.occupied);
         }
         self.cursor = 0;
         self.timer = Timer::from_seconds(1., TimerMode::Once);
@@ -373,15 +370,53 @@ impl ZoneScan {
 fn scan_zones(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
-    contacts: Res<PlayerZoneContacts>,
+    query: SpatialQuery,
+    players: Query<(&Transform, &Collider, &crate::life::Vitality), With<Player>>,
+    volumes: Query<&ZoneSensor, Without<Player>>,
+    mut zone: ResMut<CurrentZone>,
+    mut contacts: Local<Vec<usize>>,
     mut scan: ResMut<ZoneScan>,
     mut access: ResMut<ZoneAccess>,
     mut active: MessageWriter<NewZoneActive>,
 ) {
+    // Collect indices into the source table. Several convex volumes can
+    // belong to one zone, and source order wins overlaps.
+    contacts.clear();
+    if let Ok((pose, shape, life)) = players.single()
+        && occupies_zone(life)
+    {
+        query.shape_intersections_callback(
+            shape,
+            pose.translation,
+            pose.rotation,
+            &SpatialQueryFilter::from_mask(ZONE_SENSOR_LAYER),
+            |e| {
+                if let Ok(sensor) = volumes.get(e)
+                    && let Some(index) = game
+                        .content
+                        .zones
+                        .iter()
+                        .position(|zone| zone.id == sensor.zone)
+                {
+                    contacts.push(index);
+                }
+                true
+            },
+        );
+    }
+    let candidate = contacts
+        .iter()
+        .copied()
+        .filter(|&index| access.reachable.contains(&game.content.zones[index].id))
+        .min()
+        .map(|index| &game.content.zones[index].id);
+    if zone.0.as_ref() != candidate {
+        zone.0 = candidate.cloned();
+    }
     let (events, changed) = scan.update(
         time.delta(),
         &game.content,
-        &contacts.0,
+        &contacts,
         access.bypass_change_detection(),
     );
     active.write_batch(events);
@@ -390,63 +425,24 @@ fn scan_zones(
     }
 }
 
+fn occupies_zone(life: &crate::life::Vitality) -> bool {
+    matches!(
+        life.state(),
+        crate::life::LifeState::Standing | crate::life::LifeState::Downed
+    )
+}
 fn clear_removed_player_contacts(
     players: Query<&crate::life::Vitality, With<Player>>,
     mut zone: ResMut<CurrentZone>,
-    mut contacts: ResMut<PlayerZoneContacts>,
 ) {
-    if !players.iter().any(|life| {
-        matches!(
-            life.state(),
-            crate::life::LifeState::Standing | crate::life::LifeState::Downed
-        )
-    }) {
+    if zone.0.is_some() && !players.iter().any(occupies_zone) {
         zone.0 = None;
-        contacts.0.clear();
     }
 }
 pub(crate) const ZONE_SENSOR_LAYER: u32 = 2048;
 #[derive(Component)]
 pub(crate) struct ZoneSensor {
     pub(crate) zone: ZoneId,
-}
-fn locate(
-    query: SpatialQuery,
-    players: Query<(&Transform, &Collider, &crate::life::Vitality), With<Player>>,
-    volumes: Query<&ZoneSensor, Without<Player>>,
-    mut zone: ResMut<CurrentZone>,
-    mut contacts: ResMut<PlayerZoneContacts>,
-    access: Res<ZoneAccess>,
-    game: Res<GameDefinition>,
-) {
-    let Ok((pose, shape, life)) = players.single() else {
-        zone.0 = None;
-        contacts.0.clear();
-        return;
-    };
-    if !matches!(
-        life.state(),
-        crate::life::LifeState::Standing | crate::life::LifeState::Downed
-    ) {
-        zone.0 = None;
-        contacts.0.clear();
-        return;
-    }
-    let filter = SpatialQueryFilter::from_mask(ZONE_SENSOR_LAYER);
-    let touching: BTreeSet<_> = query
-        .shape_intersections(shape, pose.translation, pose.rotation, &filter)
-        .into_iter()
-        .filter_map(|e| volumes.get(e).ok())
-        .map(|sensor| sensor.zone.clone())
-        .collect();
-    let candidate = game
-        .content
-        .zones
-        .iter()
-        .find(|zone| touching.contains(&zone.id) && access.reachable.contains(&zone.id))
-        .map(|zone| zone.id.clone());
-    contacts.0 = touching;
-    zone.0 = candidate;
 }
 pub struct AccessPlugin;
 impl Plugin for AccessPlugin {
@@ -455,7 +451,6 @@ impl Plugin for AccessPlugin {
             crate::session::SessionTeardown,
             (
                 crate::session::reset::<CurrentZone>,
-                crate::session::reset::<PlayerZoneContacts>,
                 crate::session::reset::<ZoneScan>,
                 crate::session::clear::<NewZoneActive>,
                 crate::session::clear::<ZoneFlagSet>,
@@ -467,7 +462,6 @@ impl Plugin for AccessPlugin {
             .add_message::<NewZoneActive>()
             .add_observer(activate_triggers)
             .init_resource::<CurrentZone>()
-            .init_resource::<PlayerZoneContacts>()
             .init_resource::<ZoneScan>()
             .add_systems(
                 OnEnter(GameState::StartingSession),
@@ -498,7 +492,7 @@ impl Plugin for AccessPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (apply_flags, locate, scan_zones)
+                (apply_flags, scan_zones)
                     .chain()
                     .in_set(GameStep::Movement)
                     .after(crate::player::move_player)
@@ -562,14 +556,12 @@ fn assemble(
     mut access: ResMut<ZoneAccess>,
     volumes: Query<(), With<ZoneSensor>>,
     mut zone: ResMut<CurrentZone>,
-    mut contacts: ResMut<PlayerZoneContacts>,
     mut scan: ResMut<ZoneScan>,
 ) {
     if !players.is_empty() {
         return;
     }
     zone.0 = None;
-    contacts.0.clear();
     *scan = default();
     if volumes.is_empty() {
         for v in &definition.access.volumes {
@@ -711,4 +703,67 @@ fn unlocked_door_releases_collision_then_completes_one_animation() {
             .count(),
         1
     );
+}
+
+#[test]
+fn overlapping_zone_sensors_prefer_the_first_reachable_zone_and_clear_on_death() {
+    use crate::{
+        life::{PlayerLethalPolicy, Vitality},
+        test_support::{GAME, fixed_physics_app, standing_player},
+    };
+    let mut app = fixed_physics_app();
+    let mut game = GAME.clone();
+    game.content.zones.truncate(2);
+    let ids: Vec<_> = game.content.zones.iter().map(|z| z.id.clone()).collect();
+    let mut access = ZoneAccess::default();
+    access.reachable.extend(ids.iter().cloned());
+    app.insert_resource(game)
+        .insert_resource(access)
+        .init_resource::<CurrentZone>()
+        .init_resource::<ZoneScan>()
+        .add_message::<NewZoneActive>()
+        .add_systems(Update, scan_zones);
+    for i in [1, 0, 1] {
+        app.world_mut().spawn((
+            RigidBody::Static,
+            ZoneSensor {
+                zone: ids[i].clone(),
+            },
+            Sensor,
+            Collider::cuboid(2., 2., 2.),
+            CollisionLayers::new(ZONE_SENSOR_LAYER, LayerMask::NONE),
+            Transform::IDENTITY,
+        ));
+    }
+    let player = app
+        .world_mut()
+        .spawn((
+            standing_player(1.8, 1.6),
+            Collider::sphere(0.5),
+            Transform::IDENTITY,
+            Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
+        ))
+        .id();
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().resource::<CurrentZone>().0.as_ref(),
+        Some(&ids[0])
+    );
+    app.world_mut()
+        .resource_mut::<ZoneAccess>()
+        .reachable
+        .remove(&ids[0]);
+    app.update();
+    assert_eq!(
+        app.world().resource::<CurrentZone>().0.as_ref(),
+        Some(&ids[1])
+    );
+    app.world_mut()
+        .get_mut::<Vitality>(player)
+        .unwrap()
+        .kill_human()
+        .unwrap();
+    app.update();
+    assert!(app.world().resource::<CurrentZone>().0.is_none());
 }

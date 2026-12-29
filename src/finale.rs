@@ -300,14 +300,14 @@ fn fists(
         }
         for (entity, pose, reward) in &rewards {
             if reward.owner != owner
-                || !spatial
-                    .shape_intersections(
-                        &Collider::cuboid(0.508, 0.508, 0.127),
-                        pose.translation,
-                        pose.rotation,
-                        &SpatialQueryFilter::default(),
-                    )
-                    .contains(&owner)
+                || !crate::environment::any_overlap(
+                    &spatial,
+                    &Collider::cuboid(0.508, 0.508, 0.127),
+                    pose.translation,
+                    pose.rotation,
+                    &SpatialQueryFilter::default(),
+                    |hit| hit == owner,
+                )
             {
                 continue;
             }

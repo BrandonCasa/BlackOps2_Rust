@@ -184,6 +184,43 @@ fn volume_center(volume: &VolumeDefinition) -> Option<Vec3> {
 #[derive(Component)]
 pub struct MapTrigger(pub String);
 
+pub(crate) type ActiveVolumes<'w, 's> = Query<'w, 's, (&'static MapTrigger, &'static TriggerState)>;
+
+pub(crate) fn active_target(
+    game: &GameDefinition,
+    volumes: &ActiveVolumes,
+    entity: Entity,
+    name: &str,
+) -> bool {
+    volumes.get(entity).is_ok_and(|(volume, state)| {
+        state.enabled
+            && game
+                .environment
+                .trigger(&volume.0)
+                .and_then(|trigger| trigger.source.get("targetname"))
+                .is_some_and(|target| target == name)
+    })
+}
+
+pub(crate) fn in_volume(
+    game: &GameDefinition,
+    volumes: &ActiveVolumes,
+    spatial: &SpatialQuery,
+    shape: &Collider,
+    position: Vec3,
+    rotation: Quat,
+    name: &str,
+) -> bool {
+    super::any_overlap(
+        spatial,
+        shape,
+        position,
+        rotation,
+        &SpatialQueryFilter::from_mask(TRIGGER_LAYER),
+        |e| active_target(game, volumes, e, name),
+    )
+}
+
 /// Parse passive audio sensors once, when their source trigger is spawned.
 #[derive(Component)]
 pub(crate) enum SoundSensor {

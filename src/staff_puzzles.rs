@@ -1175,10 +1175,7 @@ fn fire(
     game: Res<crate::assets::GameDefinition>,
     server: Res<AssetServer>,
     spatial: SpatialQuery,
-    volumes: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    volumes: crate::environment::triggers::ActiveVolumes,
     players: Query<(Entity, &Transform, &WeaponInventory), With<Player>>,
     enemies: Query<(
         &Transform,
@@ -1249,24 +1246,15 @@ fn fire(
         }
     }
     let inside = |point| {
-        spatial
-            .shape_intersections(
-                &Collider::sphere(0.1),
-                point,
-                Quat::IDENTITY,
-                &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
-            )
-            .iter()
-            .filter_map(|e| volumes.get(*e).ok())
-            .filter(|(_, state)| state.enabled)
-            .map(|(volume, _)| volume)
-            .any(|v| {
-                game.environment.trigger(&v.0).is_some_and(|t| {
-                    t.source
-                        .get("targetname")
-                        .is_some_and(|n| n == "fire_sacrifice_volume")
-                })
-            })
+        crate::environment::triggers::in_volume(
+            &game,
+            &volumes,
+            &spatial,
+            &Collider::sphere(0.1),
+            point,
+            Quat::IDENTITY,
+            "fire_sacrifice_volume",
+        )
     };
     for impact in impacts.read() {
         if !impact.weapon.0.contains("staff_fire") {

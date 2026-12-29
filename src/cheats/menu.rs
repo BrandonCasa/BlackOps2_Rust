@@ -462,14 +462,13 @@ fn execute(world: &mut World, action: Action) {
                     let query = spatial.get(world).expect("game physics is installed");
                     let pose = world.get::<Transform>(player).unwrap();
                     let collider = world.get::<Collider>(player).unwrap();
-                    let blocked = !query
-                        .shape_intersections(
-                            collider,
-                            pose.translation,
-                            pose.rotation,
-                            &crate::environment::player_solids([player]),
-                        )
-                        .is_empty();
+                    let blocked = !crate::environment::is_clear(
+                        &query,
+                        collider,
+                        pose.translation,
+                        pose.rotation,
+                        &crate::environment::player_solids([player]),
+                    );
                     let fallback = blocked.then(|| {
                         let height = world.get::<Player>(player).unwrap().height;
                         flight.origin.translation - Vec3::Y * height * 0.5
