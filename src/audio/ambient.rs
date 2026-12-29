@@ -162,15 +162,12 @@ fn listen(
         && audio.aliases.contains_key(alias)
         && listener.tone.is_none_or(|id| !exists.contains(id))
     {
-        let sound = emit_loop(&mut commands, alias.clone(), SoundSource::attached(entity));
-        if package.fades[0] > 0. {
-            commands.entity(sound).insert(SoundFade {
-                duration: package.fades[0],
-                remaining: package.fades[0],
-                out: false,
-            });
-        }
-        listener.tone = Some(sound);
+        listener.tone = Some(fade_in_loop(
+            &mut commands,
+            alias,
+            SoundSource::attached(entity),
+            package.fades[0],
+        ));
     }
     for (timer, element) in listener.delays.iter_mut().zip(&package.elements) {
         *timer -= time.delta_secs();

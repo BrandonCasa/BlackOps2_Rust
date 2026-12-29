@@ -360,16 +360,12 @@ pub(crate) fn tick(
         }
         weather.ambient_alias = suffix;
         if game.audio.aliases.contains_key(suffix) {
-            let entity = crate::audio::emit_loop(
+            let entity = crate::audio::fade_in_loop(
                 &mut commands,
                 suffix,
                 crate::audio::SoundSource::attached(player_entity),
+                0.5,
             );
-            commands.entity(entity).insert(crate::audio::SoundFade {
-                remaining: 0.5,
-                duration: 0.5,
-                out: false,
-            });
             weather.audio = Some(entity);
         }
     }

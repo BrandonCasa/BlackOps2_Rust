@@ -545,16 +545,12 @@ fn machine_presentation(
                 "zmb_rand_perk_start",
                 crate::audio::SoundSource::attached(entity),
             );
-            let sound = crate::audio::emit_loop(
+            let sound = crate::audio::fade_in_loop(
                 &mut commands,
                 "zmb_rand_perk_loop",
                 crate::audio::SoundSource::attached(entity),
+                0.5,
             );
-            commands.entity(sound).insert(crate::audio::SoundFade {
-                remaining: 0.5,
-                duration: 0.5,
-                out: false,
-            });
             visual.motor = Some(sound);
             crate::audio::emit(
                 &mut commands,

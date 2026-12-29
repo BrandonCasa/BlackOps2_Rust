@@ -229,7 +229,7 @@ struct TriggerAudio {
     background_poll: BTreeMap<Entity, f32>,
     background_sample: f32,
     background_selected: String,
-    background_pending: Option<(String, f32)>,
+    background_pending: Option<f32>,
     background_sound: Option<Entity>,
     maelstrom_until: f32,
     maelstrom_poll: f32,
@@ -269,16 +269,12 @@ fn trigger_sound(
         state.maelstrom_poll = state.clock + 0.1;
         state.maelstrom_until = state.clock + 2.;
         if state.maelstrom_sound.is_none() {
-            let entity = emit_loop(
+            let entity = fade_in_loop(
                 &mut commands,
                 "amb_maelstrom",
                 SoundSource::World(Vec3::ZERO),
+                3.,
             );
-            commands.entity(entity).insert(SoundFade {
-                remaining: 3.,
-                duration: 3.,
-                out: false,
-            });
             state.maelstrom_sound = Some(entity);
         }
     }
@@ -407,16 +403,12 @@ fn trigger_audio(
                         "zmb_zone_plate_down",
                         SoundSource::World(location),
                     );
-                    let sound = emit_loop(
+                    let sound = fade_in_loop(
                         &mut commands,
                         "zmb_zone_plate_loop",
                         SoundSource::World(location),
+                        2.,
                     );
-                    commands.entity(sound).insert(SoundFade {
-                        remaining: 2.,
-                        duration: 2.,
-                        out: false,
-                    });
                     state.capture = Some((*entity, player));
                     state.capture_poll = now + 0.1;
                     state.capture_sound = Some(sound);
@@ -456,23 +448,18 @@ fn trigger_audio(
             if let Some(entity) = state.background_sound.take() {
                 fade_out(&mut commands, entity, 2.);
             }
-            state.background_pending = Some((state.background.clone(), now + 2.));
+            state.background_pending = Some(now + 2.);
         }
     }
-    if state
-        .background_pending
-        .as_ref()
-        .is_some_and(|(_, until)| now >= *until)
-    {
-        let (alias, _) = state.background_pending.take().unwrap();
-        if alias != "null" {
-            let sound = emit_loop(&mut commands, alias, SoundSource::World(Vec3::ZERO));
-            commands.entity(sound).insert(SoundFade {
-                remaining: 2.,
-                duration: 2.,
-                out: false,
-            });
-            state.background_sound = Some(sound);
+    if state.background_pending.is_some_and(|until| now >= until) {
+        state.background_pending = None;
+        if state.background_selected != "null" {
+            state.background_sound = Some(fade_in_loop(
+                &mut commands,
+                &state.background_selected,
+                SoundSource::World(Vec3::ZERO),
+                2.,
+            ));
         }
     }
 }
@@ -1282,29 +1269,20 @@ fn world(
         keep
     });
     for (key, (alias, source)) in wanted {
-        if !state.loops.contains_key(&key) {
-            let entity = emit_loop(&mut commands, alias, source);
-            if key.starts_with("mus_gramophone_") {
-                commands.entity(entity).insert(SoundControl {
-                    volume: 4.,
-                    ..default()
-                });
-            }
-            if key == "player.laststand" {
-                commands.entity(entity).insert(SoundControl {
-                    volume: 0.3,
-                    ..default()
-                });
-            }
-            if key == "raid.music" {
-                commands.entity(entity).insert(SoundFade {
-                    remaining: 5.,
-                    duration: 5.,
-                    out: false,
-                });
-            }
-            state.loops.insert(key, entity);
-        }
+        state.loops.entry(key).or_insert_with_key(|key| {
+            let fade = if key == "raid.music" { 5. } else { 0. };
+            let entity = fade_in_loop(&mut commands, alias, source, fade);
+            let volume = match key.as_str() {
+                "player.laststand" => 0.3,
+                key if key.starts_with("mus_gramophone_") => 4.,
+                _ => return entity,
+            };
+            commands.entity(entity).insert(SoundControl {
+                volume,
+                ..default()
+            });
+            entity
+        });
     }
     if let Some(&heartbeat) = state.loops.get("player.heartbeat") {
         let control = if downed {

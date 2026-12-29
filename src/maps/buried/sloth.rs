@@ -2,7 +2,7 @@
 //! towards a wave, acquire combat aggro or share the zombie damage route.
 use super::*;
 use crate::{
-    audio::{self, SoundFade, SoundSource, SurfaceSound},
+    audio::{self, SoundSource, SurfaceSound},
     damage::{DamageQueue, Impact, ImpactSource},
     gameplay::{Navigation, Zombie},
     interactions::{InteractionFocus, InteractionSearch},
@@ -1337,16 +1337,12 @@ impl Breath {
         if self.delay > 0. {
             self.delay -= dt;
             if self.delay <= 0. {
-                let source = audio::emit_loop(
+                let source = audio::fade_in_loop(
                     commands,
                     format!("zmb_ai_sloth_lp_{}", self.alias),
                     SoundSource::attached(anchor),
+                    0.75,
                 );
-                commands.entity(source).insert(SoundFade {
-                    remaining: 0.75,
-                    duration: 0.75,
-                    out: false,
-                });
                 self.source = Some(source);
             }
         }

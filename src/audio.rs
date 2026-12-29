@@ -604,29 +604,42 @@ impl Default for SoundControl {
     }
 }
 pub fn emit(commands: &mut Commands, alias: impl Into<String>, source: SoundSource) -> Entity {
-    commands
-        .spawn((
-            SessionEntity,
-            SoundRequest {
-                alias: alias.into(),
-                source,
-                looping: false,
-            },
-        ))
-        .id()
+    request(commands, alias.into(), source, false)
 }
 pub fn emit_loop(commands: &mut Commands, alias: impl Into<String>, source: SoundSource) -> Entity {
+    request(commands, alias.into(), source, true)
+}
+
+fn request(commands: &mut Commands, alias: String, source: SoundSource, looping: bool) -> Entity {
     commands
         .spawn((
             SessionEntity,
             SoundRequest {
-                alias: alias.into(),
+                alias,
                 source,
-                looping: true,
+                looping,
             },
         ))
         .id()
 }
+
+pub(crate) fn fade_in_loop(
+    commands: &mut Commands,
+    alias: impl Into<String>,
+    source: SoundSource,
+    duration: f32,
+) -> Entity {
+    let sound = emit_loop(commands, alias, source);
+    if duration > 0. {
+        commands.entity(sound).insert(SoundFade {
+            remaining: duration,
+            duration,
+            out: false,
+        });
+    }
+    sound
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct StoryReservation(pub Option<Entity>);
 #[derive(Resource, Default)]
@@ -1401,7 +1414,7 @@ fn maintain(
                     commands.entity(entity).try_despawn();
                     continue;
                 }
-                commands.entity(entity).remove::<SoundFade>();
+                commands.entity(entity).try_remove::<SoundFade>();
             }
         }
         if playing && !semantic.accepted {
@@ -1553,7 +1566,7 @@ fn route(
                 commands.spawn((SessionEntity, RoomOutput::new(bus)));
             }
             semantic.voice = Some(voice);
-            commands.entity(entity).remove::<PendingRoom>();
+            commands.entity(entity).try_remove::<PendingRoom>();
         }
     }
 }
