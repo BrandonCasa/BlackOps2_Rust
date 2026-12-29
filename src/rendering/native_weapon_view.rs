@@ -1,10 +1,11 @@
 use super::native::{NativeWorldObject, NativeWorldScene};
 use bevy::{
     ecs::system::SystemParam,
-    platform::collections::HashMap,
     prelude::*,
     render::{
-        Extract, ExtractSchedule, RenderApp, render_resource::ShaderType, sync_world::MainEntity,
+        Extract, ExtractSchedule, RenderApp,
+        render_resource::ShaderType,
+        sync_world::{MainEntity, MainEntityHashMap},
     },
 };
 
@@ -40,7 +41,7 @@ pub(crate) struct NativeWeaponInputs {
 #[derive(Component)]
 pub(crate) struct NativeWeaponViewOwner(pub Entity);
 #[derive(Resource, Default)]
-pub(crate) struct NativeWeaponOwners(pub HashMap<MainEntity, NativeWeaponInputs>);
+pub(crate) struct NativeWeaponOwners(pub MainEntityHashMap<NativeWeaponInputs>);
 
 /// Weapon depth uses a 0.1-inch near plane and the range [63/64, 1].
 pub(crate) fn viewmodel_projection(mut rows: [Vec4; 4]) -> [Vec4; 4] {

@@ -189,6 +189,7 @@ pub(crate) fn try_read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T,
     serde_json::from_slice(&bytes).map_err(|error| format!("Decode {}: {error}", path.display()))
 }
 
+#[cfg(test)]
 pub(crate) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     try_read(path).unwrap_or_else(|error| panic!("{error}"))
 }

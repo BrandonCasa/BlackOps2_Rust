@@ -32,7 +32,7 @@ use bevy::{
         },
     },
     mesh::VertexBufferLayout,
-    platform::collections::HashMap,
+    platform::collections::{HashMap, hash_map::Entry},
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
@@ -50,7 +50,7 @@ use bevy::{
         },
         renderer::{RenderDevice, RenderQueue},
         sync_component::{SyncComponent, SyncComponentPlugin},
-        sync_world::{MainEntity, RenderEntity},
+        sync_world::{MainEntity, MainEntityHashMap, RenderEntity},
         texture::GpuImage,
         view::{ExtractedView, RenderVisibleEntities, RetainedViewEntity, ViewTarget},
     },
@@ -2049,6 +2049,11 @@ impl NativeModelScene {
     }
 }
 
+struct ViewOffsets {
+    scenes: [ModelSceneOffsets; 2],
+    scripted: Option<u32>,
+}
+
 #[derive(Resource, Default)]
 struct ModelUniforms {
     scenes: DynamicUniformBuffer<NativeModelScene>,
@@ -2059,14 +2064,14 @@ struct ModelUniforms {
     scripts: DynamicUniformBuffer<NativeModelScriptInputs>,
     draw_matrices: DynamicUniformBuffer<NativeModelDrawMatrices>,
     draw_matrix_offsets: HashMap<(RetainedViewEntity, MainEntity), u32>,
-    scene_offsets: HashMap<RetainedViewEntity, [ModelSceneOffsets; 2]>,
-    scripted_scene_offsets: HashMap<RetainedViewEntity, u32>,
-    object_offsets: HashMap<(MainEntity, bool), (u32, bool)>,
-    script_offsets: HashMap<MainEntity, u32>,
+    scene_offsets: HashMap<RetainedViewEntity, ViewOffsets>,
+    // A placement can have both grid-lit and unlit surfaces.
+    object_offsets: [MainEntityHashMap<(u32, bool)>; 2],
+    script_offsets: MainEntityHashMap<u32>,
 }
 
 #[derive(Resource, Default)]
-struct ModelScriptOwners(HashMap<MainEntity, NativeModelScriptInputs>);
+struct ModelScriptOwners(MainEntityHashMap<NativeModelScriptInputs>);
 
 fn extract_script_owners(
     mut owners: ResMut<ModelScriptOwners>,
@@ -2302,11 +2307,12 @@ fn queue_models(
     frame: Res<FrameCount>,
     script_owners: Res<ModelScriptOwners>,
     weapon_owners: Res<NativeWeaponOwners>,
-    mut uniforms: ResMut<ModelUniforms>,
+    uniforms: ResMut<ModelUniforms>,
     mut queued: Local<HashMap<RetainedViewEntity, OpaqueBins>>,
     mut ordered: ResMut<NativeOrderedDraws>,
 ) {
     let (mut motion, geometries, animated, skins, origins, lights) = geometry_inputs;
+    let uniforms = uniforms.into_inner();
     uniforms.scenes.clear();
     uniforms.weapon_scene = None;
     uniforms.weapon_draws.clear();
@@ -2316,8 +2322,9 @@ fn queue_models(
     uniforms.draw_matrices.clear();
     uniforms.draw_matrix_offsets.clear();
     uniforms.scene_offsets.clear();
-    uniforms.scripted_scene_offsets.clear();
-    uniforms.object_offsets.clear();
+    for offsets in &mut uniforms.object_offsets {
+        offsets.clear();
+    }
     uniforms.script_offsets.clear();
     let mut atlas = atlas;
     let draw_function = draw_functions
@@ -2354,9 +2361,7 @@ fn queue_models(
         };
         let scene_offsets = scenes.map(|world| model_scene(world).upload(&mut uniforms.scenes));
         let upscale = resolution.is_some_and(|res| res.0.cmplt(size).any());
-        uniforms
-            .scene_offsets
-            .insert(view.retained_view_entity, scene_offsets);
+        let mut scripted = None;
         let mut motion = motion.for_view(view.retained_view_entity);
         let queued = queued.entry(view.retained_view_entity).or_default();
         for (&entity, &main_entity) in visible.iter_visible() {
@@ -2390,28 +2395,17 @@ fn queue_models(
                         .is_some_and(|end| u64::from(end) * 2 <= indices.size()),
                 "native static model draw must reference complete source Uint16 triangles"
             );
-            if material.family.view_constants()
-                && !uniforms
-                    .scripted_scene_offsets
-                    .contains_key(&view.retained_view_entity)
-            {
-                let offset = uniforms.scripted_scenes.push(&NativeModelScriptedScene {
+            if scripted.is_none() && material.family.view_constants() {
+                scripted = Some(uniforms.scripted_scenes.push(&NativeModelScriptedScene {
                     sun_position: scene.sun_position,
                     sun_diffuse: scene.sun_diffuse,
                     game_time: scene.game_time,
                     hero_lighting: [Vec4::X, Vec4::Y, Vec4::Z],
-                });
-                uniforms
-                    .scripted_scene_offsets
-                    .insert(view.retained_view_entity, offset);
+                }));
             }
             if material.family.script_inputs() {
-                let ModelUniforms {
-                    script_offsets,
-                    scripts,
-                    ..
-                } = &mut *uniforms;
-                script_offsets
+                uniforms
+                    .script_offsets
                     .entry(surface.script_owner)
                     .or_insert_with(|| {
                         let mut source = script_owners
@@ -2422,13 +2416,15 @@ fn queue_models(
                         if let Some(inputs) = weapon_owners.0.get(&surface.placement) {
                             source.weapon3.x = inputs.heat;
                         }
-                        scripts.push(&source)
+                        uniforms.scripts.push(&source)
                     });
             }
-            let object_key = (surface.placement, material.family.atlas());
-            if !uniforms.object_offsets.contains_key(&object_key) {
+            let use_atlas = material.family.atlas();
+            if let Entry::Vacant(entry) =
+                uniforms.object_offsets[usize::from(use_atlas)].entry(surface.placement)
+            {
                 let mut primary = source_object.primary;
-                let lighting = if material.family.atlas() {
+                let lighting = if use_atlas {
                     let Some(atlas) = atlas.as_deref_mut() else {
                         // A new view may be extracted before its lighting is ready.
                         continue;
@@ -2446,14 +2442,12 @@ fn queue_models(
                                 lighting
                             })
                     } else {
-                        atlas
-                            .touch(
-                                surface.placement,
-                                surface.colors_index,
-                                surface.visibility,
-                                frame.0,
-                            )
-                            .ok()
+                        atlas.touch(
+                            surface.placement,
+                            surface.colors_index,
+                            surface.visibility,
+                            frame.0,
+                        )
                     };
                     let Some(lighting) = lighting else {
                         continue;
@@ -2475,32 +2469,25 @@ fn queue_models(
                     reflection_lighting_sh2: source_object.reflection_lighting_sh2,
                     primary,
                 });
-                uniforms
-                    .object_offsets
-                    .insert(object_key, (offset, primary[0].w > 0.0));
+                entry.insert((offset, primary[0].w > 0.0));
             }
-            if material.family.draw_matrices()
-                && !uniforms
-                    .draw_matrix_offsets
-                    .contains_key(&(view.retained_view_entity, surface.placement))
-            {
-                let inputs = weapon_owners
-                    .0
-                    .get(&surface.placement)
-                    .copied()
-                    .unwrap_or_default();
-                let offset = uniforms.draw_matrices.push(&draw_constants(
-                    source_object,
-                    scene,
-                    UVec2::new(
-                        target.main_texture().width(),
-                        target.main_texture().height(),
-                    ),
-                    inputs,
-                ));
+            if material.family.draw_matrices() {
                 uniforms
                     .draw_matrix_offsets
-                    .insert((view.retained_view_entity, surface.placement), offset);
+                    .entry((view.retained_view_entity, surface.placement))
+                    .or_insert_with(|| {
+                        let inputs = weapon_owners
+                            .0
+                            .get(&surface.placement)
+                            .copied()
+                            .unwrap_or_default();
+                        uniforms.draw_matrices.push(&draw_constants(
+                            source_object,
+                            scene,
+                            size,
+                            inputs,
+                        ))
+                    });
             }
             let depth_filtering = if material.family.depth() {
                 let Some(view) = effect_view else {
@@ -2607,6 +2594,13 @@ fn queue_models(
                 surface.geometry.asset_id(),
             );
         }
+        uniforms.scene_offsets.insert(
+            view.retained_view_entity,
+            ViewOffsets {
+                scenes: scene_offsets,
+                scripted,
+            },
+        );
     }
     OpaqueBins::sweep(&mut queued, &mut phases);
     for draws in ordered.0.values_mut() {
@@ -2752,16 +2746,14 @@ fn draw_model<'w>(
             .geometry
             .buffers(geometries, animated, skin, surface.primary_byte_offset),
         uniforms.scene_offsets.get(&view.retained_view_entity),
-        uniforms
-            .object_offsets
-            .get(&(surface.placement, material.family.atlas())),
+        uniforms.object_offsets[usize::from(material.family.atlas())].get(&surface.placement),
     )
     else {
         return RenderCommandResult::Skip;
     };
     // Translated lit shaders inline the sun before applying the primary lamp.
     // The same visibility channel belongs to one light, including on old exports.
-    let offsets = scene_override.unwrap_or(scene_offsets[usize::from(surface.viewmodel)]);
+    let offsets = scene_override.unwrap_or(scene_offsets.scenes[usize::from(surface.viewmodel)]);
     let scene_offset = if matches!(material.family, NativeModelFamily::Map(layout) if layout.lighting)
         && (local_light
             || (super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent))
@@ -2776,12 +2768,9 @@ fn draw_model<'w>(
         };
         pass.set_bind_group(0, &depth.bind_group, &[frame.index()]);
     } else if material.family.view_constants() {
-        let (Some((_, scripted_scene)), Some(&offset)) = (
-            &groups.scripted_scene,
-            uniforms
-                .scripted_scene_offsets
-                .get(&view.retained_view_entity),
-        ) else {
+        let (Some((_, scripted_scene)), Some(offset)) =
+            (&groups.scripted_scene, scene_offsets.scripted)
+        else {
             return RenderCommandResult::Skip;
         };
         pass.set_bind_group(0, scripted_scene, &[scene_offset, offset]);
