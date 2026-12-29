@@ -192,9 +192,7 @@ pub(crate) fn begin(
         let weapon_id = profile.choose_weapon(&inventory);
         let weapon = definition
             .content
-            .weapons
-            .iter()
-            .find(|w| &w.id == weapon_id)
+            .weapon(weapon_id)
             .expect("validated downed weapon");
         let (downed, given_ammo) = inventory.last_stand(
             weapon,
@@ -294,9 +292,7 @@ pub(crate) fn finish(
             .expect("Revival belongs to the current downed episode");
         let weapon = definition
             .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == episode.downed_weapon)
+            .weapon(&episode.downed_weapon)
             .expect("Downed weapon remains in the source weapon catalog");
         let remaining = inventory.total_ammunition(weapon);
         let used = episode.given_ammo.saturating_sub(remaining);

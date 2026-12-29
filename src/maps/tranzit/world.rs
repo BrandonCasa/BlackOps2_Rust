@@ -534,9 +534,7 @@ fn lava(
         }
         let offset = game
             .content
-            .enemies
-            .iter()
-            .find(|d| d.id == actor.definition)
+            .enemy(&actor.definition)
             .map_or(Vec3::Y * 36. * INCH, |d| body_center(d, actor.crawler()));
         let spot = enemy_pose.translation - offset;
         let socket = |name| {

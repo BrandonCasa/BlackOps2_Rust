@@ -636,7 +636,7 @@ pub(crate) fn interact(
                     return;
                 };
                 let id = upgrades.weapon(element);
-                let Some(d) = definition.content.weapons.iter().find(|d| d.id.0 == id) else {
+                let Some(d) = definition.content.weapon_named(id) else {
                     return;
                 };
                 if inventory.exchange_staff(d).is_err() {

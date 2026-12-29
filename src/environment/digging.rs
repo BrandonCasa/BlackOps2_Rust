@@ -146,11 +146,7 @@ impl Plugin for DiggingPlugin {
     }
 }
 fn scene(game: &GameDefinition, id: &ContentId) -> Option<String> {
-    game.content
-        .presentations
-        .iter()
-        .find(|p| p.id == *id)
-        .and_then(|p| p.scene.clone())
+    game.content.presentation(id).and_then(|p| p.scene.clone())
 }
 fn visual(
     commands: &mut Commands,
@@ -634,9 +630,7 @@ fn interact(
         DigTarget::Weapon(id) => format!(
             "Press {key} to take {}",
             game.content
-                .weapons
-                .iter()
-                .find(|w| w.id == *id)
+                .weapon(id)
                 .map_or(id.0.as_str(), |w| w.name.as_str())
         ),
         DigTarget::Part(id) => format!("Press {key} to take {}", crate::crafting::part_name(&id.0)),
@@ -777,7 +771,7 @@ fn interact(
                         "weapon.{}",
                         choices[session.random() as usize % choices.len()]
                     ));
-                    let weapon = game.content.weapons.iter().find(|w| w.id == id).unwrap();
+                    let weapon = game.content.weapon(&id).unwrap();
                     let entity = visual(
                         &mut commands,
                         &server,
@@ -831,7 +825,7 @@ fn interact(
             );
         }
         DigTarget::Weapon(id) => {
-            let Some(weapon) = game.content.weapons.iter().find(|w| w.id == *id) else {
+            let Some(weapon) = game.content.weapon(id) else {
                 return;
             };
             let accepted = if let Some(profile) = &weapon.mine {

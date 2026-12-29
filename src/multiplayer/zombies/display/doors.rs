@@ -60,9 +60,7 @@ fn origins(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetS
         for part in &door.props {
             let Some(scene) = game
                 .content
-                .presentations
-                .iter()
-                .find(|item| item.id == part.presentation)
+                .presentation(&part.presentation)
                 .and_then(|item| item.scene.as_ref())
             else {
                 continue;

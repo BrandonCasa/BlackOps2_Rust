@@ -424,12 +424,7 @@ fn update(
         let Some(site) = generators.sites.get(&definition.id) else {
             continue;
         };
-        let Some(placement) = game
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == definition.placement)
-        else {
+        let Some(placement) = game.content.placement(&definition.placement) else {
             continue;
         };
         let origin = Vec3::from_array(placement.position);

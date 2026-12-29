@@ -456,7 +456,7 @@ fn update(
         .target
         .as_ref()
         .filter(|_| raids.under_attack)
-        .and_then(|id| game.content.generators.iter().find(|g| g.id == *id))
+        .and_then(|id| game.content.generator(id))
         .map(|g| format!("Generator {} is under attack!", g.number))
         .unwrap_or_default();
     for (field, mut label) in &mut labels {
@@ -664,7 +664,7 @@ fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
                 secondary_pressed: true,
                 ..default()
             },
-            &weapons,
+            weapons,
         );
     }
     assert_eq!(inventory.active().unwrap().left_magazine, Some(2));
@@ -675,7 +675,7 @@ fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
             reload: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     assert!(!needs_reload(&inventory, dual));
 }

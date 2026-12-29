@@ -20,9 +20,7 @@ pub(crate) fn profile<'a>(
 ) -> Option<&'a crate::origins::content::EnemyRagdoll> {
     living.and_then(|actor| actor.profile.as_ref()).or_else(|| {
         game.content
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == zombie.definition)
+            .enemy(&zombie.definition)
             .and_then(|enemy| enemy.ragdoll.as_ref())
     })
 }
@@ -33,13 +31,7 @@ fn sandbox_profile(
 ) -> Option<crate::origins::content::EnemyRagdoll> {
     // The Panzer lacks authored ragdoll limits.
     let game = world.resource::<crate::assets::GameDefinition>();
-    let mut profile = game
-        .content
-        .enemies
-        .iter()
-        .find(|enemy| enemy.id.0 == "enemy.zombie")?
-        .ragdoll
-        .clone()?;
+    let mut profile = game.content.enemy_named("enemy.zombie")?.ragdoll.clone()?;
     let mut rigs = world.query::<&crate::enemies::ActorRig>();
     for bone in &mut profile.bones {
         let start = rigs
@@ -403,9 +395,7 @@ fn drive(
                         world
                             .resource::<crate::assets::GameDefinition>()
                             .content
-                            .enemies
-                            .iter()
-                            .find(|enemy| enemy.id == zombie.definition)
+                            .enemy(&zombie.definition)
                             .map(|enemy| crate::enemies::body_center(enemy, zombie.crawler()))
                     })
                     .unwrap_or(Vec3::Y * 0.85);

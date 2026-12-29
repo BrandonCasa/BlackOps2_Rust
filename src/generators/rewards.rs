@@ -240,9 +240,7 @@ fn setup(
             .presentation
             .and_then(|id| {
                 game.content
-                    .presentations
-                    .iter()
-                    .find(|p| p.id.0 == id)
+                    .presentation_named(id)
                     .and_then(|p| p.scene.as_ref())
             })
             .or_else(|| crate::assets::native_scene(&game, "p6_zm_tm_challenge_box"));
@@ -339,7 +337,7 @@ fn tick(
                         .find(|p| p.id == *id)
                         .and_then(|p| p.presentation.as_ref())
                 })
-                .and_then(|id| game.content.presentations.iter().find(|p| p.id == *id))
+                .and_then(|id| game.content.presentation(id))
                 .and_then(|p| p.scene.as_ref())
                 .or_else(|| {
                     (kind == RewardKind::Church)

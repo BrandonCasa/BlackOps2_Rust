@@ -116,12 +116,7 @@ fn begin(
         if let Some(grenade) = &mut tactical.0 {
             grenade.cancel();
         }
-        let frag = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-            .unwrap();
+        let frag = game.content.weapon_named("weapon.frag_grenade_zm").unwrap();
         let mut grenades = GrenadeInventory::new(frag.id.clone(), frag.throwable.as_ref().unwrap());
         grenades.count = 2;
         perks.owned.retain(|perk| perk.0 != "perk.whos_who");
@@ -378,12 +373,7 @@ fn respawn(
             .expect("Who's Who began this down");
         *recovery = Recovery::default();
         recovery.immunity = 1.;
-        let pistol = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.m1911_zm")
-            .unwrap();
+        let pistol = game.content.weapon_named("weapon.m1911_zm").unwrap();
         weapons.grant(pistol).expect("fresh M1911");
         weapons.equip_new(pistol);
         session.points = saved.score;

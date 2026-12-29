@@ -448,9 +448,7 @@ impl Grenade {
             return None;
         }
         game.content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == self.definition)?
+            .weapon(&self.definition)?
             .throwable
             .as_ref()
             .filter(|t| t.slot == ThrowableSlot::Lethal)
@@ -495,9 +493,7 @@ fn damage_view_kick(
     }
     let [scale, min, max] = game
         .content
-        .weapons
-        .iter()
-        .find(|weapon| weapon.id.0 == "weapon.frag_grenade_zm")
+        .weapon_named("weapon.frag_grenade_zm")
         .and_then(|weapon| weapon.throwable.as_ref())
         .and_then(|profile| profile.native_launch.as_ref())
         .map_or([0.175, 0.5, 90.], |native| native.view_kick);
@@ -539,12 +535,7 @@ pub(crate) fn dig_grenade(
     position: Vec3,
     velocity: Vec3,
 ) {
-    let Some(weapon) = game
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-    else {
+    let Some(weapon) = game.content.weapon_named("weapon.frag_grenade_zm") else {
         return;
     };
     let Some(tuning) = weapon.throwable.as_ref() else {
@@ -577,7 +568,7 @@ pub(crate) fn dig_grenade(
     if let Some(scene) = weapon
         .pickup
         .as_ref()
-        .and_then(|id| game.content.presentations.iter().find(|p| p.id == *id))
+        .and_then(|id| game.content.presentation(id))
         .and_then(|p| p.scene.as_ref())
     {
         entity.insert(WorldAssetRoot(server.load(scene.clone())));
@@ -761,9 +752,7 @@ fn replenish(
         for mut inventory in &mut players {
             let Some(profile) = definition
                 .content
-                .weapons
-                .iter()
-                .find(|w| w.id == inventory.definition)
+                .weapon(&inventory.definition)
                 .and_then(|w| w.throwable.as_ref())
             else {
                 continue;
@@ -870,12 +859,7 @@ pub(crate) fn throw_input(
             };
             let pressed = held && !inventory.held;
             inventory.held = held;
-            let Some(weapon) = definition
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id == inventory.definition)
-            else {
+            let Some(weapon) = definition.content.weapon(&inventory.definition) else {
                 continue;
             };
             let Some(tuning) = &weapon.throwable else {
@@ -997,13 +981,7 @@ pub(crate) fn throw_input(
                 if let Some(scene) = weapon
                     .pickup
                     .as_ref()
-                    .and_then(|id| {
-                        definition
-                            .content
-                            .presentations
-                            .iter()
-                            .find(|p| p.id == *id)
-                    })
+                    .and_then(|id| definition.content.presentation(id))
                     .and_then(|p| p.scene.as_ref())
                 {
                     commands.entity(entity).with_children(|parent| {
@@ -1371,12 +1349,7 @@ pub(crate) fn flight(
         .iter()
         .any(|(_, start, pose, _)| start.before_move(pose).is_some());
     for (entity, mut grenade, mut transform) in &mut grenades {
-        let Some(weapon) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == grenade.definition)
-        else {
+        let Some(weapon) = definition.content.weapon(&grenade.definition) else {
             continue;
         };
         let Some(tuning) = weapon.throwable.as_ref() else {
@@ -1780,12 +1753,7 @@ pub(crate) fn resolve_blasts(
                 radius: 420. * crate::assets::SOURCE_UNIT_METERS,
             });
         }
-        if let Some(weapon) = game
-            .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == blast.definition)
-        {
+        if let Some(weapon) = game.content.weapon(&blast.definition) {
             crate::actions::Rumble::explosion(
                 &mut commands,
                 center,
@@ -1894,9 +1862,7 @@ pub(crate) fn resolve_blasts(
                 .max(1.) as u32;
             let native_mod = game
                 .content
-                .weapons
-                .iter()
-                .find(|weapon| weapon.id == blast.definition)
+                .weapon(&blast.definition)
                 .map(|weapon| if weapon.throwable.is_some() { 4 } else { 6 })
                 .or(Some(15));
             environment_hits.write(crate::environment::support::EnvironmentalHit {
@@ -1959,19 +1925,14 @@ pub(crate) fn resolve_blasts(
                             | crate::damage::ImpactSource::Projectile(_)
                     )
                 });
-            let damage = if weapon_damage
-                && let Some(weapon) = game
-                    .content
-                    .weapons
-                    .iter()
-                    .find(|weapon| weapon.id == blast.definition)
-            {
-                (raw_damage as f64 * weapon.mechanics.hit_multipliers[0] as f64)
-                    .trunc()
-                    .max(1.) as u32
-            } else {
-                raw_damage.round() as u32
-            };
+            let damage =
+                if weapon_damage && let Some(weapon) = game.content.weapon(&blast.definition) {
+                    (raw_damage as f64 * weapon.mechanics.hit_multipliers[0] as f64)
+                        .trunc()
+                        .max(1.) as u32
+                } else {
+                    raw_damage.round() as u32
+                };
             impacts.0.push(crate::damage::Impact {
                 point: Some(center),
                 attacker: blast.owner,

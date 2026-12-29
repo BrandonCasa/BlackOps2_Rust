@@ -214,11 +214,7 @@ fn recover_blades(
                 *pose = frame.mul_transform(offset);
                 trigger = pose.transform_point(knife.trigger);
                 if let Some(zombie) = zombie
-                    && let Some(definition) = game
-                        .content
-                        .enemies
-                        .iter()
-                        .find(|d| d.id == zombie.definition)
+                    && let Some(definition) = game.content.enemy(&zombie.definition)
                 {
                     trigger = t.translation - body_center(definition, zombie.crawler())
                         + Vec3::Y * (10. * INCH);
@@ -258,7 +254,7 @@ fn recover_blades(
             && life.state() == LifeState::Standing
             && delta.xz().length_squared() <= (50. * INCH).powi(2)
             && delta.y.abs() <= 50. * INCH + player.height * 0.5
-            && let Some(weapon) = game.content.weapons.iter().find(|w| w.id == knife.weapon)
+            && let Some(weapon) = game.content.weapon(&knife.weapon)
             && inventory.recover_blade(weapon)
         {
             if game.audio.aliases.contains_key("wpn_bal_knife_pickup_npc") {

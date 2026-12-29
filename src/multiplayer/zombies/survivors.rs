@@ -163,7 +163,7 @@ impl FromWorld for PurchaseSites {
                 }
                 _ => continue,
             };
-            if let Some(placement) = content.placements.iter().find(|p| p.id == site.placement) {
+            if let Some(placement) = content.placement(&site.placement) {
                 sites.push(Site {
                     point: Vec3::from_array(placement.position),
                     reach_squared: site.reach * site.reach,

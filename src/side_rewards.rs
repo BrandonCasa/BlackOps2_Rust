@@ -433,9 +433,7 @@ fn medallions(
                 );
                 let weapon = game
                     .content
-                    .weapons
-                    .iter()
-                    .find(|weapon| weapon.id.0 == "weapon.mg08_upgraded_zm")
+                    .weapon_named("weapon.mg08_upgraded_zm")
                     .expect("Origins Magna Collider weapon");
                 let scene = game
                     .content
@@ -518,11 +516,7 @@ pub(crate) fn collect(
         && reservation.is_none()
         && inventory.action == crate::weapons::WeaponAction::Ready
         && inventory.active().is_some()
-        && let Some(weapon) = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.mg08_upgraded_zm")
+        && let Some(weapon) = game.content.weapon_named("weapon.mg08_upgraded_zm")
     {
         if inventory.owned().any(|(_, w)| w.definition == weapon.id)
             || inventory.receive(weapon).is_ok()

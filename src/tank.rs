@@ -699,12 +699,7 @@ fn board(
                 .remove::<(TankMotion, TankChase, crate::enemies::EnemyGoal)>();
             continue;
         }
-        let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         if let Some(mut motion) = motion {
@@ -1085,11 +1080,13 @@ pub(crate) fn interact(
     let Ok(body) = bodies.single() else {
         return;
     };
-    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok()) else {
+    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok())
+    else {
         return;
     };
-    let Some(called) = game.environment.triggers.iter()
-        .find(|source| source.id == trigger.0)
+    let Some(called) = game
+        .environment
+        .trigger(&trigger.0)
         .and_then(|source| tank_call(source, &tank))
     else {
         return;

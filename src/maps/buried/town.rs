@@ -127,12 +127,7 @@ fn setup(
     for source in sites(&game, "chalk_p6_zm_bu_chalk") {
         let key = source.get("script_noteworthy");
         let weapon = WeaponId(format!("weapon.{key}"));
-        let def = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == weapon)
-            .expect("wallbuy weapon");
+        let def = game.content.weapon(&weapon).expect("wallbuy weapon");
         let (outline, wall, price) = if key == "tazer_knuckles_zm" {
             // _zm_weap_tazer_knuckles registers its own melee price.
             (
@@ -433,11 +428,9 @@ pub(super) fn install(
         .insert((placement, usable, Visibility::Inherited));
     if let Some(scene) = game
         .content
-        .weapons
-        .iter()
-        .find(|w| w.id == source.weapon)
+        .weapon(&source.weapon)
         .and_then(|w| w.pickup.as_ref())
-        .and_then(|id| game.content.presentations.iter().find(|p| &p.id == id))
+        .and_then(|id| game.content.presentation(id))
         .and_then(|p| p.scene.as_ref())
     {
         let offset = if source.weapon.0 == "weapon.870mcs_zm" {

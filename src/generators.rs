@@ -466,20 +466,10 @@ fn defender_intent(
         if guard.scan > 0. {
             continue;
         }
-        let Some(d) = definition
-            .content
-            .generators
-            .iter()
-            .find(|d| d.id == guard.generator)
-        else {
+        let Some(d) = definition.content.generator(&guard.generator) else {
             continue;
         };
-        let Some(p) = definition
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == d.placement)
-        else {
+        let Some(p) = definition.content.placement(&d.placement) else {
             continue;
         };
         let origin = Vec3::from_array(p.position);
@@ -520,12 +510,7 @@ fn defender_intent(
             let Some(point) = d.attack_points.get(index) else {
                 continue;
             };
-            let Some(enemy) = definition
-                .content
-                .enemies
-                .iter()
-                .find(|enemy| enemy.id == zombie.definition)
-            else {
+            let Some(enemy) = definition.content.enemy(&zombie.definition) else {
                 continue;
             };
             let center = crate::enemies::body_center(enemy, zombie.crawler());
@@ -605,12 +590,7 @@ fn capture_retirement_fx(
     zombie: &crate::enemies::Zombie,
     pose: &Transform,
 ) {
-    if let Some(profile) = game
-        .content
-        .enemies
-        .iter()
-        .find(|profile| profile.id == zombie.definition)
-    {
+    if let Some(profile) = game.content.enemy(&zombie.definition) {
         crate::native_fx::emit(
             commands,
             "maps/zombie_alcatraz/fx_alcatraz_afterlife_zmb_tport",
@@ -707,15 +687,10 @@ fn defenders(
     {
         return;
     }
-    let Some(d) = definition.content.generators.iter().find(|d| d.id == id) else {
+    let Some(d) = definition.content.generator(&id) else {
         return;
     };
-    let Some(enemy) = definition
-        .content
-        .enemies
-        .iter()
-        .find(|enemy| enemy.id == d.capture_enemy)
-    else {
+    let Some(enemy) = definition.content.enemy(&d.capture_enemy) else {
         return;
     };
     let Some(slot) = (0..4).find(|s| !slots.contains(s)) else {
@@ -779,19 +754,12 @@ fn assemble(
     *generators = default();
     for d in definition.content.generators.iter() {
         generators.sites.insert(d.id.clone(), default());
-        let Some(p) = definition
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == d.placement)
-        else {
+        let Some(p) = definition.content.placement(&d.placement) else {
             continue;
         };
         let Some(scene) = definition
             .content
-            .presentations
-            .iter()
-            .find(|p| p.id == d.presentation)
+            .presentation(&d.presentation)
             .and_then(|p| p.scene.as_ref())
         else {
             continue;
@@ -887,12 +855,7 @@ fn tick(
 ) {
     let dt = time.delta_secs();
     for d in definition.content.generators.iter() {
-        let Some(p) = definition
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == d.placement)
-        else {
+        let Some(p) = definition.content.placement(&d.placement) else {
             continue;
         };
         let origin = Vec3::from_array(p.position);
@@ -1019,12 +982,7 @@ fn presentation(
         .map(|event| event.entity)
         .collect::<BTreeSet<_>>();
     for (entity, mut visual, mut clips, mut player, mut graph) in &mut visuals {
-        let Some(d) = definition
-            .content
-            .generators
-            .iter()
-            .find(|d| d.id == visual.id)
-        else {
+        let Some(d) = definition.content.generator(&visual.id) else {
             continue;
         };
         let Some(site) = generators.sites.get(&visual.id) else {
@@ -1184,11 +1142,7 @@ fn presentation(
             } else {
                 visual.sound_time
             };
-            if let Some(presentation) = definition
-                .content
-                .presentations
-                .iter()
-                .find(|p| p.id == d.presentation)
+            if let Some(presentation) = definition.content.presentation(&d.presentation)
                 && let Some(animation) = presentation.animations.get(index)
                 && let Some(notes) = definition.audio.timelines.get(&animation.0)
             {

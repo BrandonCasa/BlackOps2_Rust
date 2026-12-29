@@ -214,11 +214,7 @@ fn native_bounds(
     mut actors: Query<(&Zombie, &Transform, &mut Collider)>,
 ) {
     for (zombie, pose, mut shape) in &mut actors {
-        if let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == zombie.definition)
+        if let Some(enemy) = game.content.enemy(&zombie.definition)
             && let Some(physics) = enemy.physics
         {
             let rotation = pose.rotation.inverse();
@@ -1096,7 +1092,7 @@ pub(crate) fn spawn_visual_clone(
     pose: Transform,
     clip: &str,
 ) -> Option<Entity> {
-    let enemy = game.content.enemies.iter().find(|e| e.id == *definition)?;
+    let enemy = game.content.enemy(definition)?;
     let owner = commands
         .spawn((
             VisualClone {
@@ -1121,13 +1117,7 @@ pub(crate) fn spawn_visual_clone(
                 )
             }))
     {
-        let Some(scene) = game
-            .content
-            .presentations
-            .iter()
-            .find(|p| p.id == *id)
-            .and_then(|p| p.scene.as_ref())
-        else {
+        let Some(scene) = game.content.presentation(id).and_then(|p| p.scene.as_ref()) else {
             continue;
         };
         let source: Handle<Gltf> = server
@@ -1297,12 +1287,7 @@ pub(crate) fn lifecycle(
     ) in &mut enemies
     {
         let dt = dt * ScriptRate::scale(rate);
-        let Some(enemy) = definition
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = definition.content.enemy(&zombie.definition) else {
             continue;
         };
         if vitality.state() == LifeState::ActorDead {
@@ -1474,11 +1459,7 @@ pub(crate) fn lifecycle(
             .as_ref()
             .filter(|action| action.waiting_slot && zombie.barrier_wait <= 0.)
             .map(|action| action.barrier.clone())
-            && let Some(window) = definition
-                .content
-                .barriers
-                .iter()
-                .find(|window| window.id == id)
+            && let Some(window) = definition.content.barrier(&id)
         {
             zombie.barrier_wait = 0.5;
             if barriers.slot(&id, entity, session.random()).is_some() {
@@ -1495,12 +1476,7 @@ pub(crate) fn lifecycle(
                 .and_then(|name| zombie.named_clip_index(enemy, &definition, name));
         }
         if let Some(action) = zombie.barrier_action.as_ref() {
-            let Some(window) = definition
-                .content
-                .barriers
-                .iter()
-                .find(|window| window.id == action.barrier)
-            else {
+            let Some(window) = definition.content.barrier(&action.barrier) else {
                 continue;
             };
             let elapsed = zombie.elapsed.min(action.clip.seconds);
@@ -1562,11 +1538,7 @@ pub(crate) fn lifecycle(
             continue;
         }
         if let Some((id, slot)) = zombie.barrier_post.take()
-            && let Some(window) = definition
-                .content
-                .barriers
-                .iter()
-                .find(|window| window.id == id)
+            && let Some(window) = definition.content.barrier(&id)
         {
             let player = player_transform.translation - Vec3::Y * player_state.height * 0.5;
             let feet = transform.translation - Vec3::Y * half_height;
@@ -1580,21 +1552,11 @@ pub(crate) fn lifecycle(
             }
         }
         if let Some(tear) = zombie.tear.as_ref() {
-            let Some(window) = definition
-                .content
-                .barriers
-                .iter()
-                .find(|b| b.id == tear.barrier)
-            else {
+            let Some(window) = definition.content.barrier(&tear.barrier) else {
                 continue;
             };
             let board = window.boards[tear.board].attack(tear.slot, tear.crawling);
-            if let Some(placement) = definition
-                .content
-                .placements
-                .iter()
-                .find(|p| p.id == window.placement)
-            {
+            if let Some(placement) = definition.content.placement(&window.placement) {
                 let motion = if tear.pulling {
                     &board.tear_motion
                 } else {
@@ -2005,11 +1967,7 @@ pub(crate) fn lifecycle(
                             zombie.transition(EnemyAnimation::Tear);
                             let delta = end - start;
                             transform.rotation = Quat::from_rotation_y((-delta.z).atan2(delta.x));
-                            if let Some(placement) = definition
-                                .content
-                                .placements
-                                .iter()
-                                .find(|p| p.id == window.placement)
+                            if let Some(placement) = definition.content.placement(&window.placement)
                             {
                                 let sample = Vec3::from_array(
                                     window.boards[board]
@@ -2050,11 +2008,7 @@ pub(crate) fn lifecycle(
                         else {
                             continue;
                         };
-                        let Some(placement) = definition
-                            .content
-                            .placements
-                            .iter()
-                            .find(|placement| placement.id == window.placement)
+                        let Some(placement) = definition.content.placement(&window.placement)
                         else {
                             continue;
                         };
@@ -2481,11 +2435,7 @@ fn corpses(
     };
     for (entity, zombie, _, _, pose, _, _, corpse, physical, _) in enemies.iter() {
         if let Some(corpse) = corpse
-            && let Some(enemy) = definition
-                .content
-                .enemies
-                .iter()
-                .find(|enemy| enemy.id == zombie.definition)
+            && let Some(enemy) = definition.content.enemy(&zombie.definition)
             && let Some(slot) = occupied.get_mut(corpse.slot as usize)
         {
             *slot = Some((
@@ -2527,12 +2477,7 @@ fn corpses(
         if vitality.state() != LifeState::ActorDead {
             continue;
         }
-        let Some(enemy) = definition
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = definition.content.enemy(&zombie.definition) else {
             continue;
         };
         if zombie.action != EnemyAnimation::Death {
@@ -2721,12 +2666,7 @@ fn spawn_actors(
         return;
     };
     for (owner, zombie) in &enemies {
-        let Some(enemy) = definition
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = definition.content.enemy(&zombie.definition) else {
             continue;
         };
         let mut scenes = enemy
@@ -2753,9 +2693,7 @@ fn spawn_actors(
         for (id, socket, partial_root, replacement) in scenes {
             let Some(scene) = definition
                 .content
-                .presentations
-                .iter()
-                .find(|p| p.id == *id)
+                .presentation(id)
                 .and_then(|p| p.scene.as_ref())
             else {
                 continue;
@@ -2838,11 +2776,7 @@ fn ready(
     let body = rig.socket.is_none() && !rig.replacement;
     commands.entity(owner).remove::<ActorReady>();
     if let Ok(zombie) = enemies.get(rig.owner)
-        && let Some(enemy) = definition
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
+        && let Some(enemy) = definition.content.enemy(&zombie.definition)
     {
         let bones: BTreeMap<_, _> = children
             .iter_descendants(event.entity)
@@ -2980,12 +2914,7 @@ fn animate(
         {
             continue;
         }
-        let Some(enemy) = definition
-            .content
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == zombie.definition)
-        else {
+        let Some(enemy) = definition.content.enemy(&zombie.definition) else {
             continue;
         };
         let panzer = panzers.get(rig.owner).ok();
@@ -3253,12 +3182,7 @@ fn replace_distant(
         {
             continue;
         }
-        let Some(enemy) = definition
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = definition.content.enemy(&zombie.definition) else {
             continue;
         };
         let feet = pose.translation - body_center(enemy, zombie.crawler);
@@ -3352,12 +3276,7 @@ fn leg_wounds_keep_the_rig_at_the_existing_body_origin_until_crawler_conversion(
     let mut game = crate::test_support::GAME.clone();
     let catalog = &*crate::test_support::ACTORS;
     game.content.enemies = catalog.enemies.clone();
-    let enemy = game
-        .content
-        .enemies
-        .iter()
-        .find(|e| e.id.0 == "enemy.zombie")
-        .unwrap();
+    let enemy = game.content.enemy_named("enemy.zombie").unwrap();
     let standing = body_center(enemy, false);
     let crawling = body_center(enemy, true);
     assert!(standing.y > crawling.y);
@@ -3474,12 +3393,7 @@ fn wounds_visibility(
     }
     for (mut rig, mut visibility, pose, hit_rig) in &mut rigs {
         if let Ok((wounds, _, armor, zombie)) = actors.get(rig.owner) {
-            let enemy = zombie.and_then(|zombie| {
-                game.content
-                    .enemies
-                    .iter()
-                    .find(|enemy| enemy.id == zombie.definition)
-            });
+            let enemy = zombie.and_then(|zombie| game.content.enemy(&zombie.definition));
             let desired = if let Some(enemy) = enemy
                 && let Some(gibs) = &enemy.gibs
             {

@@ -91,12 +91,7 @@ fn generators(
         let Some(site) = sites.sites.get(&visual.id) else {
             continue;
         };
-        let Some(profile) = game
-            .content
-            .generators
-            .iter()
-            .find(|profile| profile.id == visual.id)
-        else {
+        let Some(profile) = game.content.generator(&visual.id) else {
             continue;
         };
         if fx.state != Some(site.state) && site.state == GeneratorState::Capturing {
@@ -187,12 +182,7 @@ fn generators(
             }
         }
         if fx.state != Some(site.state) && site.state == GeneratorState::Active {
-            if let Some(placement) = game
-                .content
-                .placements
-                .iter()
-                .find(|placement| placement.id == profile.placement)
-            {
+            if let Some(placement) = game.content.placement(&profile.placement) {
                 crate::native_fx::emit(
                     &mut commands,
                     "maps/zombie_tomb/fx_tomb_capture_complete",
@@ -307,12 +297,7 @@ fn actors(
         let Ok(mut fx) = effects.get_mut(entity) else {
             continue;
         };
-        let Some(profile) = game
-            .content
-            .enemies
-            .iter()
-            .find(|profile| profile.id == zombie.definition)
-        else {
+        let Some(profile) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         let random = |index: u64, count: usize| {

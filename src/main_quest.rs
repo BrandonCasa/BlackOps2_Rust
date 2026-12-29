@@ -70,9 +70,7 @@ pub(crate) fn stage_checkpoint(
     let beacon = world
         .resource::<crate::assets::GameDefinition>()
         .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.beacon_zm")
+        .weapon_named("weapon.beacon_zm")
         .expect("Origins G-Strike");
     let mut tactical = crate::equipment::TacticalInventory::default();
     tactical.receive(beacon).expect("Origins G-Strike tactical");
@@ -358,15 +356,11 @@ fn progress(
             .filter(|(_, state)| state.enabled)
             .map(|(trigger, _)| trigger)
             .any(|v| {
-                game.environment
-                    .triggers
-                    .iter()
-                    .find(|t| t.id == v.0)
-                    .is_some_and(|t| {
-                        t.source
-                            .get("targetname")
-                            .is_some_and(|n| n == "fire_link_damage")
-                    })
+                game.environment.trigger(&v.0).is_some_and(|t| {
+                    t.source
+                        .get("targetname")
+                        .is_some_and(|n| n == "fire_link_damage")
+                })
             });
         if accepted {
             state.collapse_delay = 3.;
@@ -741,11 +735,7 @@ pub(crate) fn interact(
             inventory.store_staff(&staff);
             quest.placed.insert(crate::staff_upgrades::ELEMENTS[*index]);
             if inventory.active().is_none()
-                && let Some(fists) = game
-                    .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id.0 == "weapon.zombie_fists_zm")
+                && let Some(fists) = game.content.weapon_named("weapon.zombie_fists_zm")
             {
                 let _ = inventory.grant(fists);
             }

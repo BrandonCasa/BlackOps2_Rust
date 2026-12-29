@@ -175,9 +175,7 @@ fn assemble(
         } else {
             let Some(scene) = game
                 .content
-                .presentations
-                .iter()
-                .find(|presentation| presentation.id == crystal.presentation)
+                .presentation(&crystal.presentation)
                 .and_then(|presentation| presentation.scene.as_ref())
             else {
                 panic!(

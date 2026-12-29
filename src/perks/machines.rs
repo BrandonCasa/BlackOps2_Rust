@@ -170,12 +170,7 @@ pub(super) fn update(
         return;
     };
     for (entity, usable, pose, shape, bounds, moving, mut machine) in &mut machines {
-        let Some(perk) = game
-            .content
-            .perks
-            .iter()
-            .find(|perk| perk.id == machine.perk)
-        else {
+        let Some(perk) = game.content.perk(&machine.perk) else {
             continue;
         };
         if !machine.paths_disconnected {
@@ -229,12 +224,7 @@ pub(super) fn update(
                 perk.off_presentation.as_ref()
             };
             if let Some(scene) = presentation
-                .and_then(|id| {
-                    game.content
-                        .presentations
-                        .iter()
-                        .find(|presentation| presentation.id == *id)
-                })
+                .and_then(|id| game.content.presentation(id))
                 .and_then(|presentation| presentation.scene.as_ref())
             {
                 machine.visual = Some(

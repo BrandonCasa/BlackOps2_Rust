@@ -1376,11 +1376,7 @@ pub(crate) fn reset(
         .map(|(index, source)| (&source.id, index))
         .collect();
     nav.edges = vec![Vec::new(); nav.nodes.len()];
-    let walker = definition
-        .content
-        .enemies
-        .iter()
-        .find(|e| e.id.0 == "enemy.zombie");
+    let walker = definition.content.enemy_named("enemy.zombie");
     let leaper = definition
         .content
         .enemies

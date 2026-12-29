@@ -65,7 +65,7 @@ impl GameDefinition {
                 }
             }
             for id in weapon.dual_weapon.iter().chain(&weapon.mechanics.alternate) {
-                if let Some(next) = self.content.weapons.iter().find(|w| w.id == *id) {
+                if let Some(next) = self.content.weapon(id) {
                     weapons.push(next);
                 }
             }

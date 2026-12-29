@@ -626,7 +626,7 @@ impl CollectorItem<'_, '_> {
             .mines
             .definition
             .as_ref()
-            .and_then(|id| game.content.weapons.iter().find(|w| w.id == *id))
+            .and_then(|id| game.content.weapon(id))
             .and_then(|w| w.mine.as_ref())
         {
             self.mines.count = profile.stock;

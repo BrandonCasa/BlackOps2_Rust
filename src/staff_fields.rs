@@ -463,12 +463,7 @@ fn tick(
                             .push(field.impact(target, health.current().unwrap_or(0)));
                         continue;
                     }
-                    let Some(enemy) = game
-                        .content
-                        .enemies
-                        .iter()
-                        .find(|e| e.id == zombie.definition)
-                    else {
+                    let Some(enemy) = game.content.enemy(&zombie.definition) else {
                         continue;
                     };
                     let swirl = (CAPTURE_RADIUS / delta.xz().length()).sqrt();

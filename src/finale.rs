@@ -251,9 +251,7 @@ fn fists(
         if fists.souls == 20 {
             let enemy = game
                 .content
-                .enemies
-                .iter()
-                .find(|enemy| enemy.id == zombie.definition)
+                .enemy(&zombie.definition)
                 .expect("native fist soul actor definition");
             let feet = pose.translation - crate::enemies::body_center(enemy, zombie.crawler());
             let reward = commands

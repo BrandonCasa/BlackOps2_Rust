@@ -371,7 +371,7 @@ pub(crate) fn tick(
         )
         .into_iter()
         .filter_map(|e| triggers.get(e).ok())
-        .filter_map(|t| game.environment.triggers.iter().find(|d| d.id == t.0))
+        .filter_map(|t| game.environment.trigger(&t.0))
         .filter(|d| {
             d.source
                 .get("targetname")

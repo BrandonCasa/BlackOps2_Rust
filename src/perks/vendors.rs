@@ -211,9 +211,7 @@ impl Machine {
             .iter()
             .filter_map(|g| {
                 game.content
-                    .placements
-                    .iter()
-                    .find(|p| p.id == g.placement)
+                    .placement(&g.placement)
                     .map(|p| (&g.id, Vec3::from_array(p.position).distance_squared(point)))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -307,18 +305,8 @@ struct VendorBottle {
     scene: Option<String>,
 }
 fn bottle_scene<'a>(game: &'a GameDefinition, perk: &PerkId) -> Option<&'a String> {
-    let bottle = game
-        .content
-        .perks
-        .iter()
-        .find(|p| p.id == *perk)?
-        .drink
-        .as_ref()?;
-    let weapon = game
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id == bottle.bottle)?;
+    let bottle = game.content.perk(perk)?.drink.as_ref()?;
+    let weapon = game.content.weapon(&bottle.bottle)?;
     game.content
         .presentations
         .iter()
@@ -909,7 +897,7 @@ pub(crate) fn interact(
             remaining,
             ..
         } => {
-            let Some(definition) = game.content.perks.iter().find(|p| p.id == perk) else {
+            let Some(definition) = game.content.perk(&perk) else {
                 return;
             };
             focus.prompt = format!("Press {key} to take {} [{remaining:.0}s]", definition.name);
@@ -969,7 +957,7 @@ fn ground_bottles(
             {
                 continue;
             }
-            if let Some(perk) = game.content.perks.iter().find(|p| p.id == bottle.perk)
+            if let Some(perk) = game.content.perk(&bottle.perk)
                 && let Ok(drink) = super::PerkDrinking::new(perk, inventory, &game)
             {
                 collecting.insert(owner);

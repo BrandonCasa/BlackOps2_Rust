@@ -142,7 +142,7 @@ fn replenish(
             if let Some(profile) = inventory
                 .definition
                 .as_ref()
-                .and_then(|id| definition.content.weapons.iter().find(|w| w.id == *id))
+                .and_then(|id| definition.content.weapon(id))
                 .and_then(|w| w.mine.as_ref())
             {
                 inventory.count = profile.stock;
@@ -221,13 +221,7 @@ fn place(
         let Some(id) = inventory.definition.clone() else {
             continue;
         };
-        let Some(profile) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == id)
-            .and_then(|w| w.mine.as_ref())
-        else {
+        let Some(profile) = definition.content.weapon(&id).and_then(|w| w.mine.as_ref()) else {
             continue;
         };
         if vitality.state() != LifeState::Standing || drinking || locks.active() {
@@ -259,12 +253,7 @@ fn place(
                             .get(owner)
                             .is_ok_and(|shape| lava.touching(pose, shape))
                 });
-            let Some(scene) = definition
-                .content
-                .presentations
-                .iter()
-                .find(|p| p.id == profile.presentation)
-            else {
+            let Some(scene) = definition.content.presentation(&profile.presentation) else {
                 continue;
             };
             let entity = commands

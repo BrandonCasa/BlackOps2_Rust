@@ -1251,3 +1251,39 @@ pub struct ContentCatalog {
     #[serde(default)]
     pub localized_strings: Vec<LocalizedString>,
 }
+
+impl ContentCatalog {
+    pub(crate) fn weapon(&self, id: &WeaponId) -> Option<&WeaponDefinition> {
+        self.weapon_named(&id.0)
+    }
+    pub(crate) fn weapon_named(&self, name: &str) -> Option<&WeaponDefinition> {
+        self.weapons.iter().find(|row| row.id.0 == name)
+    }
+    pub(crate) fn enemy(&self, id: &ContentId) -> Option<&EnemyDefinition> {
+        self.enemy_named(&id.0)
+    }
+    pub(crate) fn enemy_named(&self, name: &str) -> Option<&EnemyDefinition> {
+        self.enemies.iter().find(|row| row.id.0 == name)
+    }
+    pub(crate) fn placement(&self, id: &PlacementId) -> Option<&Placement> {
+        self.placements.iter().find(|row| &row.id == id)
+    }
+    pub(crate) fn presentation(&self, id: &ContentId) -> Option<&PresentationDefinition> {
+        self.presentation_named(&id.0)
+    }
+    pub(crate) fn presentation_named(&self, name: &str) -> Option<&PresentationDefinition> {
+        self.presentations.iter().find(|row| row.id.0 == name)
+    }
+    pub(crate) fn perk(&self, id: &PerkId) -> Option<&PerkDefinition> {
+        self.perks.iter().find(|row| &row.id == id)
+    }
+    pub(crate) fn generator(&self, id: &ContentId) -> Option<&GeneratorDefinition> {
+        self.generators.iter().find(|row| &row.id == id)
+    }
+    pub(crate) fn barrier(&self, id: &ContentId) -> Option<&crate::barriers::BarrierDefinition> {
+        self.barriers.iter().find(|row| &row.id == id)
+    }
+    pub(crate) fn ui_asset_named(&self, name: &str) -> Option<&UiAsset> {
+        self.ui_assets.iter().find(|row| row.id.0 == name)
+    }
+}

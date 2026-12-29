@@ -418,12 +418,7 @@ fn attach_staff_parts(
         return;
     };
     let id = state.weapon(staff.0);
-    let definition = game
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == id)
-        .expect("staff definition");
+    let definition = game.content.weapon_named(id).expect("staff definition");
     for (tag, model) in &definition.world_parts {
         let socket = children
             .iter_descendants(event.entity)
@@ -1010,7 +1005,7 @@ pub(crate) fn interact(
             }
             if state.inserted[*index] {
                 let id = state.weapon(*index);
-                let Some(definition) = game.content.weapons.iter().find(|w| w.id.0 == id) else {
+                let Some(definition) = game.content.weapon_named(id) else {
                     return;
                 };
                 if inventory.exchange_staff(definition).is_err() {
@@ -1036,20 +1031,14 @@ pub(crate) fn interact(
                 }
                 let snapshot = game
                     .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id.0 == expected)
+                    .weapon_named(expected)
                     .and_then(|w| inventory.ammo_snapshot(w));
                 if inventory.deposit_active().is_err() {
                     return;
                 }
                 state.deposit(*index, snapshot, collector.map(|c| c.into_inner()));
                 if inventory.active().is_none()
-                    && let Some(fists) = game
-                        .content
-                        .weapons
-                        .iter()
-                        .find(|w| w.id.0 == "weapon.zombie_fists_zm")
+                    && let Some(fists) = game.content.weapon_named("weapon.zombie_fists_zm")
                 {
                     let _ = inventory.grant(fists);
                 }

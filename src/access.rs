@@ -615,9 +615,7 @@ fn assemble(
         for p in &door.props {
             let scene = definition
                 .content
-                .presentations
-                .iter()
-                .find(|s| s.id == p.presentation)
+                .presentation(&p.presentation)
                 .and_then(|s| s.scene.as_ref());
             if let Some(scene) = scene {
                 let start = Transform::from_translation(Vec3::from_array(p.position))

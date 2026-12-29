@@ -658,7 +658,7 @@ fn drone_fire(
         } else {
             "weapon.quadrotorturret_zm"
         };
-        let Some(weapon) = game.content.weapons.iter().find(|w| w.id.0 == weapon_id) else {
+        let Some(weapon) = game.content.weapon_named(weapon_id) else {
             continue;
         };
         let target = enemies

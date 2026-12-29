@@ -139,11 +139,7 @@ impl SurvivorFrame {
         s.revive = self.revive;
         let inventory = &mut s.inventory;
         if let Some(ammo) = self.ammo
-            && let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|weapon| weapon.id == ammo.weapon.definition)
+            && let Some(weapon) = game.content.weapon(&ammo.weapon.definition)
         {
             inventory.equip_from_menu(weapon);
             inventory.restore_received(weapon, &ammo);

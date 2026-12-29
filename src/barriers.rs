@@ -662,12 +662,7 @@ fn assemble(
     let actor_floor = crate::environment::actor_solids(&sensors);
     let player_floor = crate::environment::player_solids(&sensors);
     for (window, d) in definition.content.barriers.iter().enumerate() {
-        let Some(p) = definition
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == d.placement)
-        else {
+        let Some(p) = definition.content.placement(&d.placement) else {
             continue;
         };
         barriers.windows.insert(
@@ -770,9 +765,7 @@ fn assemble(
             }
             let Some(scene) = definition
                 .content
-                .presentations
-                .iter()
-                .find(|p| p.id == b.presentation)
+                .presentation(&b.presentation)
                 .and_then(|p| p.scene.as_ref())
             else {
                 continue;

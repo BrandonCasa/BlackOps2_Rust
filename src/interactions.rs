@@ -319,12 +319,7 @@ fn assemble(
     }
     *focus = InteractionFocus::default();
     for source in &definition.content.interactions {
-        let Some(placement) = definition
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == source.placement)
-        else {
+        let Some(placement) = definition.content.placement(&source.placement) else {
             continue;
         };
         let door_triggers = match &source.action {
@@ -359,9 +354,7 @@ fn assemble(
         if let InteractionAction::Perk { perk } = &source.action {
             let shape = definition
                 .content
-                .perks
-                .iter()
-                .find(|profile| profile.id == *perk)
+                .perk(perk)
                 .and_then(|profile| profile.machine_shape.clone())
                 .expect("perk machine collision");
             entity.insert((
@@ -388,17 +381,9 @@ fn assemble(
             }
             let scene = definition
                 .content
-                .weapons
-                .iter()
-                .find(|w| w.id == *weapon)
+                .weapon(weapon)
                 .and_then(|w| w.pickup.as_ref())
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
+                .and_then(|id| definition.content.presentation(id))
                 .and_then(|p| p.scene.as_ref());
             if let Some(scene) = scene {
                 let model = WorldAssetRoot(server.load(scene.clone()));
@@ -524,7 +509,7 @@ fn select_interaction(
             }
             InteractionAction::Door { connection, .. } if access.opened(connection) => continue,
             InteractionAction::Perk { perk } => {
-                let Some(profile) = definition.content.perks.iter().find(|p| p.id == *perk) else {
+                let Some(profile) = definition.content.perk(perk) else {
                     continue;
                 };
                 if *perk == definition.solo_revive.perk {
@@ -693,7 +678,7 @@ pub(crate) fn interact(
         || drinking
         || reserved;
     let perk = match &usable.source.action {
-        InteractionAction::Perk { perk } => definition.content.perks.iter().find(|p| p.id == *perk),
+        InteractionAction::Perk { perk } => definition.content.perk(perk),
         _ => None,
     };
     if drinking && perk.is_some() {
@@ -721,12 +706,7 @@ pub(crate) fn interact(
         return;
     }
     if let InteractionAction::Generator { generator } = &usable.source.action {
-        let Some(d) = definition
-            .content
-            .generators
-            .iter()
-            .find(|d| d.id == *generator)
-        else {
+        let Some(d) = definition.content.generator(generator) else {
             return;
         };
         focus.prompt = if generators.busy() {
@@ -765,12 +745,7 @@ pub(crate) fn interact(
         focus.rejection = None;
         focus.progress = barriers.use_progress();
         if barrier_use_held {
-            let Some(source_barrier) = definition
-                .content
-                .barriers
-                .iter()
-                .find(|definition| definition.id == *barrier)
-            else {
+            let Some(source_barrier) = definition.content.barrier(barrier) else {
                 return;
             };
             if barriers
@@ -798,12 +773,7 @@ pub(crate) fn interact(
         let Ok((_, native, _, _, _)) = native_triggers.get(native_trigger) else {
             return;
         };
-        let Some(source) = definition
-            .environment
-            .triggers
-            .iter()
-            .find(|source| source.id == native.0)
-        else {
+        let Some(source) = definition.environment.trigger(&native.0) else {
             return;
         };
         let debris = source
@@ -946,15 +916,11 @@ pub(crate) fn interact(
         focus.rejection = Some(InteractionRejection::Unavailable);
         return;
     };
-    let Some(weapon) = definition.content.weapons.iter().find(|w| w.id == *weapon) else {
+    let Some(weapon) = definition.content.weapon(weapon) else {
         return;
     };
     let owned_variant = inventory.owned().find_map(|(_, owned)| {
-        let candidate = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == owned.definition)?;
+        let candidate = definition.content.weapon(&owned.definition)?;
         (candidate.id == weapon.id
             || weapon.upgraded.as_ref() == Some(&candidate.id)
             || weapon

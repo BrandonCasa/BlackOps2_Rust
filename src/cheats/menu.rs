@@ -623,7 +623,7 @@ fn execute(world: &mut World, action: Action) {
         }
         Action::Weapon(id) => {
             world.resource_scope(|world, game: Mut<crate::assets::GameDefinition>| {
-                if let Some(weapon) = game.content.weapons.iter().find(|weapon| weapon.id.0 == id)
+                if let Some(weapon) = game.content.weapon_named(&id)
                     && let Some(mut inventory) =
                         world.get_mut::<crate::weapons::WeaponInventory>(player)
                 {

@@ -281,9 +281,7 @@ fn track(
             .map(|(volume, _)| volume)
             .any(|v| {
                 game.environment
-                    .triggers
-                    .iter()
-                    .find(|t| t.id == v.0)
+                    .trigger(&v.0)
                     .is_some_and(|t| t.source.get("targetname").is_some_and(|n| n == name))
             });
         if inside {
@@ -454,11 +452,13 @@ pub(crate) fn interact(
     if tablet.stage == 7 || health.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok()) else {
+    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok())
+    else {
         return;
     };
-    let Some(target) = game.environment.triggers.iter()
-        .find(|source| source.id == trigger.0)
+    let Some(target) = game
+        .environment
+        .trigger(&trigger.0)
         .and_then(|source| tablet_target(source, &tablet))
     else {
         return;
@@ -500,12 +500,7 @@ pub(crate) fn interact(
             let Some(beacon) = tablet.beacon else {
                 return;
             };
-            let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id.0 == "weapon.beacon_zm")
-            else {
+            let Some(weapon) = game.content.weapon_named("weapon.beacon_zm") else {
                 return;
             };
             if tactical.receive(weapon).is_err() {
@@ -600,16 +595,11 @@ fn bombard(
                         state.enabled
                             && quest.enabled
                             && quest.stage == crate::quests::QuestStage::BreakSeal
-                            && game
-                                .environment
-                                .triggers
-                                .iter()
-                                .find(|t| t.id == volume.0)
-                                .is_some_and(|t| {
-                                    t.source
-                                        .get("targetname")
-                                        .is_some_and(|n| n == "fire_link_damage")
-                                })
+                            && game.environment.trigger(&volume.0).is_some_and(|t| {
+                                t.source
+                                    .get("targetname")
+                                    .is_some_and(|n| n == "fire_link_damage")
+                            })
                     })
             });
             if !valid {

@@ -245,19 +245,13 @@ fn spawn_viewmodels(
             {
                 continue;
             }
-            let Some(weapon) = definition.content.weapons.iter().find(|w| w.id == id) else {
+            let Some(weapon) = definition.content.weapon(&id) else {
                 continue;
             };
             let Some(scene) = weapon
                 .presentation
                 .as_ref()
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
+                .and_then(|id| definition.content.presentation(id))
                 .and_then(|p| p.scene.as_ref())
             else {
                 continue;
@@ -283,43 +277,23 @@ fn spawn_viewmodels(
                 .then(|| {
                     definition
                         .content
-                        .weapons
-                        .iter()
-                        .find(|w| w.id.0 == "weapon.knife_zm")
+                        .weapon_named("weapon.knife_zm")
                         .and_then(|w| w.presentation.as_ref())
-                        .and_then(|id| {
-                            definition
-                                .content
-                                .presentations
-                                .iter()
-                                .find(|p| p.id == *id)
-                        })
+                        .and_then(|id| definition.content.presentation(id))
                         .and_then(|p| p.scene.as_deref())
                 })
                 .flatten();
             let ads_scene = weapon
                 .ads_presentation
                 .as_ref()
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
+                .and_then(|id| definition.content.presentation(id))
                 .and_then(|p| p.scene.as_deref());
             let left_scene = weapon
                 .dual_weapon
                 .as_ref()
-                .and_then(|id| definition.content.weapons.iter().find(|w| w.id == *id))
+                .and_then(|id| definition.content.weapon(id))
                 .and_then(|w| w.presentation.as_ref())
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
+                .and_then(|id| definition.content.presentation(id))
                 .and_then(|p| p.scene.as_deref());
             let source_ads = weapon.model_parts.iter().any(|part| part.ads);
             let scenes = [
@@ -508,9 +482,7 @@ fn attach_weapon_parts(
         };
         let weapon = definition
             .content
-            .weapons
-            .iter()
-            .find(|w| w.id == rig.weapon)
+            .weapon(&rig.weapon)
             .expect("Weapon piece owner");
         let part = &weapon.model_parts[index];
         if part.tag == "tag_crystal" && weapon.id.0.starts_with("weapon.staff_") {
@@ -590,12 +562,7 @@ fn attachment_visuals(
         let Ok(inventory) = inventories.get(rig.owner) else {
             continue;
         };
-        let Some(weapon) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == rig.weapon)
-        else {
+        let Some(weapon) = definition.content.weapon(&rig.weapon) else {
             continue;
         };
         let selected = if inventory
@@ -677,13 +644,7 @@ fn attachment_visuals(
             ));
             if let Some(a) = attachment
                 && let Some(scene) = id
-                    .and_then(|id| {
-                        definition
-                            .content
-                            .presentations
-                            .iter()
-                            .find(|p| p.id == *id)
-                    })
+                    .and_then(|id| definition.content.presentation(id))
                     .and_then(|p| p.scene.as_ref())
             {
                 holder.insert((
@@ -946,7 +907,7 @@ fn camera_pose(
         .as_ref()
         .map(|s| &s.weapon)
         .or_else(|| inventory.active().map(|w| &w.definition));
-    let weapon = visible.and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
+    let weapon = visible.and_then(|id| definition.content.weapon(id));
     let ads = if selected.is_some() {
         0.
     } else {
@@ -1122,7 +1083,7 @@ fn both_dual_arms_share_movement_but_the_left_gun_keeps_its_own_tracks() {
             .iter()
             .find(|w| Some(&w.id) == right.dual_weapon.as_ref())
             .unwrap();
-        let arms = movement_weapon(true, &right.id, left, &weapons);
+        let arms = movement_weapon(true, &right.id, left, weapons);
         for phase in [
             WeaponAnimation::SprintLoop,
             WeaponAnimation::ProneEnter,
@@ -1137,7 +1098,7 @@ fn both_dual_arms_share_movement_but_the_left_gun_keeps_its_own_tracks() {
                 right.animation_actions[&phase]
             );
         }
-        let gun = movement_weapon(false, &right.id, left, &weapons);
+        let gun = movement_weapon(false, &right.id, left, weapons);
         assert_eq!(gun.id, left.id);
         assert_ne!(
             gun.animation_actions[&WeaponAnimation::Fire],

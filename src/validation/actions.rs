@@ -31,7 +31,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             require_playing(state)?;
             let game = world.resource::<crate::assets::GameDefinition>();
             if game.map != crate::maps::MapId::Origins
-                && let Some(weapon) = game.content.weapons.iter().find(|w| w.id.0 == *active)
+                && let Some(weapon) = game.content.weapon_named(active)
                 && (weapon.tactical() || weapon.melee_upgrade())
             {
                 if secondary.is_some() || attachment.is_some() {

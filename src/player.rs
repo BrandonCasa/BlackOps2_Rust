@@ -108,12 +108,7 @@ pub(crate) fn starting_weapons(definition: &GameDefinition) -> crate::weapons::W
     } else {
         "weapon.m1911_zm"
     };
-    if let Some(weapon) = definition
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == starter)
-    {
+    if let Some(weapon) = definition.content.weapon_named(starter) {
         let _ = inventory.grant(weapon);
         inventory.equip_new(weapon);
     }
@@ -159,9 +154,7 @@ fn spawn_player(
             crate::origins::content::WeaponId("weapon.frag_grenade_zm".into()),
             definition
                 .content
-                .weapons
-                .iter()
-                .find(|w| w.id.0 == "weapon.frag_grenade_zm")
+                .weapon_named("weapon.frag_grenade_zm")
                 .and_then(|w| w.throwable.as_ref())
                 .expect("validated starting grenade"),
         ),

@@ -969,9 +969,7 @@ fn ice(
                 && !hit.weapon.0.contains("staff")
                 && game
                     .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id == hit.weapon)
+                    .weapon(&hit.weapon)
                     .is_some_and(|w| matches!(w.category, crate::origins::DamageCategory::Bullet))
             {
                 puzzles.broken_stones[index] = true;
@@ -1269,15 +1267,11 @@ fn fire(
             .filter(|(_, state)| state.enabled)
             .map(|(volume, _)| volume)
             .any(|v| {
-                game.environment
-                    .triggers
-                    .iter()
-                    .find(|t| t.id == v.0)
-                    .is_some_and(|t| {
-                        t.source
-                            .get("targetname")
-                            .is_some_and(|n| n == "fire_sacrifice_volume")
-                    })
+                game.environment.trigger(&v.0).is_some_and(|t| {
+                    t.source
+                        .get("targetname")
+                        .is_some_and(|n| n == "fire_sacrifice_volume")
+                })
             })
     };
     for impact in impacts.read() {

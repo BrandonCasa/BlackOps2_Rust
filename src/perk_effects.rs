@@ -246,12 +246,7 @@ fn discharge(
 #[test]
 fn electric_cherry_uses_the_reloading_hands_magazine_but_blocks_both_hands() {
     let game = crate::test_support::armed_game();
-    let right = game
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
-        .unwrap();
+    let right = game.content.weapon_named("weapon.fivesevendw_zm").unwrap();
     let mut inventory = WeaponInventory::default();
     inventory.grant(right).unwrap();
     let mut app = App::new();

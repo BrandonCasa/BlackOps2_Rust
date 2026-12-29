@@ -413,7 +413,7 @@ fn assemble(
         let recipe = bench.recipe;
         if assembly.built(recipe) {
             if let Some(id) = recipe.weapon() {
-                if let Some(weapon) = game.content.weapons.iter().find(|w| w.id.0 == id)
+                if let Some(weapon) = game.content.weapon_named(id)
                     && let Ok(mut inventory) = players.single_mut()
                     && inventory.receive(weapon).is_ok()
                 {

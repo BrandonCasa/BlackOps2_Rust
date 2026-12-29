@@ -291,9 +291,7 @@ fn listen(
         zombie.elapsed = 0.;
         sleep.ending = Some(
             game.content
-                .enemies
-                .iter()
-                .find(|e| e.id == zombie.definition)
+                .enemy(&zombie.definition)
                 .and_then(|e| zombie.animation_clip(e, &game))
                 .map_or(0., |c| c.seconds),
         );

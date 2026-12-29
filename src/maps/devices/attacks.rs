@@ -135,12 +135,7 @@ pub(super) fn operate(
                     if hp.state() != LifeState::ActorAlive {
                         continue;
                     }
-                    let Some(enemy) = game
-                        .content
-                        .enemies
-                        .iter()
-                        .find(|e| e.id == zombie.definition)
-                    else {
+                    let Some(enemy) = game.content.enemy(&zombie.definition) else {
                         continue;
                     };
                     let center = crate::enemies::body_center(enemy, zombie.crawler());

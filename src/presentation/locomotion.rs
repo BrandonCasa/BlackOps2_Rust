@@ -159,12 +159,12 @@ fn ignored_weapon_inputs_keep_the_sprint_and_crawl_exit_delay() {
             secondary_pressed: left,
             ..default()
         };
-        guns.tick(0., shot(left), &weapons);
-        guns.tick(dual.fire_interval, default(), &weapons);
+        guns.tick(0., shot(left), weapons);
+        guns.tick(dual.fire_interval, default(), weapons);
         input.fire = left;
         input.secondary_fire = !left;
         assert!(!interrupts(&input, &guns));
-        guns.tick(0., shot(!left), &weapons);
+        guns.tick(0., shot(!left), weapons);
         assert!(interrupts(&input, &guns));
     }
 }

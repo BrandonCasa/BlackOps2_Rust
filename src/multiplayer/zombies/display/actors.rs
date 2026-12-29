@@ -120,9 +120,7 @@ fn model(map: MapId, id: u8) -> String {
 
 fn scene<'a>(game: &'a GameDefinition, id: &ContentId) -> Option<&'a str> {
     game.content
-        .presentations
-        .iter()
-        .find(|p| p.id == *id)?
+        .presentation(id)?
         .scene
         .as_deref()
         .filter(|path| !path.is_empty())

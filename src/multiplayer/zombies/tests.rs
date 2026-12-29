@@ -159,13 +159,7 @@ fn two_survivors_at_the_same_exit_pay_once_and_lose_the_door_prompt() {
                 .then_some((site, connection.clone()))
         })
         .unwrap();
-    game.spawn = game
-        .content
-        .placements
-        .iter()
-        .find(|p| p.id == site.placement)
-        .unwrap()
-        .position;
+    game.spawn = game.content.placement(&site.placement).unwrap().position;
     let mut world = World::new();
     let blocker = world.spawn(DoorBlocker(door.clone())).id();
     let players = [0, 1].map(|id| world.spawn(Survivor::spawn(id, id.to_string(), &game)).id());
@@ -227,12 +221,7 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
         let site = game.content.interactions.iter().find(|site| {
             matches!(&site.action, InteractionAction::Weapon {weapon, ..} if weapon.0 == name)
         }).unwrap();
-        let placement = game
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == site.placement)
-            .unwrap();
+        let placement = game.content.placement(&site.placement).unwrap();
         Vec3::from_array(placement.position) + Vec3::Y * (game.tuning.standing_height * 0.5)
     };
     let [semtex, mine, rifle] = [

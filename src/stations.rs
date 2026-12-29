@@ -89,15 +89,11 @@ struct PackVisual {
 fn pack_model<'a>(game: &'a GameDefinition, weapon: &WeaponId) -> &'a String {
     let pickup = game
         .content
-        .weapons
-        .iter()
-        .find(|w| w.id == *weapon)
+        .weapon(weapon)
         .and_then(|w| w.pickup.as_ref())
         .expect("Pack-a-Punch weapon pickup");
     game.content
-        .presentations
-        .iter()
-        .find(|p| p.id == *pickup)
+        .presentation(pickup)
         .and_then(|p| p.scene.as_ref())
         .expect("Pack-a-Punch weapon model")
 }
@@ -1290,7 +1286,7 @@ pub(crate) fn interact(
                     normal,
                     ..
                 } => {
-                    let Some(d) = definition.content.weapons.iter().find(|d| d.id == weapon) else {
+                    let Some(d) = definition.content.weapon(&weapon) else {
                         return;
                     };
                     focus.prompt = format!("Press {key} to take {}", d.name);
@@ -1401,9 +1397,7 @@ pub(crate) fn interact(
                         inventory.cancel_action();
                         let seconds = definition
                             .content
-                            .weapons
-                            .iter()
-                            .find(|d| d.id.0 == "weapon.zombie_knuckle_crack")
+                            .weapon_named("weapon.zombie_knuckle_crack")
                             .map_or(2.1, |d| d.mechanics.equip_seconds);
                         commands.entity(player_entity).insert(
                             crate::actions::HandReservation::timed(
@@ -1412,11 +1406,8 @@ pub(crate) fn interact(
                             ),
                         );
                         if inventory.active().is_none() {
-                            if let Some(fists) = definition
-                                .content
-                                .weapons
-                                .iter()
-                                .find(|d| d.id.0 == "weapon.zombie_fists_zm")
+                            if let Some(fists) =
+                                definition.content.weapon_named("weapon.zombie_fists_zm")
                             {
                                 let _ = inventory.grant(fists);
                             }
@@ -1444,7 +1435,7 @@ pub(crate) fn interact(
                 weapon,
                 remaining,
             } => {
-                let Some(d) = definition.content.weapons.iter().find(|d| d.id == weapon) else {
+                let Some(d) = definition.content.weapon(&weapon) else {
                     return;
                 };
                 focus.prompt = format!("Press {key} to collect {} [{remaining:.0}s]", d.name);

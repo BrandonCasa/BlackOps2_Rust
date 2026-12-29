@@ -492,12 +492,7 @@ pub(super) fn carry(
         if rider.phase.scripted() || rider.previous == *body {
             continue;
         }
-        let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         let center = body_center(enemy, zombie.crawler());
@@ -633,12 +628,7 @@ pub(super) fn move_zombies(
             }
             continue;
         }
-        let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|e| e.id == zombie.definition)
-        else {
+        let Some(enemy) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         let center = body_center(enemy, zombie.crawler());

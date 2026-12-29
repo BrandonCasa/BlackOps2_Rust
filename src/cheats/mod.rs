@@ -210,12 +210,9 @@ fn sustain(
     }
     for (mut inventory, mut sprint) in &mut players {
         if cheats.ammo
-            && let Some(weapon) = inventory.active().and_then(|held| {
-                game.content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id == held.definition)
-            })
+            && let Some(weapon) = inventory
+                .active()
+                .and_then(|held| game.content.weapon(&held.definition))
         {
             inventory.fill_received(weapon);
         }

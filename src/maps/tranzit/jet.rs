@@ -403,12 +403,7 @@ fn pulse(
             if let Some(tag) = sockets
                 .get(owner, &held.definition, false)
                 .and_then(|s| s.brass)
-                && let Some(effects) = game
-                    .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id == held.definition)
-                    .map(|w| &w.effects)
+                && let Some(effects) = game.content.weapon(&held.definition).map(|w| &w.effects)
                 && let Some(effect) = &effects.shell
             {
                 viewmodel_fx(&mut commands, effect, tag, effects.shell_offset, 1.);
@@ -430,9 +425,7 @@ fn pulse(
             );
             let skeleton = game
                 .content
-                .enemies
-                .iter()
-                .find(|e| e.id == zombie.definition)
+                .enemy(&zombie.definition)
                 .and_then(|e| e.presentation.as_ref());
             if let Some(track) = game.content.animations.iter().position(|a| {
                 Some(&a.skeleton) == skeleton
@@ -553,9 +546,7 @@ fn drag(
             if zombie.tank_animation.as_deref() != Some(&clip) {
                 let Some(skeleton) = game
                     .content
-                    .enemies
-                    .iter()
-                    .find(|e| e.id == zombie.definition)
+                    .enemy(&zombie.definition)
                     .and_then(|e| e.presentation.as_ref())
                 else {
                     continue;

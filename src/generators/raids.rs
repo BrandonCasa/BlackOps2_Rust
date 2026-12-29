@@ -53,11 +53,9 @@ pub fn reset(mut raids: ResMut<GeneratorRaids>) {
     *raids = default();
 }
 fn origin(game: &GameDefinition, id: &ContentId) -> Option<Vec3> {
-    let site = game.content.generators.iter().find(|g| g.id == *id)?;
+    let site = game.content.generator(id)?;
     game.content
-        .placements
-        .iter()
-        .find(|p| p.id == site.placement)
+        .placement(&site.placement)
         .map(|p| Vec3::from_array(p.position))
 }
 pub fn tick(
@@ -154,15 +152,10 @@ pub fn tick(
         })
         .map(|(_, _, _, a)| a.slot)
         .collect();
-    let Some(site) = game.content.generators.iter().find(|g| g.id == target) else {
+    let Some(site) = game.content.generator(&target) else {
         return;
     };
-    let Some(enemy) = game
-        .content
-        .enemies
-        .iter()
-        .find(|enemy| enemy.id == site.capture_enemy)
-    else {
+    let Some(enemy) = game.content.enemy(&site.capture_enemy) else {
         return;
     };
     for (entity, health, zombie, mut attacker) in &mut attackers {

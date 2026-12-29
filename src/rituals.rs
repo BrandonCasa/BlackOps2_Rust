@@ -293,15 +293,11 @@ pub(crate) fn collect_soul(
             .filter(|(_, state)| state.enabled)
             .map(|(volume, _)| volume)
             .any(|volume| {
-                game.environment
-                    .triggers
-                    .iter()
-                    .find(|t| t.id == volume.0)
-                    .is_some_and(|t| {
-                        t.source
-                            .get("targetname")
-                            .is_some_and(|name| name.as_str() == *target)
-                    })
+                game.environment.trigger(&volume.0).is_some_and(|t| {
+                    t.source
+                        .get("targetname")
+                        .is_some_and(|name| name.as_str() == *target)
+                })
             });
         if !inside {
             continue;

@@ -19,6 +19,11 @@ pub struct EnvironmentDefinition {
     pub parts: Vec<parts::PartDefinition>,
     pub crafting_benches: Vec<crate::crafting::BenchDefinition>,
 }
+impl EnvironmentDefinition {
+    pub(crate) fn trigger(&self, id: &str) -> Option<&triggers::TriggerDefinition> {
+        self.triggers.iter().find(|trigger| trigger.id == id)
+    }
+}
 #[derive(Clone, serde::Deserialize)]
 pub struct MudDefinition {
     pub scale: f32,
@@ -296,10 +301,7 @@ fn feedback(
                 crate::presentation::offhand::selection(lethal, tactical, mines, overrides, &game)
             });
         let weapon = if let Some(selected) = &selected {
-            game.content
-                .weapons
-                .iter()
-                .find(|w| w.id == selected.weapon)
+            game.content.weapon(&selected.weapon)
         } else {
             inventory.definition(&game.content.weapons)
         };

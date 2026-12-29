@@ -577,11 +577,7 @@ pub(crate) fn advance(
     if !session.admitted_spawn() {
         return;
     }
-    if let Some(enemy) = definition
-        .content
-        .enemies
-        .iter()
-        .find(|enemy| enemy.id == identity)
+    if let Some(enemy) = definition.content.enemy(&identity)
         && let Some(index) = enemy.character_index
     {
         characters
@@ -602,9 +598,7 @@ pub(crate) fn advance(
         .then(|| {
             definition
                 .content
-                .enemies
-                .iter()
-                .find(|e| e.id == identity)
+                .enemy(&identity)
                 .and_then(|e| e.traversals.get("rise"))
                 .and_then(|profiles| profiles.first())
         })

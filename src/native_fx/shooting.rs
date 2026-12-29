@@ -465,9 +465,7 @@ fn shots(
     for shot in events.read() {
         let weapon = game
             .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == shot.weapon)
+            .weapon(&shot.weapon)
             .expect("shot owns its source weapon definition");
         let effects = &weapon.effects;
         let muzzle = effects.flash.as_ref().filter(|_| shot.muzzle);

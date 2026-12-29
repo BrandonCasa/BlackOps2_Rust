@@ -197,9 +197,7 @@ fn movement(
         }
         let enemy = game
             .content
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == zombie.definition)
+            .enemy(&zombie.definition)
             .expect("native pilot actor definition");
         let center = crate::enemies::body_center(enemy, false);
         if let Some(mut landing) = landing {
@@ -550,9 +548,7 @@ fn observe(
             }
             let enemy = game
                 .content
-                .enemies
-                .iter()
-                .find(|enemy| enemy.id == zombie.definition)
+                .enemy(&zombie.definition)
                 .expect("native pilot actor definition");
             let feet = pose.translation - crate::enemies::body_center(enemy, false);
             let entity = commands

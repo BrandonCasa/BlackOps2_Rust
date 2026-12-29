@@ -255,12 +255,7 @@ fn trigger_sound(
     let Ok(trigger) = triggers.get(event.trigger) else {
         return;
     };
-    let Some(source) = game
-        .environment
-        .triggers
-        .iter()
-        .find(|source| source.id == trigger.0)
-    else {
+    let Some(source) = game.environment.trigger(&trigger.0) else {
         return;
     };
     if source
@@ -395,11 +390,7 @@ fn trigger_audio(
     for entity in &touching {
         let capture = (|| {
             let (trigger, location, trigger_state) = triggers.get(*entity).ok()?;
-            let source = game
-                .environment
-                .triggers
-                .iter()
-                .find(|source| source.id == trigger.0)?;
+            let source = game.environment.trigger(&trigger.0)?;
             (trigger_state.enabled
                 && source
                     .source
@@ -442,12 +433,7 @@ fn trigger_audio(
         let Ok((trigger, _, trigger_state)) = triggers.get(*entity) else {
             continue;
         };
-        let Some(source) = game
-            .environment
-            .triggers
-            .iter()
-            .find(|source| source.id == trigger.0)
-        else {
+        let Some(source) = game.environment.trigger(&trigger.0) else {
             continue;
         };
         if !trigger_state.enabled
@@ -646,9 +632,7 @@ fn actors(
             })
         } else {
             game.content
-                .enemies
-                .iter()
-                .find(|enemy| enemy.id == zombie.definition)
+                .enemy(&zombie.definition)
                 .and_then(|enemy| zombie.animation_clip(enemy, &game))
         };
         if let Some(animation) = animation {
@@ -871,9 +855,7 @@ fn behind_warning(
         }
         let origin = game
             .content
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == zombie.definition)
+            .enemy(&zombie.definition)
             .map_or(pose.translation, |enemy| {
                 pose.translation - crate::enemies::body_center(enemy, zombie.crawler())
             });
@@ -1017,11 +999,7 @@ fn world(
     if state.ammo_wait <= 0. {
         state.ammo_wait = 0.5;
         if let Some(owned) = inventory.active()
-            && let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id == owned.definition)
+            && let Some(weapon) = game.content.weapon(&owned.definition)
             && weapon.magazine > 0
             && !owned.definition.0.contains("knife_ballistic_")
             && owned.definition.0 != "weapon.staff_revive_zm"

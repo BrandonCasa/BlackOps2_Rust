@@ -102,9 +102,7 @@ fn request(
         };
         let scenes = pair.map(|name| {
             game.content
-                .presentations
-                .iter()
-                .find(|p| p.id.0 == name)
+                .presentation_named(&name)
                 .and_then(|p| p.scene.as_ref())
         });
         let [Some(upper), Some(lower)] = scenes else {

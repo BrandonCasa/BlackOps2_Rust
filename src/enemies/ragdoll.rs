@@ -513,11 +513,7 @@ fn bullets(
             continue;
         };
         let point = event.origin + *direction * hit.distance;
-        let weapon = game
-            .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == event.weapon);
+        let weapon = game.content.weapon(&event.weapon);
         if let Some(effect) = weapon.and_then(|weapon| {
             effects.impact(weapon.mechanics.impact_type, 7, 2 | u32::from(limb.head))
         }) {

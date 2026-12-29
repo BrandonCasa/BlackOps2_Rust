@@ -158,12 +158,7 @@ fn events(
             continue;
         }
         let events = std::mem::take(&mut wounds.gib_events);
-        let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == zombie.definition)
-        else {
+        let Some(enemy) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         let gibs = enemy.gibs.as_ref();
@@ -401,9 +396,7 @@ fn launch(
         }
         let Some(scene) = game
             .content
-            .presentations
-            .iter()
-            .find(|p| p.id == pending.piece.presentation)
+            .presentation(&pending.piece.presentation)
             .and_then(|p| p.scene.as_ref())
         else {
             continue;
@@ -548,9 +541,7 @@ fn bullets(
         let point = event.origin + direction.as_vec3() * hit.distance;
         if let Some(effect) = game
             .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == event.weapon)
+            .weapon(&event.weapon)
             .and_then(|weapon| effects.impact(weapon.mechanics.impact_type, 7, 0))
         {
             crate::native_fx::emit(
