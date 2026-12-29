@@ -1325,8 +1325,7 @@ fn prone(
 
 #[test]
 fn robot_prone_preserves_the_normal_player_hull_and_foot_position() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let mut world = World::new();
     let owner = world.spawn_empty().id();
     let mut player = Player {
@@ -1350,7 +1349,7 @@ fn robot_prone_preserves_the_normal_player_hull_and_foot_position() {
         &mut player,
         &mut pose,
         &mut default(),
-        &game,
+        game,
     );
     world.flush();
     let shape = world.get::<Collider>(owner).unwrap();

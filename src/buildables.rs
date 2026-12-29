@@ -854,14 +854,7 @@ fn cleanup(
 fn shield_use_cannot_cross_a_thin_wall() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     let position = Vec3::NEG_Z * 1.2;
     let shield = app

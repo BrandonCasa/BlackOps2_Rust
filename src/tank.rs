@@ -348,14 +348,7 @@ fn rescue_destination(
 fn tank_rescue_checks_clearance_at_the_players_current_height() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     // A low overhead beam with a non-solid scene sensor underneath it.
     app.world_mut().spawn((

@@ -241,8 +241,7 @@ pub(super) fn spawn(
 
 #[test]
 fn ambient_rooms_spawn_as_passive_sensors_for_weather_and_reverb() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut rooms: BTreeSet<_> = game
         .environment
         .triggers

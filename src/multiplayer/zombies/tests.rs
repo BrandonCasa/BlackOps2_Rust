@@ -3,7 +3,7 @@ use avian3d::collider_tree::ColliderTrees;
 use bevy::ecs::system::RunSystemOnce;
 
 fn game() -> GameDefinition {
-    crate::origins::read(std::path::Path::new("gameplay/origins/game.json"))
+    crate::test_support::GAME.clone()
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
     use crate::origins::InteractionAction;
 
     let mut game = game();
-    let weapons = crate::weapons::test_weapons();
+    let weapons = crate::test_support::weapons();
     game.content.weapons = weapons.to_vec();
     let mut world = World::new();
     world.init_resource::<Survival>();
@@ -270,7 +270,7 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
 
 #[test]
 fn one_shell_can_hit_a_walker_four_times_but_only_kill_it_once() {
-    let gun = crate::weapons::test_weapons()
+    let gun = crate::test_support::weapons()
         .iter()
         .find(|w| w.id.0 == "weapon.870mcs_zm")
         .unwrap();

@@ -950,14 +950,7 @@ fn tick(
 
 #[test]
 fn alternate_fire_keeps_the_parent_weapon_out_of_the_box() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let root = std::path::Path::new("gameplay/origins");
-    let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
-    let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
-    game.content.weapons = weapons;
+    let game = crate::test_support::armed_game();
     let candidates = |inv: &WeaponInventory| box_candidates(&game, inv, &default(), 1, false);
     for (name, attachment) in [("type95", "gl"), ("qcw05", "sf")] {
         let mut inventory = WeaponInventory::default();

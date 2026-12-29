@@ -530,8 +530,7 @@ pub(crate) fn resolve(
 fn impacts_after_a_lethal_hit_cannot_damage_the_corpses_helmet() {
     use crate::combat_effects::Armor;
     use crate::environment::support::DamageEmitter;
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut app = App::new();
     app.insert_resource(game)
         .init_resource::<DamageQueue>()

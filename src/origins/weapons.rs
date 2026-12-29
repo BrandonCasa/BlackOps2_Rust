@@ -6,11 +6,11 @@ use super::{
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 #[derive(Deserialize)]
-struct Catalog {
-    weapons: Vec<WeaponDefinition>,
+pub(crate) struct Catalog {
+    pub(crate) weapons: Vec<WeaponDefinition>,
     presentations: Vec<PresentationDefinition>,
-    animations: Vec<AnimationDefinition>,
-    ui_assets: Vec<UiAsset>,
+    pub(crate) animations: Vec<AnimationDefinition>,
+    pub(crate) ui_assets: Vec<UiAsset>,
     definitions: Vec<ContentId>,
     localized_strings: Vec<LocalizedString>,
 }
@@ -773,7 +773,7 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
     use serde_json::json;
     use std::fs;
 
-    let mut game: GameDefinition = super::read(Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     let root = std::env::temp_dir().join(format!("origins-bind-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let write = |file: &str, data: serde_json::Value| {

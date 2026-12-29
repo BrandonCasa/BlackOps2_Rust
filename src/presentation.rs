@@ -564,17 +564,7 @@ fn hidden_part(weapon: &WeaponDefinition, attachment: &str, root: Option<&str>) 
 
 #[test]
 fn iron_sights_hide_the_separate_scope_but_keep_the_magazine() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let catalog: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let dsr = catalog
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
-        .unwrap();
+    let dsr = crate::test_support::weapon("weapon.dsr50_upgraded_zm");
     assert!(hidden_part(dsr, "is", Some("tag_scope")));
     assert!(!hidden_part(dsr, "is", Some("tag_clip")));
     for attachment in ["defaultattachment", "vzoom", "silencer"] {
@@ -1033,17 +1023,7 @@ fn sight_nodes(
 
 #[test]
 fn sight_changes_use_a_complete_pose_pair_or_the_base_pair() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let catalog: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let mut dsr = catalog
-        .weapons
-        .into_iter()
-        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
-        .unwrap();
+    let mut dsr = crate::test_support::weapon("weapon.dsr50_upgraded_zm").clone();
     dsr.animation_actions
         .insert(WeaponAnimation::AdsEnter, ContentId("base.up".into()));
     dsr.animation_actions
@@ -1135,12 +1115,7 @@ fn movement_weapon<'a>(
 
 #[test]
 fn both_dual_arms_share_movement_but_the_left_gun_keeps_its_own_tracks() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = crate::test_support::weapons();
     for id in ["weapon.fivesevendw_zm", "weapon.fivesevendw_upgraded_zm"] {
         let right = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let left = weapons
@@ -1191,12 +1166,7 @@ fn source_index(
 
 #[test]
 fn weapon_clip_hint_follows_action_changes_and_catalog_reordering() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        animations: Vec<AnimationDefinition>,
-    }
-    let Catalog { mut animations } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut animations = crate::test_support::ARSENAL.animations.clone();
     let a = animations[0].id.clone();
     let b = animations[1].id.clone();
     let hint = source_index(&animations, &a, None);
@@ -1298,13 +1268,7 @@ fn melee_hides_gun(left: bool, melee: Option<&WeaponDefinition>) -> bool {
 
 #[test]
 fn knife_frees_the_left_hand_and_punch_frees_both_hands() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let find = |id: &str| weapons.iter().find(|weapon| weapon.id.0 == id).unwrap();
+    use crate::test_support::weapon as find;
     let knife = Some(find("weapon.knife_zm"));
     assert!(!melee_hides_gun(false, knife));
     assert!(melee_hides_gun(true, knife));

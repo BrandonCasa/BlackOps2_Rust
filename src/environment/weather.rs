@@ -313,8 +313,7 @@ fn ambience(
 
 #[test]
 fn tunnels_and_overhangs_use_the_authored_weather_mix() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     for (room, alias) in [
         ("tomb_tunnel", "amb_weather_2d_rain_indoor"),
         ("tomb_overhang", "amb_weather_2d_rain_indoor"),

@@ -245,14 +245,7 @@ fn discharge(
 
 #[test]
 fn electric_cherry_uses_the_reloading_hands_magazine_but_blocks_both_hands() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let root = std::path::Path::new("gameplay/origins");
-    let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
-    let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
-    game.content.weapons = weapons;
+    let game = crate::test_support::armed_game();
     let right = game
         .content
         .weapons

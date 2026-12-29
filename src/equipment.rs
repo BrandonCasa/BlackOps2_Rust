@@ -262,23 +262,9 @@ impl GrenadeInventory {
     }
 }
 
-#[cfg(test)]
-fn test_weapons() -> Vec<crate::origins::WeaponDefinition> {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    weapons
-}
-
 #[test]
 fn releasing_a_cooked_frag_keeps_elapsed_fuse_and_throw_velocity() {
-    let frag = test_weapons()
-        .into_iter()
-        .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-        .unwrap();
+    let frag = crate::test_support::weapon("weapon.frag_grenade_zm");
     let tuning = frag.throwable.as_ref().unwrap();
     let mut slot = GrenadeInventory::new(frag.id.clone(), tuning);
     slot.state = ThrowState::Cooking {
@@ -304,11 +290,9 @@ fn releasing_a_cooked_frag_keeps_elapsed_fuse_and_throw_velocity() {
 
 #[test]
 fn frag_inherits_only_motion_along_the_throw_and_keeps_rolling_between_ticks() {
-    let mut frag = test_weapons()
-        .into_iter()
-        .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-        .unwrap()
+    let mut frag = crate::test_support::weapon("weapon.frag_grenade_zm")
         .throwable
+        .clone()
         .unwrap();
     frag.relative_up_speed = 120. * 0.0254;
     frag.up_speed = 0.;
@@ -335,11 +319,9 @@ fn frag_inherits_only_motion_along_the_throw_and_keeps_rolling_between_ticks() {
 
 #[test]
 fn tactical_throws_keep_their_world_up_boost_without_side_drift() {
-    let mut monkey = test_weapons()
-        .into_iter()
-        .find(|w| w.id.0 == "weapon.cymbal_monkey_zm")
-        .unwrap()
+    let mut monkey = crate::test_support::weapon("weapon.cymbal_monkey_zm")
         .throwable
+        .clone()
         .unwrap();
     monkey.up_speed = 100. * 0.0254;
     let launch = native_launch_velocity(&monkey, Quat::IDENTITY, Vec3::X * 4.);
@@ -348,7 +330,7 @@ fn tactical_throws_keep_their_world_up_boost_without_side_drift() {
 
 #[test]
 fn frag_cooks_off_on_the_last_fuse_tick_and_monkey_priming_ends_on_time() {
-    let weapons = test_weapons();
+    let weapons = crate::test_support::weapons();
     let dt = 1. / 60.;
     for (id, prime_ticks) in [
         ("weapon.frag_grenade_zm", 33),
@@ -1307,14 +1289,7 @@ fn grenade_trace(
 #[test]
 fn rolling_frag_clears_the_floor_but_catches_the_freight_lip() {
     use bevy::ecs::system::RunSystemOnce;
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     app.world_mut().spawn((
         RigidBody::Static,

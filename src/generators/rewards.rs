@@ -661,9 +661,8 @@ fn church_use_point(eye: Vec3) -> Vec3 {
 fn first_capture_has_a_usable_double_points_chest() {
     use crate::environment::triggers::{TriggerActor, TriggerState};
 
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let reward = profile(&game, RewardKind::Initial).unwrap();
+    let game = &*crate::test_support::GAME;
+    let reward = profile(game, RewardKind::Initial).unwrap();
     let powerup = game
         .content
         .powerups

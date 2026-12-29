@@ -230,9 +230,8 @@ impl Machine {
 #[test]
 fn each_wunderfizz_site_tracks_its_nearest_generator_through_power_changes() {
     use crate::generators::{Capture, GeneratorState, Generators};
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let machines: [_; MACHINES.len()] = std::array::from_fn(|index| Machine::new(index, &game));
+    let game = &*crate::test_support::GAME;
+    let machines: [_; MACHINES.len()] = std::array::from_fn(|index| Machine::new(index, game));
     for (active, name) in [
         "tank_trench",
         "church",

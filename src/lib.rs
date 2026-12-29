@@ -93,6 +93,8 @@ pub mod staff_upgrades;
 pub mod stations;
 pub mod tablets;
 pub mod tank;
+#[cfg(test)]
+mod test_support;
 #[cfg(feature = "dev-tools")]
 mod validation;
 pub mod weapons;

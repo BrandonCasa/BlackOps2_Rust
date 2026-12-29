@@ -1,12 +1,14 @@
 use bevy::prelude::*;
 use serde::Deserialize;
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 struct Row {
     nonflesh: [Option<String>; 32],
     flesh: [Option<String>; 4],
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 pub(super) struct ImpactEffects {
     impact_rows: Vec<Row>,

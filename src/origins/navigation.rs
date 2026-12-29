@@ -268,7 +268,7 @@ fn derive_zones(game: &GameDefinition, data: &PathData) -> Result<BTreeMap<u16, 
 
 #[test]
 fn native_paths_keep_directed_ids_and_convert_costs_and_axes_once() {
-    let mut game: GameDefinition = super::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     game.content.navigation_nodes.clear();
     game.content.navigation_links.clear();
     game.access.volumes.clear();

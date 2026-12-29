@@ -120,8 +120,7 @@ impl RoundProfile {
 
 #[test]
 fn spawn_delay_reaches_its_floor_without_undershooting() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let profile = &game.rounds;
     let mut previous = profile.spawn_delay(1);
     assert_eq!(previous, profile.spawn_seconds);
@@ -204,8 +203,7 @@ fn spawn_feet(marker: Vec3, rising: bool, floor_y: f32, clearance: f32) -> Vec3 
 
 #[test]
 fn ordinary_spawn_uses_floor_hit_while_riser_keeps_its_buried_origin() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let feet = |id: &str, floor_y: f32| {
         let spawn = game.access.spawns.iter().find(|s| s.id == id).unwrap();
         spawn_feet(

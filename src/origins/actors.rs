@@ -83,10 +83,10 @@ impl ClipTrack {
 }
 
 #[derive(Deserialize)]
-struct ActorCatalog {
-    enemies: Vec<super::EnemyDefinition>,
+pub(crate) struct ActorCatalog {
+    pub(crate) enemies: Vec<super::EnemyDefinition>,
     presentations: Vec<super::PresentationDefinition>,
-    animations: Vec<super::AnimationDefinition>,
+    pub(crate) animations: Vec<super::AnimationDefinition>,
 }
 #[derive(Deserialize)]
 struct SourceState {

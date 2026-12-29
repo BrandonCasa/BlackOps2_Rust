@@ -486,9 +486,7 @@ fn claiming_a_reward_cannot_interrupt_a_station_animation() {
 
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-        .insert_resource(crate::origins::read::<GameDefinition>(
-            std::path::Path::new("gameplay/origins/game.json"),
-        ))
+        .insert_resource(crate::test_support::GAME.clone())
         .init_resource::<Session>()
         .init_resource::<crate::input::ControlSettings>()
         .init_resource::<InteractionFocus>()

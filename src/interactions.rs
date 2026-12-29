@@ -280,8 +280,7 @@ fn suppress_focus(
 }
 #[test]
 fn both_starting_exits_can_be_bought_with_the_solo_starting_points() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let mut exits = 0;
     for site in &game.content.interactions {
         let InteractionAction::Door { connection, price } = &site.action else {
@@ -428,18 +427,9 @@ fn regular_wall_ammo_price(
 
 #[test]
 fn solo_wall_discounts_keep_the_box_b23r_refill_price() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let extended = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.beretta93r_extclip_zm")
-        .unwrap();
+    let weapons = crate::test_support::weapons();
+    let game = &*crate::test_support::GAME;
+    let extended = crate::test_support::weapon("weapon.beretta93r_extclip_zm");
     let mut sites = [0, 0];
     for site in &game.content.interactions {
         let InteractionAction::Weapon {
@@ -1116,20 +1106,13 @@ mod selection_tests {
         use crate::life::PlayerLethalPolicy;
         use bevy::ecs::system::RunSystemOnce;
 
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::new(PostUpdate),
-        ))
-        .init_resource::<InteractionSearch>()
-        .init_resource::<GameInput>()
-        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-            std::time::Duration::from_millis(16),
-        ))
-        .add_systems(Update, begin_search);
+        let mut app = crate::test_support::physics_app();
+        app.init_resource::<InteractionSearch>()
+            .init_resource::<GameInput>()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(16),
+            ))
+            .add_systems(Update, begin_search);
         app.finish();
         app.world_mut().spawn((
             Player {
@@ -1221,13 +1204,7 @@ mod selection_tests {
 
 #[test]
 fn shared_box_attachments_pay_the_upgraded_ammo_price_only_after_packing() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let lookup = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    use crate::test_support::weapon as lookup;
     for (name, normal) in [
         ("beretta93r_extclip", 500),
         ("mp40_stalker", 650),

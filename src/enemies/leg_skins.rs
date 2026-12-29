@@ -209,15 +209,10 @@ fn show(
 
 #[test]
 fn origins_leg_skins_cover_every_catalog_body_and_side_except_panzer() {
-    use std::path::Path;
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        enemies: Vec<crate::origins::EnemyDefinition>,
-    }
-    let game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/enemies.json"));
-    for enemy in catalog.enemies {
-        let body = enemy.presentation.unwrap();
+    let game = &*crate::test_support::GAME;
+    let catalog = &*crate::test_support::ACTORS;
+    for enemy in &catalog.enemies {
+        let body = enemy.presentation.as_ref().unwrap();
         assert!(models(&body.0, BodyGib::RightArm).is_none());
         for (cut, side) in [
             (BodyGib::LeftLeg, "lleg"),

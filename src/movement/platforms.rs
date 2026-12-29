@@ -326,16 +326,9 @@ fn platform_test_app() -> App {
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ))
-    .insert_resource(Time::<Fixed>::from_hz(60.))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(7)));
+    let mut app = crate::test_support::physics_app();
+    app.insert_resource(Time::<Fixed>::from_hz(60.))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(7)));
     app
 }
 

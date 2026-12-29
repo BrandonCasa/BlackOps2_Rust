@@ -843,8 +843,7 @@ fn preview(
 
 #[test]
 fn hidden_scoreboard_defers_updates_until_a_preview_or_scoreboard_is_visible() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .insert_resource(game)

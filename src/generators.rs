@@ -45,8 +45,7 @@ pub(crate) fn power_all(world: &mut World) {
 
 #[test]
 fn forced_power_sets_full_progress_and_preserves_active_refunds() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut sites = Generators::default();
     for d in &game.content.generators {
         sites.sites.insert(d.id.clone(), Capture::default());

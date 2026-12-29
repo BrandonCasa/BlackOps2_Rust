@@ -983,15 +983,7 @@ fn remote_revive(
 
 #[cfg(test)]
 fn launcher_test_app(upgraded: bool) -> (App, usize) {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-
-    let root = std::path::Path::new("gameplay/origins");
-    let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
-    let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
-    game.content.weapons = weapons;
+    let mut game = crate::test_support::armed_game();
     let id = if upgraded {
         "weapon.m32_upgraded_zm"
     } else {
@@ -1017,24 +1009,15 @@ fn launcher_test_app(upgraded: bool) -> (App, usize) {
             },
         )]))
     });
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ))
-    .insert_resource(game)
-    .insert_resource(crate::origins::read::<crate::native_fx::Catalog>(
-        &root.join("fx_catalog.json"),
-    ))
-    .init_resource::<crate::session::SessionId>()
-    .init_resource::<crate::damage::DamageQueue>()
-    .init_resource::<crate::equipment::BlastQueue>()
-    .init_resource::<crate::equipment::EquipmentEvidence>()
-    .add_message::<crate::environment::support::EnvironmentalHit>()
-    .add_message::<ProjectileImpact>();
+    let mut app = crate::test_support::physics_app();
+    app.insert_resource(game)
+        .insert_resource(crate::test_support::FX.clone())
+        .init_resource::<crate::session::SessionId>()
+        .init_resource::<crate::damage::DamageQueue>()
+        .init_resource::<crate::equipment::BlastQueue>()
+        .init_resource::<crate::equipment::EquipmentEvidence>()
+        .add_message::<crate::environment::support::EnvironmentalHit>()
+        .add_message::<ProjectileImpact>();
     app.finish();
     app.world_mut().spawn((
         RigidBody::Static,

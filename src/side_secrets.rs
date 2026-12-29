@@ -470,16 +470,7 @@ fn aiming_with_dsr_scope(
 
 #[test]
 fn church_scare_uses_the_aim_toggle_and_requires_a_scope() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let dsr = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
-        .unwrap();
+    let dsr = crate::test_support::weapon("weapon.dsr50_upgraded_zm");
     let mut inventory = crate::weapons::WeaponInventory::default();
     inventory.grant(dsr).unwrap();
     let mut input = crate::input::GameInput::default();

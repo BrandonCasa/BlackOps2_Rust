@@ -381,14 +381,7 @@ fn zombie_traces_skip_players_and_terminal_actors() {
     use crate::life::ResolvedDamage;
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     let [player, dead, live] = [1., 2., 3.].map(|distance| {
         app.world_mut()
@@ -456,14 +449,7 @@ fn zombie_traces_skip_players_and_terminal_actors() {
 fn drone_shots_can_leave_the_shooters_own_hitboxes() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ));
+    let mut app = crate::test_support::physics_app();
     app.finish();
     let [shooter, target] = [Vec3::ZERO, Vec3::NEG_Z * 5.].map(|position| {
         app.world_mut()

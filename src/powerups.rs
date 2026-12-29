@@ -78,8 +78,7 @@ impl DronePickups<'_, '_> {
 fn drone_targets_only_drops_its_owner_can_collect() {
     use bevy::ecs::system::RunSystemOnce;
     let mut world = World::new();
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let pickup = |id: &str| {
         let definition = game
             .content
@@ -857,8 +856,7 @@ fn detonate(
 #[test]
 fn nuke_does_not_claim_the_zombie_blood_pilot() {
     let mut app = App::new();
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     app.insert_resource(game)
         .init_resource::<Time<Fixed>>()
         .init_resource::<Session>()

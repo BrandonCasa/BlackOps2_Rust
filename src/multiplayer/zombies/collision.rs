@@ -175,9 +175,9 @@ fn dedicated_collision_uses_the_static_surfaces_of_the_embedded_glb() {
     }
     .to_vec()
     .unwrap();
-    let game = crate::origins::read(Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let mut world = World::new();
-    spawn_geometry(&mut world, &bytes, &game).unwrap();
+    spawn_geometry(&mut world, &bytes, game).unwrap();
     let mut surfaces = world.query::<(&WorldContents, &SurfaceFlags, &WorldTerrain, &Collider)>();
     let (contents, flags, _, collider) = surfaces.single(&world).unwrap();
     assert_eq!(contents.0, 1);

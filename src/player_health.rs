@@ -231,8 +231,7 @@ pub(crate) fn regenerate<P: Component>(
 fn regeneration_respects_regular_and_critical_delay_boundaries_at_60_hz() {
     use crate::life::PlayerLethalPolicy;
 
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut time = Time::<Fixed>::from_hz(60.);
     time.advance_by(time.timestep());
     let mut app = App::new();
@@ -298,8 +297,7 @@ fn terminal(
 #[test]
 fn regeneration_leaves_downed_players_in_last_stand() {
     use crate::life::{PlayerLethalPolicy, ResolvedDamage};
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut time = Time::<Fixed>::from_hz(60.);
     time.advance_by(time.timestep());
     let mut app = App::new();

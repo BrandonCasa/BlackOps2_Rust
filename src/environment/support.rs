@@ -217,18 +217,7 @@ pub fn clip_shot(
 #[test]
 fn shot_passes_a_missed_movement_hull_but_stops_at_a_hitbox_or_wall() {
     use bevy::ecs::system::RunSystemOnce;
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        PhysicsPlugins::new(PostUpdate),
-        bevy::asset::AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-    ))
-    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        std::time::Duration::from_secs_f32(1. / 64.),
-    ));
-    app.finish();
+    let mut app = crate::test_support::fixed_physics_app();
     let shooter = app.world_mut().spawn_empty().id();
     let hull = app
         .world_mut()

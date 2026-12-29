@@ -243,8 +243,7 @@ fn events(
 
 #[test]
 fn normal_zombies_queue_the_selected_severed_legs_once() {
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     let id = crate::origins::ContentId("enemy.zombie".into());
     game.content.enemies.push(
         serde_json::from_value(serde_json::json!({

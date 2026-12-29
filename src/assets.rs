@@ -775,8 +775,7 @@ mod tests {
         use bevy::asset::RenderAssetUsages;
         use bevy::mesh::{Indices, PrimitiveTopology};
 
-        let game: GameDefinition =
-            crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+        let game = &*crate::test_support::GAME;
         let positions = [
             [0., 0., 0.],
             [0., 0., 1.],
@@ -791,7 +790,7 @@ mod tests {
             &positions,
             &surfaces,
             &[0, 1, 2, 3, 4, 5],
-            &game,
+            game,
             1,
             &metadata,
         )
@@ -820,7 +819,7 @@ mod tests {
             if let Some(index) = index {
                 mesh.insert_indices(index);
             }
-            let groups = mesh_surface_colliders(&mesh, &game, 1, &metadata).unwrap();
+            let groups = mesh_surface_colliders(&mesh, game, 1, &metadata).unwrap();
             assert_eq!(groups.len(), raw.len());
             for ((id, body), (surface, source)) in groups.iter().zip(&raw) {
                 assert_eq!(id, surface);
@@ -835,8 +834,7 @@ mod tests {
 
     #[test]
     fn invalid_collision_surfaces_are_rejected_before_spawning() {
-        let game: GameDefinition =
-            crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+        let game = &*crate::test_support::GAME;
         let positions = [[0., 0., 0.], [0., 0., 1.], [1., 0., 0.]];
         for surfaces in [
             [-1.; 3],
@@ -851,7 +849,7 @@ mod tests {
                     &positions,
                     &surfaces,
                     &[0, 1, 2],
-                    &game,
+                    game,
                     1,
                     &serde_json::Value::Null
                 )

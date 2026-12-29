@@ -647,13 +647,8 @@ fn needs_reload(
 #[test]
 fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
     use crate::weapons::{WeaponIntent, WeaponInventory};
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let find = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    let weapons = crate::test_support::weapons();
+    use crate::test_support::weapon as find;
     let launcher = find("weapon.gl_type95_zm");
     assert!(!needs_reload(
         &WeaponInventory::temporary(launcher, 1),
@@ -968,8 +963,7 @@ fn icons(
 
 #[test]
 fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .insert_resource(game)

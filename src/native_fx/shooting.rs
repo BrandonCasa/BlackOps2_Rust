@@ -280,6 +280,7 @@ struct StaffGlow {
     active: Option<(Entity, u32)>,
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 pub(super) struct TracerDefinition {
     kind: String,

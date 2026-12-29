@@ -221,7 +221,7 @@ mod tests {
         limit: u32,
         end: f32,
     ) -> (Vec<f64>, ElementSchedule) {
-        let catalog = test_catalog();
+        let catalog = &*crate::test_support::FX;
         let mut element =
             catalog.effects["weapon/muzzleflashes/fx_muz_lg_gas_flash_1p"].elements[0].clone();
         element.spawn = Spawn::Loop {

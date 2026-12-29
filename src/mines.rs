@@ -431,16 +431,9 @@ mod tests {
 
     #[test]
     fn claymores_ignore_friendly_actors_and_inactive_zombie_colliders() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::new(PostUpdate),
-        ))
-        .init_resource::<MineEvidence>()
-        .add_systems(Update, detect);
+        let mut app = crate::test_support::physics_app();
+        app.init_resource::<MineEvidence>()
+            .add_systems(Update, detect);
         app.finish();
         let mine = app
             .world_mut()
@@ -503,14 +496,7 @@ mod tests {
     fn a_clear_landing_point_behind_a_wall_is_not_reachable() {
         use bevy::ecs::system::RunSystemOnce;
 
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::new(PostUpdate),
-        ));
+        let mut app = crate::test_support::physics_app();
         app.finish();
         app.world_mut().spawn((
             RigidBody::Static,
@@ -577,37 +563,21 @@ mod tests {
             crafting::BuildableInventory,
             equipment::{EquipmentEvidence, GrenadeInventory, throw_input},
         };
-        #[derive(serde::Deserialize)]
-        struct Catalog {
-            weapons: Vec<crate::origins::WeaponDefinition>,
-        }
-        let root = std::path::Path::new("gameplay/origins");
-        let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
-        let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
-        let frag = weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-            .unwrap();
+        let game = crate::test_support::armed_game();
+        let weapons = crate::test_support::weapons();
+        let frag = crate::test_support::weapon("weapon.frag_grenade_zm");
         let grenades = GrenadeInventory::new(frag.id.clone(), frag.throwable.as_ref().unwrap());
         let mut mines = MineInventory::default();
         mines
             .receive(weapons.iter().find(|w| w.mine.is_some()).unwrap())
             .unwrap();
-        game.content.weapons = weapons;
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::new(PostUpdate),
-        ))
-        .init_resource::<GameInput>()
-        .insert_resource(game)
-        .init_resource::<MineEvidence>()
-        .init_resource::<EquipmentEvidence>()
-        .init_resource::<crate::damage::DamageQueue>()
-        .add_systems(Update, (throw_input, place).chain());
+        let mut app = crate::test_support::physics_app();
+        app.init_resource::<GameInput>()
+            .insert_resource(game)
+            .init_resource::<MineEvidence>()
+            .init_resource::<EquipmentEvidence>()
+            .init_resource::<crate::damage::DamageQueue>()
+            .add_systems(Update, (throw_input, place).chain());
         app.finish();
         let player = app
             .world_mut()

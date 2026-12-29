@@ -1003,15 +1003,7 @@ fn ice(
 
 #[test]
 fn simultaneous_bullets_shatter_a_frozen_stone_only_once() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let mut game: crate::assets::GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    game.content.weapons = weapons;
+    let game = crate::test_support::armed_game();
     let mut app = App::new();
     app.init_resource::<Time<Fixed>>()
         .init_resource::<StaffPuzzles>()

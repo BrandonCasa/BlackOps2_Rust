@@ -438,15 +438,7 @@ fn loadout(
 
 #[test]
 fn loadout_is_atomic_and_uses_the_playable_weapon_and_attachment() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let mut game: crate::assets::GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let catalog: Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    game.content.weapons = catalog.weapons;
+    let game = crate::test_support::armed_game();
 
     let mut world = World::new();
     world.insert_resource(State::new(GameState::Playing));

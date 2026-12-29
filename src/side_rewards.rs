@@ -233,8 +233,7 @@ fn fires(
 
 #[test]
 fn the_wagon_reward_emits_the_normal_pickup_sounds_once() {
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     for alias in ["zmb_spawn_powerup", "zmb_spawn_powerup_loop"] {
         game.audio
             .aliases

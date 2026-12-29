@@ -154,8 +154,7 @@ impl Ord for Work {
 fn disconnected_native_markers_stay_blocked_on_the_runtime_graph() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     let marker = game
         .content
         .navigation_links
@@ -186,8 +185,7 @@ fn disconnected_native_markers_stay_blocked_on_the_runtime_graph() {
 fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut world = World::new();
     world.insert_resource(game);
     world.init_resource::<Navigation>();
@@ -1267,8 +1265,7 @@ fn fallback_tracks_a_moving_target_with_the_same_unreachable_goal_node() {
 #[test]
 fn the_east_walkway_does_not_send_a_walker_back_to_the_previous_node() {
     use bevy::ecs::system::RunSystemOnce;
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut world = World::new();
     world.insert_resource(game);
     world.init_resource::<Navigation>();
@@ -1519,20 +1516,8 @@ pub(crate) fn blocked_walk_turn(
 fn navigation_physics_app() -> App {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        PhysicsPlugins::new(PostUpdate),
-        bevy::asset::AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-    ))
-    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        std::time::Duration::from_secs_f32(1. / 64.),
-    ));
-    app.finish();
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut app = crate::test_support::fixed_physics_app();
+    let game = crate::test_support::GAME.clone();
     app.insert_resource(game).init_resource::<Navigation>();
     app.world_mut().run_system_once(reset).unwrap();
     app
@@ -1765,8 +1750,7 @@ fn a_purchase_and_a_fresh_game_each_invalidate_routes_once() {
 fn an_exterior_entrance_does_not_unlock_its_indoor_neighbor() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     game.access = crate::origins::read(std::path::Path::new("gameplay/origins/access_spawns.json"));
     let mut world = World::new();
     world.insert_resource(game);
@@ -1799,8 +1783,7 @@ fn an_exterior_entrance_does_not_unlock_its_indoor_neighbor() {
 fn routes_can_leave_church_stairs_and_the_closed_bunker_door() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut world = World::new();
     world.insert_resource(game);
     world.init_resource::<Navigation>();

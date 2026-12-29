@@ -717,8 +717,7 @@ fn menu_teleport_ends_falls_slides_and_grabs_without_reviving_the_player() {
 
 #[test]
 fn unlocking_every_zone_also_activates_the_village_plane_trigger() {
-    let mut game: crate::assets::GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     game.access = crate::origins::read(std::path::Path::new("gameplay/origins/zones.json"));
     let mut world = World::new();
     world.init_resource::<crate::access::ZoneAccess>();

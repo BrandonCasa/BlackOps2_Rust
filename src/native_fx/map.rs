@@ -26,6 +26,7 @@ impl Exploders {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 pub(super) struct MapEffect {
     name: String,
@@ -145,9 +146,8 @@ pub(super) fn activate(
 #[test]
 fn repeated_triggers_preserve_group_delays_and_are_independent_of_persistent_groups() {
     use bevy::ecs::system::RunSystemOnce;
-    use std::path::Path;
-    let game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let mut catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/fx_catalog.json"));
+    let game = crate::test_support::GAME.clone();
+    let mut catalog = crate::test_support::FX.clone();
     catalog.map_effects.truncate(1);
     catalog.map_effects[0].exploder = Some(902);
     catalog.map_effects[0].start_time = 1.7;
@@ -177,10 +177,9 @@ fn repeated_triggers_preserve_group_delays_and_are_independent_of_persistent_gro
 #[test]
 fn reloading_a_map_reactivates_generator_effects() {
     use bevy::ecs::system::RunSystemOnce;
-    use std::path::Path;
 
-    let game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let mut catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/fx_catalog.json"));
+    let game = crate::test_support::GAME.clone();
+    let mut catalog = crate::test_support::FX.clone();
     catalog.map_effects.retain(|fx| fx.exploder == Some(5001));
 
     let mut app = App::new();

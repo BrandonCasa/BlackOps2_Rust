@@ -62,29 +62,10 @@ impl OwnedWeapon {
 // Account for accumulated subtraction error at fixed-step boundaries.
 const SWITCH_EPSILON: f32 = 0.00001;
 
-#[cfg(test)]
-pub(crate) fn test_weapons() -> &'static [WeaponDefinition] {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    static CATALOG: std::sync::LazyLock<Catalog> = std::sync::LazyLock::new(|| {
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"))
-    });
-    &CATALOG.weapons
-}
-
 #[test]
 fn menu_equips_an_owned_weapon_without_replacing_it() {
-    let weapons = test_weapons();
-    let sniper = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.dsr50_zm")
-        .unwrap();
-    let ray = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.ray_gun_zm")
-        .unwrap();
+    let sniper = crate::test_support::weapon("weapon.dsr50_zm");
+    let ray = crate::test_support::weapon("weapon.ray_gun_zm");
     let mut inventory = WeaponInventory::default();
     inventory.equip_from_menu(sniper);
     let slot = inventory.active_slot();
@@ -101,7 +82,7 @@ fn menu_equips_an_owned_weapon_without_replacing_it() {
 
 #[test]
 fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
-    let weapons = test_weapons();
+    let weapons = crate::test_support::weapons();
     let mut inventory = WeaponInventory::default();
     for name in ["weapon.dsr50_zm", "weapon.ray_gun_zm"] {
         let weapon = weapons.iter().find(|w| w.id.0 == name).unwrap();
@@ -153,11 +134,8 @@ impl WeaponDefinition {
 }
 #[test]
 fn empty_charged_staff_observes_dry_fire_cooldown_and_returns_to_idle() {
-    let weapons = test_weapons();
-    let staff = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.staff_air_upgraded_zm")
-        .unwrap();
+    let weapons = crate::test_support::weapons();
+    let staff = crate::test_support::weapon("weapon.staff_air_upgraded_zm");
     let mut inventory = WeaponInventory::default();
     inventory.grant(staff).unwrap();
     inventory.debit_ammunition(staff, u32::MAX);
@@ -177,15 +155,12 @@ fn empty_charged_staff_observes_dry_fire_cooldown_and_returns_to_idle() {
 
 #[test]
 fn shell_close_keeps_only_the_latest_switch_or_melee() {
-    let weapons = test_weapons();
-    let gun = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.870mcs_zm")
-        .unwrap();
+    let weapons = crate::test_support::weapons();
+    let gun = crate::test_support::weapon("weapon.870mcs_zm");
     let mut inventory = WeaponInventory::default();
     inventory.grant(gun).unwrap();
     inventory
-        .grant(weapons.iter().find(|w| w.id.0 == "weapon.mp40_zm").unwrap())
+        .grant(crate::test_support::weapon("weapon.mp40_zm"))
         .unwrap();
     inventory.slots[0].as_mut().unwrap().magazine -= 1;
     inventory.tick(
@@ -279,11 +254,8 @@ pub enum ShellPhase {
 
 #[test]
 fn empty_shotgun_starts_the_authored_reload_without_transferring_rounds() {
-    let weapons = test_weapons();
-    let gun = weapons
-        .iter()
-        .find(|weapon| weapon.id.0 == "weapon.870mcs_zm")
-        .unwrap();
+    let weapons = crate::test_support::weapons();
+    let gun = crate::test_support::weapon("weapon.870mcs_zm");
     let mut inventory = WeaponInventory::default();
     assert_eq!(inventory.action, WeaponAction::Ready);
     assert_eq!(inventory.signal, WeaponSignal::Idle);
@@ -307,7 +279,7 @@ fn empty_shotgun_starts_the_authored_reload_without_transferring_rounds() {
 
 #[test]
 fn holding_fire_through_the_first_shell_does_not_reopen_the_reload() {
-    let weapons = test_weapons();
+    let weapons = crate::test_support::weapons();
     for id in ["weapon.870mcs_zm", "weapon.ksg_zm"] {
         let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let mut inventory = WeaponInventory::default();
@@ -422,7 +394,7 @@ impl WeaponInventory {
 #[cfg(not(feature = "renzora"))]
 #[test]
 fn weapon_playback_roundtrip_preserves_shots_without_transferring_ammo() {
-    let weapons = test_weapons();
+    let weapons = crate::test_support::weapons();
     for id in ["weapon.c96_zm", "weapon.fivesevendw_zm"] {
         let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let mut authority = WeaponInventory::default();
@@ -463,7 +435,7 @@ fn weapon_playback_roundtrip_preserves_shots_without_transferring_ammo() {
 
 #[test]
 fn shot_playback_tracks_each_hand_without_restarting_on_following_ticks() {
-    let weapons = test_weapons();
+    let weapons = crate::test_support::weapons();
     for id in ["weapon.c96_zm", "weapon.fivesevendw_zm"] {
         let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let mut inventory = WeaponInventory::default();
@@ -493,10 +465,7 @@ fn shot_playback_tracks_each_hand_without_restarting_on_following_ticks() {
 
 #[test]
 fn ammo_updates_keep_both_magazines_and_only_refill_missing_reserve() {
-    let gun = test_weapons()
-        .iter()
-        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
-        .unwrap();
+    let gun = crate::test_support::weapon("weapon.fivesevendw_zm");
     let mut inventory = WeaponInventory::default();
     inventory.grant(gun).unwrap();
     inventory
@@ -521,11 +490,8 @@ fn ammo_updates_keep_both_magazines_and_only_refill_missing_reserve() {
 
 #[test]
 fn dual_reload_waits_only_for_the_hand_still_firing() {
-    let weapons = test_weapons();
-    let right = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
-        .unwrap();
+    let weapons = crate::test_support::weapons();
+    let right = crate::test_support::weapon("weapon.fivesevendw_zm");
     let left = right.dual_weapon.as_ref().unwrap();
     let mut inventory = WeaponInventory::default();
     inventory.grant(right).unwrap();
@@ -747,7 +713,7 @@ fn stowing_a_weapon_releases_aim_and_attack_inputs_but_keeps_the_cooldown() {
 
 #[test]
 fn ads_reaches_aimed_spread_and_returns_to_hip_on_the_authored_ticks() {
-    let weapons = test_weapons();
+    let weapons = crate::test_support::weapons();
     let dt = 1. / 60.;
     for (name, enter, leave) in [
         ("weapon.ak74u_zm", 12, 12),
@@ -790,8 +756,8 @@ fn ads_reaches_aimed_spread_and_returns_to_hip_on_the_authored_ticks() {
 
 #[test]
 fn switches_follow_the_selected_slot_even_before_the_previous_swap_finishes() {
-    let weapons = test_weapons();
-    let find = |id: &str| weapons.iter().find(|weapon| weapon.id.0 == id).unwrap();
+    let weapons = crate::test_support::weapons();
+    use crate::test_support::weapon as find;
     let dual = find("weapon.fivesevendw_zm");
     let rifle = find("weapon.ak74u_zm");
     let mut inventory = WeaponInventory::default();
@@ -987,10 +953,7 @@ pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
 
 #[test]
 fn pellets_share_the_shot_spread_but_sample_separate_directions() {
-    let gun = test_weapons()
-        .iter()
-        .find(|w| w.id.0 == "weapon.870mcs_zm")
-        .unwrap();
+    let gun = crate::test_support::weapon("weapon.870mcs_zm");
     let mut inventory = WeaponInventory::default();
     let aim = Quat::from_rotation_y(0.6);
     let spread = inventory.spread_angle(gun, 1.6);
@@ -1019,7 +982,7 @@ fn reload_remaining(remaining: f32, dt: f32) -> f32 {
 
 #[test]
 fn reload_clocks_transfer_and_finish_on_authored_fixed_ticks() {
-    let weapons = test_weapons();
+    let weapons = crate::test_support::weapons();
     let dt = 1. / 60.;
     // Standard and empty reloads, with and without Speed Cola.
     for (name, empty, scale, transfer, finish) in [
@@ -2943,8 +2906,8 @@ impl WeaponInventory {
 
 #[test]
 fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
-    let weapons = test_weapons();
-    let lookup = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    let weapons = crate::test_support::weapons();
+    use crate::test_support::weapon as lookup;
     let rifle = lookup("weapon.type95_upgraded_zm");
     let launcher = lookup("weapon.gl_type95_zm");
     let mut inventory = WeaponInventory::default();

@@ -1035,43 +1035,27 @@ pub fn slide_character(
 #[test]
 fn origins_walk_jump_and_landing_use_fixed_step_gravity() {
     use bevy::ecs::system::RunSystemOnce;
-    use std::{path::Path, time::Duration};
+    use std::time::Duration;
 
-    #[derive(serde::Deserialize)]
-    struct Weapons {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let mut game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let source: Weapons = crate::origins::read(Path::new("gameplay/origins/weapons.json"));
-    game.content.weapons = source
-        .weapons
-        .into_iter()
-        .filter(|w| w.id.0 == "weapon.frag_grenade_zm")
-        .collect();
+    let mut game = crate::test_support::GAME.clone();
+    game.content.weapons = vec![crate::test_support::weapon("weapon.frag_grenade_zm").clone()];
     let tuning = game.tuning.clone();
     game.spawn = [0., tuning.physics.skin_width, 0.];
     game.yaw = 0.;
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-        PhysicsPlugins::new(PostUpdate),
-    ))
-    .register_required_components::<Player, crate::movement::platforms::PlatformSupport>()
-    .insert_resource(game)
-    .insert_resource(Time::<Fixed>::from_hz(60.))
-    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        Duration::from_secs_f64(1. / 60.),
-    ))
-    .init_resource::<GameInput>()
-    .init_resource::<TickActions>()
-    .init_resource::<crate::input::ControlSettings>()
-    .init_resource::<crate::input::Actions>()
-    .add_message::<crate::environment::Footstep>()
-    .add_message::<crate::movement::Landing>()
-    .add_systems(FixedUpdate, move_player);
+    let mut app = crate::test_support::physics_app();
+    app.register_required_components::<Player, crate::movement::platforms::PlatformSupport>()
+        .insert_resource(game)
+        .insert_resource(Time::<Fixed>::from_hz(60.))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            Duration::from_secs_f64(1. / 60.),
+        ))
+        .init_resource::<GameInput>()
+        .init_resource::<TickActions>()
+        .init_resource::<crate::input::ControlSettings>()
+        .init_resource::<crate::input::Actions>()
+        .add_message::<crate::environment::Footstep>()
+        .add_message::<crate::movement::Landing>()
+        .add_systems(FixedUpdate, move_player);
     #[cfg(feature = "dev-tools")]
     app.add_message::<crate::movement::Jump>();
     app.finish();

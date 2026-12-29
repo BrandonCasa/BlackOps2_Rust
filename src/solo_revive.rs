@@ -327,15 +327,7 @@ fn retire(mut commands: Commands, players: Query<(Entity, &Vitality, &SoloEpisod
 
 #[test]
 fn a_remote_revive_allows_buying_quick_revive_again() {
-    use std::path::Path;
-
-    #[derive(Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let mut game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/weapons.json"));
-    game.content.weapons = catalog.weapons;
+    let game = crate::test_support::armed_game();
     let mut perks = PerkInventory::default();
     perks.buy_solo(&game.solo_revive).unwrap();
     assert!(perks.can_buy_solo(&game.solo_revive).is_err());

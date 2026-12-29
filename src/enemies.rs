@@ -116,20 +116,7 @@ fn actor_grounded(
 #[test]
 fn ice_stairs_support_the_front_of_a_zombie_hull() {
     use bevy::ecs::system::RunSystemOnce;
-    use std::time::Duration;
-
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        PhysicsPlugins::new(PostUpdate),
-        bevy::asset::AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-    ))
-    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        Duration::from_secs_f32(1. / 64.),
-    ));
-    app.finish();
+    let mut app = crate::test_support::fixed_physics_app();
 
     // Cross-section of the ice tunnel approach at node 1444. The first
     // tread is 12 inches deep and both rises are 8 inches.
@@ -175,7 +162,7 @@ fn ice_stairs_support_the_front_of_a_zombie_hull() {
                 },
                 center,
                 Vec3::new(0., -tuning.gravity / 64., -1.),
-                Duration::from_secs_f32(1. / 64.),
+                std::time::Duration::from_secs_f32(1. / 64.),
                 &filter,
             );
             assert!(moved.position.y > center.y + 0.15);
@@ -3361,15 +3348,10 @@ fn replace_distant(
 #[test]
 fn leg_wounds_keep_the_rig_at_the_existing_body_origin_until_crawler_conversion() {
     use crate::combat_effects::{BodyGib, Wounds};
-    use std::path::Path;
 
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        enemies: Vec<EnemyDefinition>,
-    }
-    let mut game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
-    let catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/enemies.json"));
-    game.content.enemies = catalog.enemies;
+    let mut game = crate::test_support::GAME.clone();
+    let catalog = &*crate::test_support::ACTORS;
+    game.content.enemies = catalog.enemies.clone();
     let enemy = game
         .content
         .enemies
@@ -3600,8 +3582,7 @@ fn fallback_gibs_remove_only_the_selected_lower_legs() {
         LeftFoot, LeftLowerLeg, LeftUpperLeg, Leg, RightFoot, RightLowerLeg, RightUpperLeg,
     };
 
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut app = App::new();
     app.insert_resource(game)
         .add_systems(Update, (wounds_visibility, wounded_joints).chain());

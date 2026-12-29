@@ -251,6 +251,7 @@ impl Element {
             && matches!(self.spawn, Spawn::Loop { interval_ms: 1, count } if count == i32::MAX as u32)
     }
 }
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 struct SourceEffect {
     flags: u16,
@@ -259,8 +260,10 @@ struct SourceEffect {
     looping_life_ms: f32,
     non_looping_life_ms: f32,
 }
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 struct SourceMaterial {}
+#[cfg_attr(test, derive(Clone))]
 #[derive(Resource, Deserialize)]
 pub(crate) struct Catalog {
     effects: BTreeMap<String, SourceEffect>,
@@ -276,14 +279,6 @@ impl Catalog {
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.effects.contains_key(name)
     }
-}
-
-#[cfg(test)]
-fn test_catalog() -> &'static Catalog {
-    static CATALOG: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
-    CATALOG.get_or_init(|| {
-        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"))
-    })
 }
 
 #[derive(Default)]
@@ -1750,7 +1745,7 @@ mod timing_tests {
 
     #[test]
     fn every_authored_atlas_stays_inside_its_texture() {
-        let catalog = test_catalog();
+        let catalog = &*crate::test_support::FX;
         for effect in catalog.effects.values() {
             let mut emitter = Emitter::default();
             emitter.initialize(effect, catalog, 0., false);
@@ -1831,7 +1826,7 @@ mod timing_tests {
 
     #[test]
     fn short_flashes_sample_once_when_a_frame_crosses_their_entire_lifetime() {
-        let catalog = test_catalog();
+        let catalog = &*crate::test_support::FX;
         let flash = &catalog.effects["weapon/muzzleflashes/fx_muz_lg_gas_flash_1p"];
         for delta in [1. / 120., 1. / 60., 1. / 30., 0.1] {
             for e in &flash.elements {

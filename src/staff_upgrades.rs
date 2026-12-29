@@ -1067,12 +1067,7 @@ pub(crate) fn interact(
 
 #[test]
 fn a_full_upgraded_staff_needs_no_soul_to_retrieve() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = crate::test_support::weapons();
     let mut state = StaffUpgrades::default();
     state.charged[0] = true;
     let staff = weapons.iter().find(|w| w.id.0 == state.weapon(0)).unwrap();
