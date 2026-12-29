@@ -93,16 +93,35 @@ class Port:
         if absolute: value='abs('+value+')'
         if neg: value='-('+value+')'
         return value
-    def write(self,dest,expression):
-        if dest=='null': return
-        base,_,mask=dest.partition('.')
-        mask=mask or 'xyzw'
-        temp=f'instruction_{self.temp}'; self.temp+=1
-        self.lines.append(f'    let {temp} = {expression};')
-        if mask=='xyzw': self.lines.append(f'    {base} = {temp};')
+    def write(self, dest, expression, *, capture=False):
+        """Emit one DXBC register write. A second consumer needs the unmasked value."""
+        if dest == "null":
+            return
+        base, _, mask = dest.partition(".")
+        mask = mask or "xyzw"
+        index = self.temp
+        self.temp += 1
+        # Split masks (e.g. xzw) must not evaluate texture reads twice.
+        if capture or mask not in "xyzw":
+            name = f"instruction_{index}"
+            self.lines.append(f"    let {name} = {expression};")
+            if mask == "xyzw":
+                self.lines.append(f"    {base} = {name};")
+            else:
+                components = [f"{name if c in mask else base}.{c}" for c in "xyzw"]
+                self.lines.append(f"    {base} = vec4<f32>({', '.join(components)});")
+            return name
+        if mask == "xyzw":
+            self.lines.append(f"    {base} = {expression};")
+        elif len(mask) == 1:
+            self.lines.append(f"    {base}.{mask} = ({expression}).{mask};")
         else:
-            components=[f'{temp}.{c}' if c in mask else f'{base}.{c}' for c in 'xyzw']
-            self.lines.append(f'    {base} = vec4<f32>('+', '.join(components)+');')
+            # WGSL only allows one component on the left of an assignment.
+            before, _, after = "xyzw".partition(mask)
+            left = f"{base}.{before}, " if before else ""
+            right = f", {base}.{after}" if after else ""
+            self.lines.append(f"    {base} = vec4<f32>({left}({expression}).{mask}{right});")
+
     def translate(self):
         registers=sorted(set(re.findall(r'\b([ro]\d+)\b',self.body)),key=lambda r:(r[0],int(r[1:])))
         self.lines += [f'    var {r}: vec4<f32>;' for r in registers]

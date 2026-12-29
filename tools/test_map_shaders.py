@@ -11,6 +11,41 @@ import export_fx_shaders
 from map_shaders import MapPort, materials, module, technique_name, texture_bindings, validate, vertex_fields
 
 
+class RegisterWrites(unittest.TestCase):
+    def setUp(self):
+        self.port = object.__new__(dxbc.Port)
+        self.port.temp = 0
+        self.port.lines = []
+
+    def test_overlapping_assignments_read_the_old_value_once(self):
+        for mask, expected in [
+            ("", "r0 = r0.wzyx;"),
+            (".w", "r0.w = (r0.wzyx).w;"),
+            (".xy", "r0 = vec4<f32>((r0.wzyx).xy, r0.zw);"),
+            (".yz", "r0 = vec4<f32>(r0.x, (r0.wzyx).yz, r0.w);"),
+            (".yzw", "r0 = vec4<f32>(r0.x, (r0.wzyx).yzw);"),
+        ]:
+            with self.subTest(mask=mask):
+                self.port.write("r0" + mask, "r0.wzyx")
+                self.assertEqual(self.port.lines.pop().strip(), expected)
+                self.assertFalse(self.port.lines)
+
+    def test_split_mask_and_guide_capture_reuse_one_texture_read(self):
+        sample = "textureSample(image, linear, r0.xy)"
+        for mask, capture in [("xzw", False), ("xyz", True), ("xyzw", True)]:
+            with self.subTest(mask=mask):
+                name = self.port.write("r0." + mask, sample, capture=capture)
+                declaration, assignment = self.port.lines
+                self.assertEqual(declaration.strip(), f"let {name} = {sample};")
+                self.assertNotIn(sample, assignment)
+                if mask == "xyzw":
+                    self.assertEqual(assignment.strip(), f"r0 = {name};")
+                else:
+                    for c in "xyzw":
+                        self.assertIn(f"{name if c in mask else 'r0'}.{c}", assignment)
+                self.port.lines.clear()
+
+
 class TextureInstructions(unittest.TestCase):
     @staticmethod
     def translate(opcode, extra="", dimension="cube"):
@@ -285,8 +320,9 @@ class ShaderInputs(unittest.TestCase):
         for slot, name in pixel.texture_vars.items():
             pixel.instruction = "sample_l", ["r1.xyzx", slot + ".xyzw", "s15", "r2.wwww"]
             pixel.write("r3.xyzw", f"textureSampleLevel({name}, cube_sampler, r1.xyz, r2.w)")
-        self.assertIn("reflection_probe, cube_sampler, r1.xyz, probe_mip(surface_normal, r2.w)", pixel.lines[0])
-        self.assertIn("image_1, cube_sampler, r1.xyz, r2.w", pixel.lines[2])
+        code = "\n".join(pixel.lines)
+        self.assertIn("reflection_probe, cube_sampler, r1.xyz, probe_mip(surface_normal, r2.w)", code)
+        self.assertIn("image_1, cube_sampler, r1.xyz, r2.w", code)
         self.assertNotIn("import ", tracking.common_source())
 
     def test_probe_normal_requires_an_actual_signed_reflection(self):

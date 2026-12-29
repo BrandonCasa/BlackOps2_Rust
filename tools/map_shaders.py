@@ -281,7 +281,6 @@ class MapPort(dxbc.Port):
         if "textureSampleLevel(reflection_probe," in expression:
             level = expression.rsplit(", ", 1)[1][:-1]
             expression = expression.rsplit(", ", 1)[0] + f", probe_mip(surface_normal, {level}))"
-        before = self.temp
         guide = None
         opcode, args = self.instruction
         if self.stage == "vs":
@@ -301,20 +300,23 @@ class MapPort(dxbc.Port):
             if opcode == "mad" and "0.666667" in args[2] and "0.333333" in args[2]:
                 self.directional_uv = dest.split(".")[0] + ".zwzz"
             self.previous_square = args[0] if opcode == "mul" and args[0] == args[1] else None
-        super().write(dest, expression)
-        if sample and args[0] == self.directional_uv and args[1] == "t13.xyzw":
-            self.lines.append(f"    capture_primary_visibility(instruction_{before}.a);")
+        visibility = sample and args[0] == self.directional_uv and args[1] == "t13.xyzw"
+        occlusion = sample and sample[1] == self.occlusion_texture
+        diffuse = sample and sample[1] == self.albedo_texture and "diffuse" not in self.captured
+        value = super().write(dest, expression, capture=guide or visibility or occlusion or diffuse)
+        if visibility:
+            self.lines.append(f"    capture_primary_visibility({value}.a);")
             self.captured.add("visibility")
-        if sample and sample[1] == self.occlusion_texture:
+        if occlusion:
             # The lit omni and spot passes use red for the specular lobe.
             # Green is the independent reflection probe occlusion.
-            self.lines.append(f"    capture_specular_occlusion(instruction_{before}.r);")
+            self.lines.append(f"    capture_specular_occlusion({value}.r);")
         if guide and guide[0] == "reflectance":
-            self.lines.append(f"    capture_reflectance(instruction_{before}.{guide[1]});")
+            self.lines.append(f"    capture_reflectance({value}.{guide[1]});")
         elif guide:
-            self.lines.append(f"    {guide[0]} = instruction_{before}.{guide[1]};")
-        elif sample and sample[1] == self.albedo_texture and "diffuse" not in self.captured:
-            self.lines.append(f"    surface_diffuse = instruction_{before}.rgb * instruction_{before}.rgb;")
+            self.lines.append(f"    {guide[0]} = {value}.{guide[1]};")
+        elif diffuse:
+            self.lines.append(f"    surface_diffuse = {value}.rgb * {value}.rgb;")
 
 
 def vertex_fields(vs, family):
