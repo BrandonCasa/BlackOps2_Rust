@@ -567,10 +567,6 @@ impl WeaponInventory {
         }
         .filter(|(duration, _)| *duration > 0.)
     }
-    pub fn shot_elapsed(&self) -> Option<f32> {
-        self.shot.map(|shot| shot.elapsed)
-    }
-
     pub(crate) fn fire_ready(&self) -> bool {
         self.action == WeaponAction::Ready
             && self.active().is_some_and(|weapon| {

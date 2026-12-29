@@ -347,11 +347,6 @@ impl WeaponInventory {
     pub fn capacity(&self) -> usize {
         self.capacity
     }
-    pub fn perk_weapon(&self) -> Option<&OwnedWeapon> {
-        (self.capacity >= 3)
-            .then(|| self.slots[2].as_ref())
-            .flatten()
-    }
     pub fn owned(&self) -> impl Iterator<Item = (usize, &OwnedWeapon)> {
         self.slots
             .iter()

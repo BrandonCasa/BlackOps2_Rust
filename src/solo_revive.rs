@@ -304,16 +304,7 @@ fn a_remote_revive_allows_buying_quick_revive_again() {
     let player = app
         .world_mut()
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                height: 1.8,
-                eye_height: 1.62,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                velocity: Vec3::ZERO,
-            },
+            crate::test_support::standing_player(1.8, 1.62),
             health,
             perks,
             WeaponInventory::default(),
