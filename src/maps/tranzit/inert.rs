@@ -42,9 +42,7 @@ impl Sleepers {
     fn next(&mut self, session: &mut Session) -> usize {
         if self.index == 0 {
             self.order = [0, 1, 2, 3, 4, 5, 6];
-            for i in (1..7).rev() {
-                self.order.swap(i, session.random() as usize % (i + 1));
-            }
+            session.shuffle(&mut self.order);
         }
         let n = self.order[self.index];
         self.index = (self.index + 1) % self.order.len();

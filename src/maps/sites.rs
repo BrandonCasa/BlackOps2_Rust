@@ -1,6 +1,7 @@
 //! Script entities from the exported map. Build lookup tables once the
 //! collision data is attached, then share the immutable rows across sessions.
 use super::{GameDefinition, INCH, prop};
+use crate::origins::ZoneId;
 use avian3d::{collision::collider::contact_query, prelude::Collider};
 use bevy::{platform::collections::HashMap, prelude::*};
 
@@ -106,6 +107,18 @@ impl Sites {
             by_name,
             by_id,
         }
+    }
+
+    pub(super) fn spawners<'a>(
+        &'a self,
+        kind: &'a str,
+    ) -> impl Iterator<Item = (&'a Site, ZoneId)> {
+        self.iter()
+            .filter(move |s| s.get("script_noteworthy") == kind)
+            .filter_map(|site| {
+                let zone = site.get("targetname").strip_suffix("_spawners")?;
+                Some((site, ZoneId(zone.replacen("zone_", "zone.", 1))))
+            })
     }
 
     pub(super) fn named<'a>(

@@ -74,6 +74,12 @@ impl Session {
     pub(crate) fn fraction(&mut self) -> f32 {
         self.random() as f32 / u32::MAX as f32
     }
+    pub(crate) fn shuffle<T>(&mut self, values: &mut [T]) {
+        for i in (1..values.len()).rev() {
+            values.swap(i, self.random() as usize % (i + 1));
+        }
+    }
+
     /// Consume one random draw even if a requested source list is empty.
     /// Failed spawn attempts must leave the next draw at the same position.
     pub(crate) fn draw<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {

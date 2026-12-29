@@ -324,7 +324,7 @@ fn replenish(
         if state.replenish_delay <= 0. {
             let round = state.replenish_round.take().unwrap();
             let mut indices: Vec<_> = (0..d.mounds.len()).collect();
-            shuffle(&mut indices, &mut session);
+            session.shuffle(&mut indices);
             let max = match weather.kind {
                 WeatherKind::Snow => 0,
                 WeatherKind::Rain => 5,
@@ -384,12 +384,6 @@ fn replenish(
         state.spawn_delay = 0.05;
     }
 }
-fn shuffle(values: &mut [usize], session: &mut Session) {
-    for i in (1..values.len()).rev() {
-        values.swap(i, session.random() as usize % (i + 1));
-    }
-}
-
 fn new_hidden(
     commands: &mut Commands,
     server: &AssetServer,
@@ -404,7 +398,7 @@ fn new_hidden(
         return;
     }
     let mut candidates: Vec<_> = (0..d.hidden.len()).collect();
-    shuffle(&mut candidates, session);
+    session.shuffle(&mut candidates);
     if let Some(&i) = candidates.iter().find(|i| !digger.hidden_used.contains(i)) {
         digger.hidden_used.insert(i);
         mound(commands, server, game, i, true);
