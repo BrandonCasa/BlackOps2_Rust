@@ -1,7 +1,6 @@
 //! The three solo maps share the cash box and one-weapon locker rules.
 use super::*;
 use crate::{
-    audio,
     environment::support::{EnvironmentOwner, EnvironmentalHit, ShootableEnvironment},
     gameplay::Session,
     interactions::{InteractionFocus, InteractionRejection},
@@ -355,7 +354,7 @@ fn transfer(
             profile.balance = account.balance;
             profile.locker = account.locker.clone();
         }
-        if let Some(alias) = audio::resolve_alias(&game, cue) {
+        if let Some(alias) = game.audio.resolve_alias(cue) {
             sound(&mut commands, alias, pose.translation);
         }
     }

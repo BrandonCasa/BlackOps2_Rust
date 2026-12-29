@@ -228,7 +228,7 @@ fn dialogue(
         return;
     }
     while let Some(line) = dialogue.queue.pop_front() {
-        if let Some(alias) = audio::resolve_alias(&game, &line) {
+        if let Some(alias) = game.audio.resolve_alias(&line) {
             dialogue.current = Some(audio::emit(
                 &mut commands,
                 alias,

@@ -296,6 +296,32 @@ pub struct AudioDefinition {
     pub master: Option<MasterDefinition>,
 }
 impl AudioDefinition {
+    pub(crate) fn resolve_alias(&self, name: &str) -> Option<&str> {
+        let name = match name {
+            "purchase" => "zmb_cha_ching",
+            "music_chest" => "zmb_music_box",
+            other => other,
+        };
+        if let Some((key, _)) = self.named_alias(name) {
+            return Some(key);
+        }
+        if let Some(alias) = self.bindings.get(name) {
+            return self.named_alias(alias).map(|(key, _)| key);
+        }
+        if let Some(alias) = self.absent_alias(name) {
+            return Some(alias);
+        }
+        self.aliases
+            .iter()
+            .find(|(_, alias)| {
+                alias
+                    .native
+                    .iter()
+                    .any(|sound| sound.sound.as_ref().is_some_and(|id| id.0 == name))
+            })
+            .map(|(name, _)| name.as_str())
+    }
+
     fn named_alias(&self, name: &str) -> Option<(&str, &Alias)> {
         self.aliases
             .get_key_value(name)
@@ -946,32 +972,6 @@ impl Drop for SemanticPlayback {
 }
 #[derive(Component)]
 struct PendingRoom(Handle<AudioSource>);
-pub(crate) fn resolve_alias<'a>(game: &'a GameDefinition, name: &str) -> Option<&'a str> {
-    let name = match name {
-        "purchase" => "zmb_cha_ching",
-        "music_chest" => "zmb_music_box",
-        other => other,
-    };
-    if let Some((key, _)) = game.audio.named_alias(name) {
-        return Some(key);
-    }
-    if let Some(alias) = game.audio.bindings.get(name) {
-        return game.audio.named_alias(alias).map(|(key, _)| key);
-    }
-    if let Some(alias) = game.audio.absent_alias(name) {
-        return Some(alias);
-    }
-    game.audio
-        .aliases
-        .iter()
-        .find(|(_, alias)| {
-            alias
-                .native
-                .iter()
-                .any(|sound| sound.sound.as_ref().is_some_and(|id| id.0 == name))
-        })
-        .map(|(name, _)| name.as_str())
-}
 #[derive(Component, Clone)]
 pub struct SoundFade {
     pub remaining: f32,
@@ -1325,7 +1325,7 @@ fn play(
         .map(|(entity, request, control)| (entity, Cow::Borrowed(request), control.copied()))
         .collect();
     while let Some((entity, mut request, control)) = pending.pop_front() {
-        if let Some(resolved) = resolve_alias(&game, &request.alias)
+        if let Some(resolved) = game.audio.resolve_alias(&request.alias)
             && request.alias != resolved
         {
             request.to_mut().alias = resolved.to_owned();

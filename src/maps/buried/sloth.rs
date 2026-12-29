@@ -1417,7 +1417,7 @@ fn animate(
                     crush(&mut queue, player, other, t.translation, *health);
                 }
             } else if let Some(alias) = note.event.strip_prefix("sndnt#")
-                && let Some(alias) = crate::audio::resolve_alias(&game, alias)
+                && let Some(alias) = game.audio.resolve_alias(alias)
             {
                 sound(&mut commands, alias, pose.translation);
             } else if note.event.starts_with("footstep_") {
@@ -1440,8 +1440,9 @@ fn animate(
                     .and_then(|hit| surfaces.get(hit.entity).ok())
                     .map_or("default", |s| s.0.as_str());
                 let alias = format!("fly_step_sloth_{gait}_{surface}");
-                if let Some(alias) = audio::resolve_alias(&game, &alias).or_else(|| {
-                    audio::resolve_alias(&game, &format!("fly_step_sloth_{gait}_default"))
+                if let Some(alias) = game.audio.resolve_alias(&alias).or_else(|| {
+                    game.audio
+                        .resolve_alias(&format!("fly_step_sloth_{gait}_default"))
                 }) {
                     sound(&mut commands, alias, pose.translation);
                 }

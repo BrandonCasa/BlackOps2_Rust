@@ -161,7 +161,7 @@ fn push(
     gap: f32,
 ) {
     let alias = alias.into();
-    if resolve_alias(game, &alias).is_some() {
+    if game.audio.resolve_alias(&alias).is_some() {
         state.queue.push_back(Line {
             alias,
             source,

@@ -547,7 +547,8 @@ fn trajectory(
                     .get(hit.entity)
                     .ok()
                     .and_then(|s| {
-                        crate::audio::resolve_alias(&game, &format!("wpn_satchel_plant_{}", s.0))
+                        game.audio
+                            .resolve_alias(&format!("wpn_satchel_plant_{}", s.0))
                     })
                     .unwrap_or("wpn_satchel_plant_default");
                 sound(&mut commands, alias, pose.translation);

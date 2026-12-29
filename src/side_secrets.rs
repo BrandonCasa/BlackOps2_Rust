@@ -296,7 +296,7 @@ fn rock_loops(
 ) {
     for (entity, secret) in &sites {
         if matches!(secret.0, Target::Rock(_))
-            && crate::audio::resolve_alias(&game, "zmb_meteor_loop").is_some()
+            && game.audio.resolve_alias("zmb_meteor_loop").is_some()
         {
             let sound = crate::audio::emit_loop(
                 &mut commands,
@@ -414,7 +414,7 @@ fn interact(
             .collect();
         if lines
             .iter()
-            .any(|alias| crate::audio::resolve_alias(&game, alias).is_none())
+            .any(|alias| game.audio.resolve_alias(alias).is_none())
         {
             warn!(
                 "Maxis audio log {} is missing a required original voice line",
@@ -613,7 +613,7 @@ fn tick(
         && inventory.ads == 1.
         && zone.0.as_ref().is_some_and(|z| z.0.ends_with("nml_18"))
         && forward.dot((Vec3::new(30.0228, 25.4, 59.5884) - eye).normalize_or_zero()) > 0.998;
-    if !valid || crate::audio::resolve_alias(&game, "zmb_easteregg_scarydog").is_none() {
+    if !valid || game.audio.resolve_alias("zmb_easteregg_scarydog").is_none() {
         return;
     }
     state.scared = true;

@@ -218,7 +218,8 @@ impl GameDefinition {
             definition.mover_shapes = crate::maps::MoverShapes::load(root);
         }
         crate::perks::bind_machines(&mut definition, root);
-        audio::bind(&mut definition, root);
+        audio::bind(&mut definition, root)
+            .unwrap_or_else(|error| panic!("Audio bindings: {error}"));
         weapons::bind(&mut definition, root)
             .unwrap_or_else(|error| panic!("Weapon bindings: {error}"));
         actors::bind(&mut definition, root)
