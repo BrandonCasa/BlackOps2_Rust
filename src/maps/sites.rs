@@ -50,6 +50,29 @@ impl Site {
 }
 
 impl GameDefinition {
+    /// Follow a single target at a time, in source order. Resolve the next
+    /// node lazily as some paths end at an explicit stop before the last link.
+    pub(super) fn site_chain<'a>(&'a self, first: &'a Site) -> impl Iterator<Item = &'a Site> {
+        let mut target = None;
+        let mut remaining = self.sites.len();
+        std::iter::from_fn(move || {
+            let site = match target {
+                None => first,
+                Some("") => return None,
+                Some(name) => self.site(name),
+            };
+            assert!(
+                remaining > 0,
+                "Circular script path from site {} to {}",
+                first.id,
+                site.id
+            );
+            remaining -= 1;
+            target = Some(site.get("target"));
+            Some(site)
+        })
+    }
+
     pub(super) fn site(&self, name: &str) -> &Site {
         self.sites
             .named(name)
@@ -146,6 +169,31 @@ impl Volume {
         self.shape
             .contains_point(self.pose.translation, self.pose.rotation, point)
     }
+}
+
+#[cfg(test)]
+pub(super) fn path_fixture(nodes: &[(&str, &str, &str)]) -> GameDefinition {
+    let mut game = crate::test_support::GAME.clone();
+    game.sites = Sites::new(
+        nodes
+            .iter()
+            .enumerate()
+            .map(|(id, &(name, target, note))| Site {
+                id: id as u32,
+                pose: Transform::from_xyz(id as f32, 0., 0.),
+                fields: [
+                    ("classname".into(), "info_vehicle_node".into()),
+                    ("targetname".into(), name.into()),
+                    ("target".into(), target.into()),
+                    ("script_noteworthy".into(), note.into()),
+                ]
+                .into(),
+                collider: None,
+            })
+            .collect(),
+    )
+    .into();
+    game
 }
 
 #[test]

@@ -48,6 +48,7 @@ pub(super) fn setup(mut commands: Commands, game: Res<GameDefinition>, mut state
         .iter()
         .position(|s| s.get("script_noteworthy") == "sq_ghost_lamp_start")
         .expect("lantern start");
+    assert!(points.len() > 1, "Buried lantern needs a relocation point");
     let nodes = points
         .iter()
         .map(|p| {
@@ -94,7 +95,7 @@ fn phase(commands: &mut Commands, point: Vec3) {
 
 fn next(state: &Lantern, index: usize, session: &mut Session) -> usize {
     let choices = &state.nodes[index].next;
-    choices[session.random() as usize % choices.len()]
+    *session.draw(choices).expect("validated lantern route")
 }
 
 fn relocate(

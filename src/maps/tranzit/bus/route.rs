@@ -241,6 +241,7 @@ impl Route {
         while let Some(site) = labels.get(name) {
             // opening_end_path and BUS_START occupy the same stop.
             if site.get("script_noteworthy") == "opening_end_path" {
+                assert_eq!(loop_start, 0, "bus route re-enters the opening path");
                 loop_start = nodes.len();
                 name = "BUS_START";
                 continue;
@@ -257,6 +258,7 @@ impl Route {
         }
         assert!(
             loop_start > 0
+                && loop_start < nodes.len()
                 && name == "BUS_START"
                 && nodes
                     .iter()
@@ -393,6 +395,35 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "re-enters the opening path")]
+    fn loop_cannot_restart_the_opening_sequence() {
+        let game = crate::maps::sites::path_fixture(&[
+            ("the_bus", "", ""),
+            ("BUS_OPENING", "", "opening_end_path"),
+            ("BUS_START", "", "opening_end_path"),
+        ]);
+        Route::load(&game);
+    }
+
+    #[test]
+    fn opening_waypoint_is_replaced_by_the_first_loop_stop() {
+        let game = crate::maps::sites::path_fixture(&[
+            ("the_bus", "", ""),
+            ("BUS_OPENING", "end", ""),
+            ("end", "", "opening_end_path"),
+            ("BUS_START", "b", "depot"),
+            ("b", "c", "diner"),
+            ("c", "d", "farm"),
+            ("d", "e", "power"),
+            ("e", "BUS_START", "town"),
+        ]);
+        let route = Route::load(&game);
+        assert_eq!(route.nodes.len(), 7);
+        assert_eq!(route.next(6), 2);
+        assert!(route.nodes[2].event == Event::Stop(Stop::Depot));
+    }
 
     #[test]
     fn rounding_a_bend_preserves_the_grade_straights_and_stops() {

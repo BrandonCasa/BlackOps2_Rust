@@ -1,12 +1,13 @@
 use super::*;
 use crate::powerups::{Pickup, spawn_named};
 use avian3d::prelude::SpatialQuery;
+use std::sync::Arc;
 
 #[derive(Component)]
 pub(super) struct Show {
     side: Option<Side>,
     fresh: bool,
-    poles: Vec<Vec<Vec3>>,
+    poles: Vec<Arc<[Vec3]>>,
     top: Vec3,
     orb: f32,
     next: usize,
@@ -22,15 +23,17 @@ impl Show {
         let poles = game
             .sites
             .named("sq_common_pole_fx")
-            .map(|s| {
-                let mut waypoints = vec![s.pose.translation];
-                let mut next = s.get("target");
-                while !next.is_empty() {
-                    let link = game.site(next);
-                    waypoints.push(link.pose.translation);
-                    next = link.get("target");
-                }
-                waypoints
+            .map(|pole| {
+                let points: Arc<[_]> = game
+                    .site_chain(pole)
+                    .map(|link| link.pose.translation)
+                    .collect();
+                assert!(
+                    points.len() >= 2,
+                    "TranZit pole {} missing destination",
+                    pole.id
+                );
+                points
             })
             .collect();
         Self {
@@ -51,7 +54,7 @@ impl Show {
 }
 #[derive(Component)]
 pub(super) struct Runner {
-    path: Vec<Vec3>,
+    path: Arc<[Vec3]>,
     segment: usize,
     progress: f32,
     duration: f32,
@@ -59,7 +62,7 @@ pub(super) struct Runner {
     side: Side,
 }
 
-fn run(commands: &mut Commands, path: Vec<Vec3>, side: Side, prize: bool) {
+fn run(commands: &mut Commands, path: Arc<[Vec3]>, side: Side, prize: bool) {
     let pose = Transform::from_translation(path[0]);
     let id = commands
         .spawn((
@@ -145,11 +148,11 @@ pub(super) fn show(
         if *left <= 0. {
             run(
                 &mut commands,
-                vec![
+                Arc::new([
                     *start + Vec3::Y * 140. * INCH,
                     *start + Vec3::Y * 100. * INCH,
                     top,
-                ],
+                ]),
                 side,
                 false,
             );
@@ -172,7 +175,7 @@ pub(super) fn show(
                 .map_or(t.area.pose.translation, |hit| top - Vec3::Y * hit.distance);
             run(
                 &mut commands,
-                vec![top, ground + Vec3::Y * 25. * INCH],
+                Arc::new([top, ground + Vec3::Y * 25. * INCH]),
                 side,
                 true,
             );
@@ -284,4 +287,37 @@ pub(super) fn temptation(
             pickup.definition = index;
         }
     }
+}
+
+#[test]
+fn poles_share_their_destination_without_merging_their_routes() {
+    let game = crate::maps::sites::path_fixture(&[
+        ("sq_common_pole_fx", "turn", ""),
+        ("sq_common_pole_fx", "sq_common_tower_fx", ""),
+        ("sq_common_tower_fx", "", ""),
+        ("turn", "sq_common_tower_fx", ""),
+    ]);
+    let show = Show::new(&game);
+    assert_eq!(&*show.poles[0], &[Vec3::ZERO, Vec3::X * 3., show.top]);
+    assert_eq!(&*show.poles[1], &[Vec3::X, show.top]);
+}
+
+#[test]
+#[should_panic(expected = "Circular script path")]
+fn tower_rejects_a_loop_before_spawning_a_runner() {
+    let game = crate::maps::sites::path_fixture(&[
+        ("sq_common_pole_fx", "turn", ""),
+        ("turn", "turn", ""),
+    ]);
+    Show::new(&game);
+}
+
+#[test]
+#[should_panic(expected = "missing destination")]
+fn tower_rejects_a_one_point_path() {
+    Show::new(&crate::maps::sites::path_fixture(&[(
+        "sq_common_pole_fx",
+        "",
+        "",
+    )]));
 }
