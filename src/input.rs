@@ -168,15 +168,9 @@ impl Plugin for GameInputPlugin {
             crate::session::SessionTeardown,
             (reset, crate::session::clear::<RestartGame>),
         );
-        let path = settings::local_path();
-        let (settings, store) = settings::SettingsStore::load(path);
-        if let Some(error) = &store.error {
-            warn!("{error}");
-        }
-        app.insert_resource(settings)
-            .insert_resource(store)
-            .init_resource::<Actions>();
-        app.init_resource::<GameInput>()
+        settings::install(app, settings::local_path());
+        app.init_resource::<Actions>()
+            .init_resource::<GameInput>()
             .add_message::<RestartGame>()
             .add_systems(
                 PreUpdate,

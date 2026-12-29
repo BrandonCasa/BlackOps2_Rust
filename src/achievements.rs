@@ -94,14 +94,11 @@ impl Plugin for AchievementPlugin {
 fn load(mut state: ResMut<Achievements>) {
     state.path = std::env::var_os("ORIGINS_VALIDATOR_REPORT")
         .map(|p| std::path::PathBuf::from(p).join("achievements.json"))
-        .or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .map(|p| std::path::PathBuf::from(p).join("Origins/achievements.json"))
-        });
+        .or_else(|| crate::persistence::local_path("achievements.json"));
     if let Some(path) = &state.path {
-        match std::fs::read(path).and_then(|b| serde_json::from_slice(&b).map_err(Into::into)) {
-            Ok(earned) => state.earned = earned,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        match crate::persistence::read(path) {
+            Ok(Some(earned)) => state.earned = earned,
+            Ok(None) => {}
             Err(e) => {
                 // A failed read must never overwrite saved progress.
                 warn!(
@@ -135,16 +132,7 @@ fn save(state: &mut Achievements) {
     let Some(path) = &state.path else {
         return;
     };
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&temp, serde_json::to_vec_pretty(&state.earned)?)?;
-        std::fs::rename(&temp, path)
-    })();
-    if let Err(error) = result {
-        let _ = std::fs::remove_file(temp);
+    if let Err(error) = crate::persistence::write(path, &state.earned) {
         if state.persistence_error.is_none() {
             warn!("Achievements: {error}");
         }
@@ -167,9 +155,8 @@ fn retry_save(state: &mut Achievements, dt: f32) {
 
 #[test]
 fn transient_save_errors_retry_without_repeating_achievement_toasts() {
-    let root = std::env::temp_dir().join(format!("origins-achievements-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    let path = root.join("earned.json");
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("earned.json");
     std::fs::create_dir(&path).unwrap(); // Block the initial rename.
     let mut state = Achievements {
         path: Some(path.clone()),
@@ -186,8 +173,6 @@ fn transient_save_errors_retry_without_repeating_achievement_toasts() {
     assert_eq!(persisted, state.earned);
     assert!(state.persistence_error.is_none());
     assert_eq!(state.pending.len(), 1);
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(root).unwrap();
 }
 
 fn advance_notification(time: Res<Time<Fixed>>, mut state: ResMut<Achievements>) {

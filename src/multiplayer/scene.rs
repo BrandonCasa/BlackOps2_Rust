@@ -43,19 +43,12 @@ struct Scene {
     props: Vec<Placement>,
 }
 
-fn install_controls(app: &mut App, path: Option<std::path::PathBuf>) {
-    let (controls, store) = settings::SettingsStore::load(path);
-    if let Some(error) = &store.error {
-        warn!("{error}");
-    }
-    app.insert_resource(controls).insert_resource(store);
-}
-
 #[test]
 fn graphical_defaults_preserve_the_saved_mouse_controls() {
     use crate::input::ControlSettings;
 
-    let path = std::env::temp_dir().join(format!("origins-match-{}.json", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     let saved = ControlSettings {
         sensitivity: 1.37,
         invert_mouse_y: true,
@@ -63,8 +56,7 @@ fn graphical_defaults_preserve_the_saved_mouse_controls() {
     };
     settings::write(&path, &saved).unwrap();
     let mut app = App::new();
-    install_controls(&mut app, Some(path.clone()));
-    std::fs::remove_file(path).unwrap();
+    settings::install(&mut app, Some(path));
     app.init_resource::<ControlSettings>();
     assert!(app.world().resource::<settings::SettingsStore>().loaded);
     assert_eq!(app.world().resource::<ControlSettings>(), &saved);
@@ -83,7 +75,7 @@ fn load(
     let zone = zone.to_owned();
     let task = bevy::tasks::IoTaskPool::get()
         .spawn(async move { WorldGraphics::load(&root, &file, &zone) });
-    install_controls(app, settings::local_path());
+    settings::install(app, settings::local_path());
     app.insert_resource(Scene {
         task,
         environment,

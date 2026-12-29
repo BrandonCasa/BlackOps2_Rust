@@ -722,7 +722,8 @@ mod tests {
 
     #[test]
     fn zombie_launch_accepts_the_library_or_an_individual_export() {
-        let library = std::env::temp_dir().join(format!("origins-launch-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().to_owned();
         for id in MapId::ALL {
             let root = id.root(&library);
             std::fs::create_dir_all(&root).unwrap();
@@ -742,7 +743,6 @@ mod tests {
                 }
             }
         }
-        std::fs::remove_dir_all(library).unwrap();
     }
 
     #[test]

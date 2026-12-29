@@ -142,20 +142,7 @@ pub struct ScriptedControl(pub Control);
 
 pub(super) fn install(app: &mut App, headless: bool) {
     if !headless {
-        let needs_controls = !app.world().contains_resource::<ControlSettings>();
-        let needs_store = !app.world().contains_resource::<settings::SettingsStore>();
-        if needs_controls || needs_store {
-            let (controls, store) = settings::SettingsStore::load(settings::local_path());
-            if let Some(error) = &store.error {
-                warn!("{error}");
-            }
-            if needs_controls {
-                app.insert_resource(controls);
-            }
-            if needs_store {
-                app.insert_resource(store);
-            }
-        }
+        settings::install(app, settings::local_path());
         app.insert_resource(State::new(GameState::Playing))
             .init_resource::<Actions>()
             .init_resource::<GameInput>()

@@ -304,8 +304,8 @@ mod tests {
     #[test]
     fn renamed_export_distinguishes_an_ordinary_scene_from_a_zombies_map() {
         let mut project = project();
-        let root = std::env::temp_dir().join(format!("origins-scenes-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
         project.path = root.clone();
         project.config.name = "My map collection".into();
         project.config.main_scene = "current.bsn".into();
@@ -325,16 +325,6 @@ mod tests {
         assert!(!is_game_scene(&project));
         project.config.physics.backend_3d = None;
         assert!(!is_origins_project(&project));
-        for file in [
-            "game.json",
-            "native_models.json",
-            "world.json",
-            "collision-bevy.glb",
-            "current.bsn",
-        ] {
-            std::fs::remove_file(root.join(file)).unwrap();
-        }
-        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

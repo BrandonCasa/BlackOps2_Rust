@@ -774,8 +774,8 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
     use std::fs;
 
     let mut game = crate::test_support::GAME.clone();
-    let root = std::env::temp_dir().join(format!("origins-bind-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
     let write = |file: &str, data: serde_json::Value| {
         fs::write(root.join(file), serde_json::to_vec(&data).unwrap()).unwrap();
     };
@@ -903,7 +903,6 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
             .unwrap_err()
             .contains("lacks required motion value adsSwayPitchScale")
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

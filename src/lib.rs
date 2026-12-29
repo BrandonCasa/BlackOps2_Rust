@@ -56,6 +56,7 @@ pub mod origins;
 pub mod panzer;
 pub mod perk_effects;
 pub mod perks;
+mod persistence;
 pub mod player;
 pub mod player_health;
 mod plugins;

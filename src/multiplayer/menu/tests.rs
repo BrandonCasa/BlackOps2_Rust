@@ -153,13 +153,14 @@ fn gun_game_sets_are_specific_to_gun_game_and_reset_with_the_mode() {
 #[test]
 fn private_match_uses_the_selected_map_rules_and_bots() {
     let mut menu = menu();
-    let root = std::env::temp_dir().join(format!("mp-menu-{}", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
     let level = root.join("levels/mp_raid");
     fs::create_dir_all(&level).unwrap();
     for file in ["match.json", "world.json", "collision.bin"] {
         fs::write(level.join(file), []).unwrap();
     }
-    menu.lobby.root = root.clone();
+    menu.lobby.root = root;
     for choice in [
         "Multiplayer",
         "Private Match",
@@ -197,12 +198,6 @@ fn private_match_uses_the_selected_map_rules_and_bots() {
         menu.run_command(MenuCommand::Select, &mut ControlSettings::default())
             .is_err()
     );
-    for file in ["match.json", "world.json"] {
-        fs::remove_file(level.join(file)).unwrap();
-    }
-    fs::remove_dir(level).unwrap();
-    fs::remove_dir(root.join("levels")).unwrap();
-    fs::remove_dir(root).unwrap();
 }
 
 #[test]
@@ -373,11 +368,11 @@ fn pause_commands_apply_the_field_of_view_and_class_to_the_match() {
         command(app, MenuCommand::Select);
     }
     let mut app = App::new();
+    settings::install(&mut app, None);
     app.add_message::<MenuCommand>()
         .add_message::<Launch>()
         .init_resource::<InputBlocked>()
         .init_resource::<MatchConfig>()
-        .init_resource::<ControlSettings>()
         .insert_resource(Menu::new(PathBuf::new(), true, false, None))
         .add_systems(Update, apply);
     command(&mut app, MenuCommand::Back);

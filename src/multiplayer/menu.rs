@@ -654,12 +654,10 @@ impl Menu {
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        let (controls, store) = settings::SettingsStore::load(settings::local_path());
-        app.insert_resource(controls)
-            .insert_resource(store)
-            .add_systems(Startup, |mut commands: Commands| {
-                commands.spawn(Camera2d);
-            });
+        settings::install(app, settings::local_path());
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.spawn(Camera2d);
+        });
         install(app);
     }
 }
@@ -714,7 +712,7 @@ fn setup(
         root.0.clone(),
         config.is_some(),
         campaign.is_some_and(|c| c.0),
-        settings::local_path().map(|p| p.with_file_name("multiplayer.json")),
+        crate::persistence::local_path("multiplayer.json"),
     );
     if let Some(failure) = failure {
         menu.error = Some(failure.0.clone());
@@ -741,7 +739,7 @@ fn apply(
     mut commands: MessageReader<MenuCommand>,
     mut menu: ResMut<Menu>,
     mut controls: ResMut<ControlSettings>,
-    store: Option<Res<settings::SettingsStore>>,
+    mut store: ResMut<settings::SettingsStore>,
     config: Option<ResMut<MatchConfig>>,
     mut blocked: ResMut<InputBlocked>,
     mut launch: MessageWriter<Launch>,
@@ -749,7 +747,6 @@ fn apply(
     if commands.is_empty() {
         return;
     }
-    let saved = controls.clone();
     let previous_fov = menu.player.fov;
     for command in commands.read() {
         match menu.run_command(command.clone(), &mut controls) {
@@ -772,16 +769,8 @@ fn apply(
             config.fov = menu.player.fov;
         }
     }
-    if *controls != saved {
-        let result = store
-            .as_deref()
-            .filter(|store| store.error.is_none())
-            .and_then(|store| store.path.as_deref())
-            .ok_or_else(|| "Cannot write the current settings file.".to_owned())
-            .and_then(|path| settings::write(path, &controls));
-        if let Err(error) = result {
-            menu.error = Some(error);
-        }
+    if let Some(error) = store.save_changes(&controls) {
+        menu.error = Some(error);
     }
 }
 

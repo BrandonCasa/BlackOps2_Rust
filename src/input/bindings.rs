@@ -16,7 +16,7 @@ macro_rules! actions {
                 match self { $(Self::$action => $label),+ }
             }
 
-            fn defaults() -> BTreeMap<Self, Vec<Binding>> {
+            pub(super) fn defaults() -> BTreeMap<Self, Vec<Binding>> {
                 BTreeMap::from([$( (Self::$action, vec![$($binding),+]) ),+])
             }
         }

@@ -1,9 +1,6 @@
 use super::ControlSettings;
 use bevy::prelude::*;
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[derive(Resource)]
 pub struct SettingsStore {
@@ -11,46 +8,73 @@ pub struct SettingsStore {
     pub error: Option<String>,
     pub loaded: bool,
     pub(crate) force_save: bool,
-    saved: ControlSettings,
+    last: ControlSettings,
 }
 impl SettingsStore {
     pub fn load(path: Option<PathBuf>) -> (ControlSettings, Self) {
-        let existed = path.as_deref().is_some_and(Path::is_file);
-        let result = path.as_deref().map(read).transpose();
-        let (settings, loaded, error) = match result {
-            Ok(Some(settings)) => (settings, existed, None),
-            Ok(None) => (
-                ControlSettings::default(),
-                false,
-                Some("Local settings directory is unavailable.".into()),
-            ),
-            Err(error) => (ControlSettings::default(), false, Some(error)),
+        let result = path
+            .as_deref()
+            .ok_or_else(|| "Local settings directory is unavailable.".to_owned())
+            .and_then(load_existing);
+        let loaded = matches!(result, Ok(Some(_)));
+        let (settings, error) = match result {
+            Ok(settings) => (settings.unwrap_or_default(), None),
+            Err(error) => (ControlSettings::default(), Some(error)),
         };
         let store = Self {
-            path,
+            // Keep a file we could not read intact, even if the user changes
+            // a setting while playing with the fallback controls.
+            path: path.filter(|_| error.is_none()),
             error,
             loaded,
             force_save: false,
-            saved: settings.clone(),
+            last: settings.clone(),
         };
         (settings, store)
     }
-}
-pub fn local_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|root| root.join("Origins/settings.json"))
-}
-pub fn read(path: &Path) -> Result<ControlSettings, String> {
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ControlSettings::default()),
-        Err(e) => return Err(format!("Cannot read settings: {e}")),
-        _ => {}
+
+    pub(crate) fn save_changes(&mut self, settings: &ControlSettings) -> Option<String> {
+        if !std::mem::take(&mut self.force_save) && *settings == self.last {
+            return None;
+        }
+        self.last.clone_from(settings);
+        if let Some(path) = &self.path {
+            self.error = write(path, settings).err();
+        }
+        self.error.clone()
     }
-    let mut settings: ControlSettings = serde_json::from_slice(
-        &std::fs::read(path).map_err(|e| format!("Cannot read settings: {e}"))?,
-    )
-    .map_err(|e| format!("Invalid settings: {e}"))?;
+}
+
+pub(crate) fn install(app: &mut App, path: Option<PathBuf>) {
+    let world = app.world_mut();
+    if world.contains_resource::<ControlSettings>() && world.contains_resource::<SettingsStore>() {
+        return;
+    }
+    let (settings, store) = SettingsStore::load(path);
+    if let Some(error) = &store.error {
+        warn!("{error}");
+    }
+    world.get_resource_or_insert_with(|| settings);
+    world.get_resource_or_insert_with(|| store);
+}
+
+pub fn local_path() -> Option<PathBuf> {
+    crate::persistence::local_path("settings.json")
+}
+
+pub fn read(path: &Path) -> Result<ControlSettings, String> {
+    Ok(load_existing(path)?.unwrap_or_default())
+}
+
+fn load_existing(path: &Path) -> Result<Option<ControlSettings>, String> {
+    let Some(mut settings) = crate::persistence::read::<ControlSettings>(path)
+        .map_err(|e| format!("Cannot read settings: {e}"))?
+    else {
+        return Ok(None);
+    };
+    if !settings.sensitivity.is_finite() || !settings.ads_sensitivity.is_finite() {
+        return Err("Invalid mouse sensitivity".into());
+    }
     // The user master is applied after the mixer's peak guard.
     let audio = &mut settings.audio;
     for gain in [
@@ -61,7 +85,10 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
     ] {
         *gain = gain.clamp(0., 1.);
     }
-    let defaults = ControlSettings::default();
+    if settings.version >= 2 && settings.bindings.len() == super::Action::ALL.len() {
+        return Ok(Some(settings));
+    }
+    let defaults = super::Action::defaults();
     if settings.version < 2 {
         use super::{Action, Binding, PressMode};
         if settings.bindings.get(&Action::Crouch) == Some(&vec![Binding::Key(KeyCode::ControlLeft)])
@@ -72,9 +99,7 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
                 .any(|bindings| bindings.contains(&Binding::Key(KeyCode::KeyC)))
         {
             for action in [Action::Crouch, Action::Prone] {
-                settings
-                    .bindings
-                    .insert(action, defaults.bindings[&action].clone());
+                settings.bindings.insert(action, defaults[&action].clone());
             }
             if settings.sprint_mode == PressMode::Hold {
                 settings.sprint_mode = PressMode::Toggle;
@@ -86,7 +111,7 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
         settings.version = 2;
     }
     // An explicit empty list means the user unbound the action.
-    for (action, mut bindings) in defaults.bindings {
+    for (action, mut bindings) in defaults {
         if settings.bindings.contains_key(&action) {
             continue;
         }
@@ -98,49 +123,17 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
         });
         settings.bindings.insert(action, bindings);
     }
-    Ok(settings)
+    Ok(Some(settings))
 }
 pub fn write(path: &Path, settings: &ControlSettings) -> Result<(), String> {
-    write_json(path, settings).map_err(|e| format!("Cannot save settings: {e}"))
+    crate::persistence::write(path, settings).map_err(|e| format!("Cannot save settings: {e}"))
 }
 
-pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("Missing save directory"))?;
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
-    std::fs::create_dir_all(parent)?;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| {
-        let mut file = std::fs::File::create(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
-}
 pub(super) fn save(settings: Res<ControlSettings>, mut store: ResMut<SettingsStore>) {
-    if !store.force_save && (!settings.is_changed() || *settings == store.saved) {
-        return;
-    }
-    store.force_save = false;
-    let Some(path) = &store.path else {
-        return;
-    };
-    match write(path, &settings) {
-        Ok(()) => {
-            store.saved = settings.clone();
-            store.error = None;
-        }
-        Err(error) => {
-            warn!("{error}");
-            store.error = Some(error);
-        }
+    if (store.force_save || settings.is_changed())
+        && let Some(error) = store.save_changes(&settings)
+    {
+        warn!("{error}");
     }
 }
 
@@ -161,17 +154,78 @@ pub(super) fn capture_audio(
 
 #[test]
 fn saved_gains_stay_in_the_menu_range_before_playback() {
-    let path = std::env::temp_dir().join(format!("origins-gains-{}.json", std::process::id()));
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
     std::fs::write(
         &path,
         br#"{"audio":{"master":10,"music":0.42,"effects":-2,"dialogue":1.5}}"#,
     )
     .unwrap();
     let result = read(&path);
-    std::fs::remove_file(path).unwrap();
     let audio = result.unwrap().audio;
     assert_eq!(
         [audio.master, audio.music, audio.effects, audio.dialogue],
         [1., 0.42, 0., 1.]
     );
+}
+
+#[test]
+fn upgrading_partial_bindings_preserves_custom_keys_and_explicit_unbinds() {
+    use super::{Action, Binding, PressMode};
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("controls.json");
+    assert!(!SettingsStore::load(Some(path.clone())).1.loaded);
+    let mut old = ControlSettings {
+        version: 1,
+        sprint_mode: PressMode::Hold,
+        crouch_mode: PressMode::Hold,
+        bindings: [
+            (Action::Crouch, vec![Binding::Key(KeyCode::ControlLeft)]),
+            (Action::Prone, vec![Binding::Key(KeyCode::KeyZ)]),
+            (Action::Fire, vec![]),
+            (Action::Jump, vec![Binding::Key(KeyCode::KeyW)]),
+        ]
+        .into(),
+        ..default()
+    };
+    write(&path, &old).unwrap();
+    let upgraded = read(&path).unwrap();
+    assert_eq!(upgraded.version, 2);
+    assert_eq!(upgraded.crouch_mode, PressMode::Toggle);
+    assert_eq!(upgraded.sprint_mode, PressMode::Toggle);
+    assert_eq!(upgraded.bindings.len(), Action::ALL.len());
+    assert!(upgraded.bindings[&Action::Fire].is_empty());
+    assert!(upgraded.bindings[&Action::Forward].is_empty());
+    assert_eq!(
+        upgraded.bindings[&Action::Jump],
+        old.bindings[&Action::Jump]
+    );
+    old.bindings
+        .insert(Action::Aim, vec![Binding::Key(KeyCode::KeyC)]);
+    write(&path, &old).unwrap();
+    let custom = read(&path).unwrap();
+    assert_eq!(
+        custom.bindings[&Action::Crouch],
+        old.bindings[&Action::Crouch]
+    );
+    assert_eq!(custom.crouch_mode, PressMode::Hold);
+}
+
+#[test]
+fn a_failed_settings_load_disables_auto_save_and_reset_without_blocking_play() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let corrupt = b"{";
+    std::fs::write(&path, corrupt).unwrap();
+    let mut app = App::new();
+    install(&mut app, Some(path.clone()));
+    app.add_systems(Last, save);
+    assert!(app.world().resource::<SettingsStore>().error.is_some());
+    app.world_mut()
+        .resource_mut::<ControlSettings>()
+        .invert_mouse_y = true;
+    app.update();
+    app.world_mut().resource_mut::<SettingsStore>().force_save = true;
+    app.update();
+    assert_eq!(std::fs::read(path).unwrap(), corrupt);
 }
