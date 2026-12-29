@@ -421,9 +421,8 @@ fn update(
     game: Option<Res<GameDefinition>>,
     focus: Res<crate::interactions::InteractionFocus>,
     settings: Res<crate::input::ControlSettings>,
-    (subtitle, audio, buildables): (
+    (subtitle, buildables): (
         Res<crate::audio::Subtitle>,
-        Res<crate::audio::AudioSettings>,
         Res<crate::buildables::BuildableState>,
     ),
     raids: Res<crate::generators::GeneratorRaids>,
@@ -501,7 +500,7 @@ fn update(
                 prompt
             }
             Field::Subtitle => {
-                if audio.subtitles {
+                if settings.audio.subtitles {
                     subtitle.text.clone()
                 } else {
                     String::new()

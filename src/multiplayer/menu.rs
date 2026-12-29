@@ -12,6 +12,7 @@ use super::{
     AssetRoot, CampaignInstalled, Launch, LaunchError, MatchConfig, arsenal, arsenal::Loadout,
     maps, network, rules,
 };
+use crate::input::{Setting, SettingsMenu};
 use crate::{
     input::{Action, Binding, ControlSettings, settings},
     maps::MapId,
@@ -23,7 +24,6 @@ use bevy::{
 };
 use classes::Slot;
 use lobby::{Field, LobbyState, MatchOption};
-use options::Setting;
 use profile::PlayerFile;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -163,6 +163,7 @@ enum Choice {
     Prestige,
     Match(MatchOption),
     Edit(Field),
+    Fov,
     Setting(Setting),
     Rebind(Action),
 }
@@ -181,6 +182,7 @@ impl Row {
         matches!(
             self.choice,
             Choice::RecordFilter
+                | Choice::Fov
                 | Choice::Setting(_)
                 | Choice::Match(
                     Hosting
@@ -539,7 +541,16 @@ impl Menu {
                 };
                 let choice = self.rows[self.selected].choice.clone();
                 match choice {
-                    Choice::Setting(setting) => self.change_setting(setting, step, controls)?,
+                    Choice::Setting(setting) => SettingsMenu::Multiplayer.adjust(
+                        setting,
+                        controls,
+                        if step < 0 { -1. } else { 1. },
+                    ),
+                    Choice::Fov => {
+                        let increment = if step < 0 { -5. } else { 5. };
+                        self.player.fov = (self.player.fov + increment).clamp(65., 120.);
+                        self.save_player();
+                    }
                     Choice::Match(option) => return self.change_match(option, step),
                     Choice::RecordFilter => {
                         let modes = rules::Mode::ALL;

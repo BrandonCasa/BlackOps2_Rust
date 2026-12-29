@@ -1,6 +1,7 @@
 //! A single desktop audio stream serves the current room. Device lifetime
 //! is independent of sound completion, which also controls dialogue and quests.
-use super::{AudioSettings, reverb::RoomBus};
+use super::reverb::RoomBus;
+use crate::input::ControlSettings;
 use bevy::{
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
@@ -60,7 +61,7 @@ impl RoomOutput {
 pub(super) fn submit(
     mut output: Local<Output>,
     time: Res<Time<Real>>,
-    settings: Res<AudioSettings>,
+    settings: Res<ControlSettings>,
     mut rooms: Query<&mut RoomOutput>,
 ) {
     let elapsed = time.delta_secs();
@@ -104,12 +105,12 @@ pub(super) fn submit(
         if let Some(device) = &output.device {
             let player = room.player.get_or_insert_with(|| {
                 let player = Player::connect_new(device.sink.mixer());
-                player.set_volume(settings.master);
+                player.set_volume(settings.audio.master);
                 player.append(room.bus.decoder());
                 player
             });
             if settings.is_changed() {
-                player.set_volume(settings.master);
+                player.set_volume(settings.audio.master);
             }
         } else {
             // Mix whole 256-frame blocks, keeping fractional time between updates.

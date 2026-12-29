@@ -207,14 +207,13 @@ fn look(
     let Ok((mut player, inventory)) = player.single_mut() else {
         return;
     };
-    let tuning = &battle.tuning;
-    let hip = tuning.mouse_sensitivity * settings.sensitivity;
-    let aimed = tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
-    let sensitivity = hip.lerp(aimed, inventory.ads);
-    player.yaw -= delta.x * sensitivity;
-    let sign = if settings.invert_mouse_y { -1. } else { 1. };
-    let limit = 85_f32.to_radians();
-    player.pitch = (player.pitch - delta.y * sign * sensitivity).clamp(-limit, limit);
+    (player.yaw, player.pitch) = settings.turn(
+        &battle.tuning,
+        inventory.ads,
+        delta,
+        player.yaw,
+        player.pitch,
+    );
 }
 
 fn sample_local(

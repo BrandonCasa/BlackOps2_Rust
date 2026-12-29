@@ -72,7 +72,10 @@ fn load_existing(path: &Path) -> Result<Option<ControlSettings>, String> {
     else {
         return Ok(None);
     };
-    if !settings.sensitivity.is_finite() || !settings.ads_sensitivity.is_finite() {
+    if [settings.sensitivity, settings.ads_sensitivity]
+        .iter()
+        .any(|value| !value.is_normal() || *value <= 0.)
+    {
         return Err("Invalid mouse sensitivity".into());
     }
     // The user master is applied after the mixer's peak guard.
@@ -134,21 +137,6 @@ pub(super) fn save(settings: Res<ControlSettings>, mut store: ResMut<SettingsSto
         && let Some(error) = store.save_changes(&settings)
     {
         warn!("{error}");
-    }
-}
-
-pub(super) fn apply_audio(
-    settings: Res<ControlSettings>,
-    mut audio: ResMut<crate::audio::AudioSettings>,
-) {
-    *audio = settings.audio.clone();
-}
-pub(super) fn capture_audio(
-    audio: Res<crate::audio::AudioSettings>,
-    mut settings: ResMut<ControlSettings>,
-) {
-    if audio.is_changed() && *audio != settings.audio {
-        settings.audio = audio.clone();
     }
 }
 
@@ -228,4 +216,22 @@ fn a_failed_settings_load_disables_auto_save_and_reset_without_blocking_play() {
     app.world_mut().resource_mut::<SettingsStore>().force_save = true;
     app.update();
     assert_eq!(std::fs::read(path).unwrap(), corrupt);
+}
+
+#[test]
+fn unusable_sensitivity_cannot_disable_or_poison_mouse_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    for invalid in [
+        r#"{"sensitivity":0}"#,
+        r#"{"ads_sensitivity":-1}"#,
+        r#"{"sensitivity":1e-45}"#,
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        let (settings, store) = SettingsStore::load(Some(path.clone()));
+        assert!(store.error.is_some(), "{invalid}");
+        assert_eq!(settings, ControlSettings::default());
+        assert!(store.path.is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    }
 }

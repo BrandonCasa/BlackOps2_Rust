@@ -680,14 +680,9 @@ pub(super) fn look_delta(world: &mut World, target: Vec3) -> Vec2 {
     let dp = pitch - view_pitch;
     let game = world.resource::<crate::assets::GameDefinition>();
     let settings = world.resource::<crate::input::ControlSettings>();
-    let hip = game.tuning.mouse_sensitivity * settings.sensitivity;
-    let ads = game.tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
-    let sensitivity = hip + (ads - hip) * inventory.ads;
     let maximum = std::f32::consts::FRAC_PI_2 / 60.;
-    Vec2::new(
-        -dy.clamp(-maximum, maximum) / sensitivity,
-        -dp.clamp(-maximum, maximum) / sensitivity * if settings.invert_mouse_y { -1. } else { 1. },
-    )
+    let delta = Vec2::new(dy, dp).clamp(Vec2::splat(-maximum), Vec2::splat(maximum));
+    -delta / settings.mouse_scale(&game.tuning, inventory.ads)
 }
 
 pub(super) fn protect_player(

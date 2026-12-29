@@ -10,7 +10,9 @@ use bevy::{
 };
 use std::collections::HashSet;
 mod bindings;
+mod preferences;
 pub(crate) use bindings::{DlssMode, GraphicsSettings};
+pub(crate) use preferences::{Setting, SettingsMenu};
 pub(crate) mod menu;
 pub mod settings;
 pub use bindings::{Action, Binding, ControlSettings, PressMode};
@@ -184,8 +186,7 @@ impl Plugin for GameInputPlugin {
                     .after(crate::gameplay::GameStep::Rounds)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(Startup, settings::apply_audio)
-            .add_systems(Last, (settings::capture_audio, settings::save).chain());
+            .add_systems(Last, settings::save);
         menu::install(app);
     }
 }

@@ -225,21 +225,20 @@ pub(crate) fn look(
     >,
     state: Res<State<GameState>>,
 ) {
+    let delta = std::mem::take(&mut input.look);
     if **state != GameState::Playing || !transition.is_empty() {
-        input.look = Vec2::ZERO;
         return;
     }
     let (Some(definition), Ok((mut player, inventory))) = (definition, players.single_mut()) else {
         return;
     };
-    let hip_sensitivity = definition.tuning.mouse_sensitivity * settings.sensitivity;
-    let ads_sensitivity = definition.tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
-    let sensitivity = hip_sensitivity + (ads_sensitivity - hip_sensitivity) * inventory.ads;
-    player.yaw -= input.look.x * sensitivity;
-    let vertical = if settings.invert_mouse_y { -1. } else { 1. };
-    let limit = 85_f32.to_radians();
-    player.pitch = (player.pitch - input.look.y * sensitivity * vertical).clamp(-limit, limit);
-    input.look = Vec2::ZERO;
+    (player.yaw, player.pitch) = settings.turn(
+        &definition.tuning,
+        inventory.ads,
+        delta,
+        player.yaw,
+        player.pitch,
+    );
 }
 
 pub(crate) fn move_player(

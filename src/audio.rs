@@ -1,4 +1,7 @@
-use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity, origins::ContentId};
+use crate::{
+    GameState, assets::GameDefinition, gameplay::SessionEntity, input::ControlSettings,
+    origins::ContentId,
+};
 use bevy::{prelude::*, transform::helper::TransformHelper};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -388,7 +391,7 @@ impl AudioDefinition {
             .map(String::as_str)
     }
 }
-#[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
     pub master: f32,
@@ -1155,7 +1158,7 @@ impl Plugin for GameAudioPlugin {
         app.init_asset::<AudioSource>()
             .init_asset_loader::<bevy::audio::AudioLoader>()
             .add_systems(Last, output::submit);
-        app.init_resource::<AudioSettings>()
+        app.init_resource::<ControlSettings>()
             .init_resource::<Subtitle>()
             .init_resource::<Mixer>()
             .init_resource::<StoryReservation>()
@@ -1195,7 +1198,7 @@ impl Plugin for GameAudioPlugin {
 fn settings(
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<State<GameState>>,
-    mut settings: ResMut<AudioSettings>,
+    mut settings: ResMut<ControlSettings>,
 ) {
     if **state != GameState::Paused {
         return;
@@ -1206,19 +1209,19 @@ fn settings(
         0.1
     };
     if keys.just_pressed(KeyCode::F6) {
-        settings.master = (settings.master + step).clamp(0., 1.);
+        settings.audio.master = (settings.audio.master + step).clamp(0., 1.);
     }
     if keys.just_pressed(KeyCode::F7) {
-        settings.music = (settings.music + step).clamp(0., 1.);
+        settings.audio.music = (settings.audio.music + step).clamp(0., 1.);
     }
     if keys.just_pressed(KeyCode::F8) {
-        settings.effects = (settings.effects + step).clamp(0., 1.);
+        settings.audio.effects = (settings.audio.effects + step).clamp(0., 1.);
     }
     if keys.just_pressed(KeyCode::F9) {
-        settings.dialogue = (settings.dialogue + step).clamp(0., 1.);
+        settings.audio.dialogue = (settings.audio.dialogue + step).clamp(0., 1.);
     }
     if keys.just_pressed(KeyCode::F10) {
-        settings.subtitles = !settings.subtitles;
+        settings.audio.subtitles = !settings.audio.subtitles;
     }
 }
 #[derive(Default)]
@@ -1231,7 +1234,7 @@ struct AudioFrameScratch {
 fn maintain(
     mut commands: Commands,
     state: Res<State<GameState>>,
-    settings: Res<AudioSettings>,
+    controls: Res<ControlSettings>,
     time: MixTime,
     game: Option<Res<GameDefinition>>,
     camera: Query<(Entity, &SpatialListener), With<crate::rendering::GameCamera>>,
@@ -1296,7 +1299,7 @@ fn maintain(
                 }
                 Some(DuckVoice {
                     entity,
-                    audible: settings.can_duck(sound.channel, ctrl),
+                    audible: controls.audio.can_duck(sound.channel, ctrl),
                     profile,
                     position: positions[&entity].unwrap_or(pose.translation),
                     seconds: native.seconds.unwrap_or(0.) / pitch_speed(sound.speed),
@@ -1354,7 +1357,7 @@ fn maintain(
         } else {
             0.
         };
-        let mut gain = settings.channel_gain(sound.channel) * ducks.gain(native.duck_group);
+        let mut gain = controls.audio.channel_gain(sound.channel) * ducks.gain(native.duck_group);
         if native.spatial && native.obstruction > 0. && playing {
             if !semantic.accepted
                 || (entity.to_bits() as u32).wrapping_add(*obstruction_frame) & 3 == 0
@@ -1602,4 +1605,31 @@ fn lifecycle(
             false
         }
     });
+}
+
+#[test]
+fn pause_shortcuts_and_persistence_read_the_same_volume() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut app = App::new();
+    crate::input::settings::install(&mut app, Some(path.clone()));
+    app.insert_resource(State::new(GameState::Paused))
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_systems(Update, settings);
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.press(KeyCode::ShiftLeft);
+    keys.press(KeyCode::F7);
+    keys.press(KeyCode::F10);
+    app.update();
+    let settings = app.world().resource::<ControlSettings>().clone();
+    assert!((settings.audio.music - 0.6).abs() < 1e-6);
+    assert!(!settings.audio.subtitles);
+    assert_eq!(settings.audio.effects, 1.);
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<crate::input::settings::SettingsStore>()
+            .save_changes(&settings),
+        None
+    );
+    assert_eq!(crate::input::settings::read(&path).unwrap(), settings);
 }

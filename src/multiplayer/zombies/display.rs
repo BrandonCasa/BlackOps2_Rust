@@ -104,13 +104,13 @@ fn look(
     let Some((s, mut view)) = players.iter_mut().find(|(s, _)| Some(s.id) == local) else {
         return;
     };
-    let hip = game.tuning.mouse_sensitivity * settings.sensitivity;
-    let aimed = game.tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
-    let sensitivity = hip.lerp(aimed, s.inventory.ads);
-    let sign = if settings.invert_mouse_y { -1. } else { 1. };
-    let limit = 85_f32.to_radians();
-    view.0.yaw -= delta.x * sensitivity;
-    view.0.pitch = (view.0.pitch - delta.y * sign * sensitivity).clamp(-limit, limit);
+    (view.0.yaw, view.0.pitch) = settings.turn(
+        &game.tuning,
+        s.inventory.ads,
+        delta,
+        view.0.yaw,
+        view.0.pitch,
+    );
 }
 
 fn sample(

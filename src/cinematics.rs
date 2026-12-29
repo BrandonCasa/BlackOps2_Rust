@@ -108,7 +108,7 @@ fn start(
     state: Res<State<GameState>>,
     options: Res<LaunchOptions>,
     sequences: Res<Cinematics>,
-    audio: Res<AudioSettings>,
+    controls: Res<crate::input::ControlSettings>,
     mut playback: ResMut<LoadingPlayback>,
     mut cameras: Query<&mut Camera, With<crate::rendering::GameCamera>>,
     windows: Query<&bevy::window::RawHandleWrapper, With<bevy::window::PrimaryWindow>>,
@@ -154,7 +154,7 @@ fn start(
         ));
     }
     playback.skippable = ending && !observed;
-    playback.video = Some(sequence.play(&options.asset_root, &audio, parent, observed));
+    playback.video = Some(sequence.play(&options.asset_root, &controls.audio, parent, observed));
     for mut camera in &mut cameras {
         camera.is_active = false;
     }
