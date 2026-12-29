@@ -134,17 +134,12 @@ impl BoxGlowRamp {
         }
         self.sample_wait -= dt;
         if self.sample_wait <= 0. {
-            inputs.luminous_channel = Some((1, 0));
-            inputs.script_vectors[1] = [
-                if self.fading_in {
-                    1. - self.timer
-                } else {
-                    self.timer
-                },
-                0.,
-                0.,
-                0.,
-            ];
+            let intensity = if self.fading_in {
+                1. - self.timer
+            } else {
+                self.timer
+            };
+            inputs.vectors[1] = Vec4::X * intensity;
             self.sample_wait = 0.11;
             return self.timer < 1.;
         }
@@ -160,7 +155,7 @@ fn challenge_box_glow_ramps_finish_on_exact_shader_endpoints() {
         let mut finished = false;
         for _ in 0..120 {
             let active = ramp.tick(1. / 60., &mut inputs);
-            let intensity = inputs.script_vectors[1][0];
+            let intensity = inputs.vectors[1].x;
             assert!((0.0..=1.0).contains(&intensity));
             if !active {
                 assert_eq!(intensity, endpoint);
@@ -425,9 +420,7 @@ fn tick(
                 && chest.glow.is_none()
                 && let Some(origin) = chest.origin_tag
             {
-                inputs.luminous_channel = Some((1, 0));
-                inputs.script_vectors[1] = [0.; 4];
-                inputs.script_available |= 1 << 1;
+                inputs.vectors[1] = Vec4::ZERO;
                 chest.glow_ramps.push(BoxGlowRamp::new(true));
                 chest.glow = Some(crate::native_fx::attach(
                     &mut commands,
@@ -442,9 +435,7 @@ fn tick(
                 ));
             } else if !glowing {
                 if let Some(glow) = chest.glow.take() {
-                    inputs.luminous_channel = Some((1, 0));
-                    inputs.script_vectors[1] = [0.; 4];
-                    inputs.script_available |= 1 << 1;
+                    inputs.vectors[1] = Vec4::ZERO;
                     chest.glow_ramps.push(BoxGlowRamp::new(false));
                     commands.entity(glow).try_despawn();
                 }

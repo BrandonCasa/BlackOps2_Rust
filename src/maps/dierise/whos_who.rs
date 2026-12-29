@@ -350,9 +350,7 @@ fn respawn(
             let mut site = UseSite::new("revive yourself");
             site.seconds = 3.;
             site.offset = Vec3::Y * 20. * INCH;
-            let mut cue = CueParameters::default();
-            cue.script_vectors[3][0] = 1.;
-            cue.script_available = 1 << 3;
+            let cue = CueParameters::single(3, Vec4::X);
             commands
                 .entity(actor)
                 .insert((site, animation, cue, Name::new("Who's Who")));

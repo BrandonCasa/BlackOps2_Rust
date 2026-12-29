@@ -112,9 +112,7 @@ impl SoulBoxGlow {
             let (_, active) = self.pending.remove(0);
             if self.active != active {
                 self.active = active;
-                inputs.luminous_channel = Some((1, 0));
-                inputs.script_vectors[1] = [0.; 4];
-                inputs.script_available |= 1 << 1;
+                inputs.vectors[1] = Vec4::ZERO;
                 self.ramps.push(crate::generators::BoxGlowRamp::new(active));
                 changed.push(active);
             }

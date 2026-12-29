@@ -22,14 +22,12 @@ pub(super) struct ActorEyes {
 }
 
 impl ActorEyes {
-    fn set(&mut self, enabled: bool, mut inputs: Mut<CueParameters>) {
+    fn set(&mut self, enabled: bool, inputs: Mut<CueParameters>) {
         if enabled == self.enabled {
             return;
         }
         self.enabled = enabled;
-        inputs.luminous_channel = Some((2, 1));
-        inputs.script_vectors[2] = [0., if enabled { 3. } else { 0.25 }, 0., 0.];
-        inputs.script_available |= 1 << 2;
+        CueParameters::eyes(inputs, enabled);
     }
 
     fn tick(
@@ -94,9 +92,7 @@ pub(super) fn update(
 ) {
     for entity in removed.read() {
         if let Ok(mut inputs) = former.get_mut(entity) {
-            inputs.script_available &= !(1 << 2);
-            inputs.luminous_channel = Some((2, 1));
-            inputs.script_vectors[2] = [0.; 4];
+            inputs.vectors[2] = Vec4::ZERO;
             commands.entity(entity).remove::<ActorEyes>();
         }
     }
@@ -104,9 +100,7 @@ pub(super) fn update(
     for (zombie, vitality, wounds, panzer, mut eyes, mut inputs) in &mut actors {
         if zombie.is_added() {
             *eyes = ActorEyes::default();
-            inputs.script_available &= !(1 << 2);
-            inputs.luminous_channel = Some((2, 1));
-            inputs.script_vectors[2] = [0.; 4];
+            inputs.vectors[2] = Vec4::ZERO;
         }
         let rising = zombie
             .traversal

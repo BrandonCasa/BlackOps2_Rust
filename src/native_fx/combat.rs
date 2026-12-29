@@ -83,8 +83,7 @@ fn retire(
 ) {
     if let Ok((mut effects, mut inputs)) = actors.get_mut(removed.entity) {
         effects.stop(&mut commands);
-        inputs.script_available &= !(1 << 3);
-        inputs.script_vectors[3] = [0.; 4];
+        inputs.vectors[3] = Vec4::ZERO;
         commands.entity(removed.entity).try_remove::<ActorEffects>();
     }
 }
@@ -106,15 +105,16 @@ fn update(
     >,
     rigs: Query<&ActorRig>,
 ) {
-    for (owner, children, wounds, visibility, mut effects, mut inputs) in &mut actors {
+    for (owner, children, wounds, visibility, mut effects, inputs) in &mut actors {
         if wounds.shattered {
             if let Some(effect) = effects.ice.take() {
                 commands.entity(effect).try_despawn();
             }
             effects.stop(&mut commands);
             if *visibility != Visibility::Hidden {
-                inputs.script_vectors[3] = [1., 1., 0., 0.];
-                inputs.script_available |= 1 << 3;
+                inputs
+                    .map_unchanged(|cue| &mut cue.vectors[3])
+                    .set_if_neq(Vec4::new(1., 1., 0., 0.));
             }
             continue;
         }
@@ -201,10 +201,10 @@ fn update(
         }
         if let Some((appearance, age)) = effects.appearance
             && let Some(value) = appearance.sample(age)
-            && (inputs.script_vectors[3] != value || inputs.script_available & (1 << 3) == 0)
         {
-            inputs.script_vectors[3] = value;
-            inputs.script_available |= 1 << 3;
+            inputs
+                .map_unchanged(|cue| &mut cue.vectors[3])
+                .set_if_neq(value.into());
         }
     }
 }

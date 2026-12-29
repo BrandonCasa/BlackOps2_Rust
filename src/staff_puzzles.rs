@@ -628,18 +628,14 @@ impl IceStone {
     pub(crate) const CENTER: Vec3 = Vec3::new(0., 0.705, 0.);
 }
 #[derive(Component)]
-pub(crate) struct FrozenStone {
-    pub amount: f32,
+struct FrozenStone {
     next: f32,
     wait: f64,
 }
 impl FrozenStone {
     fn new(inputs: &mut crate::presentation::cues::CueParameters) -> Self {
-        inputs.luminous_channel = Some((3, 0));
-        inputs.script_vectors[3] = [0.; 4];
-        inputs.script_available |= 1 << 3;
+        inputs.vectors[3] = Vec4::ZERO;
         Self {
-            amount: 0.,
             next: 0.01,
             wait: 0.0166_f32 as f64,
         }
@@ -648,9 +644,7 @@ impl FrozenStone {
     fn advance(&mut self, seconds: f64, inputs: &mut crate::presentation::cues::CueParameters) {
         self.wait -= seconds;
         while self.wait <= 0. && self.next <= 1. {
-            self.amount = self.next;
-            inputs.luminous_channel = Some((3, 0));
-            inputs.script_vectors[3] = [self.amount; 4];
+            inputs.vectors[3] = Vec4::splat(self.next);
             self.next += 0.01;
             self.wait += 0.0166_f32 as f64;
         }

@@ -1279,12 +1279,10 @@ fn animate(
             rig.playback = None;
             continue;
         }
-        if let Some(mut inputs) = cues {
-            let charge = inventory.charge_level as f32;
-            if inputs.script_vectors[1][1] != charge {
-                inputs.script_vectors[1][1] = charge;
-                inputs.script_available |= 1 << 1;
-            }
+        if let Some(inputs) = cues {
+            inputs
+                .map_unchanged(|cue| &mut cue.vectors[1].y)
+                .set_if_neq(inventory.charge_level as f32);
         }
         let Some(weapon) = rig.hand_weapon(&definition) else {
             continue;

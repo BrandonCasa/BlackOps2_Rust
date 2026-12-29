@@ -2910,17 +2910,10 @@ fn extract_script_owners(
         owners.0.remove(&MainEntity::from(entity));
     }
     for (entity, inputs) in &source {
-        let vectors = std::array::from_fn(|slot| {
-            if inputs.script_available & (1 << slot) != 0 {
-                Vec4::from_array(inputs.script_vectors[slot])
-            } else {
-                Vec4::ZERO
-            }
-        });
         owners.0.insert(
             entity.into(),
             NativeModelScriptInputs {
-                vectors,
+                vectors: inputs.vectors,
                 ..default()
             },
         );

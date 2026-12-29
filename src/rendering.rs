@@ -51,8 +51,7 @@ fn apply_amplifier_charge(
     >,
 ) {
     for (charge, mut inputs) in &mut crystals {
-        inputs.script_vectors[0] = [charge.0.clamp(0., 1.), 0., 0., 0.];
-        inputs.script_available |= 1;
+        inputs.vectors[0] = Vec4::new(charge.0.clamp(0., 1.), 0., 0., 0.);
     }
 }
 

@@ -791,12 +791,11 @@ fn box_runes(
     generators: Res<crate::generators::Generators>,
     mut boxes: Query<(&BoxRunes, &mut crate::presentation::cues::CueParameters)>,
 ) {
-    for (site, mut inputs) in &mut boxes {
+    for (site, inputs) in &mut boxes {
         let value = if generators.powered(&site.0) { 1. } else { 0. };
-        if inputs.script_available & 1 == 0 || inputs.script_vectors[0][1] != value {
-            inputs.script_vectors[0][1] = value;
-            inputs.script_available |= 1;
-        }
+        inputs
+            .map_unchanged(|cue| &mut cue.vectors[0].y)
+            .set_if_neq(value);
     }
 }
 
@@ -823,8 +822,8 @@ fn mystery_box_runes_follow_only_their_generator_and_reset_on_power_loss() {
         app.update();
         [a, b].map(|entity| {
             let inputs = app.world().get::<CueParameters>(entity).unwrap();
-            assert_eq!(inputs.script_available, 1);
-            inputs.script_vectors[0]
+            assert_eq!(inputs.vectors[1..], [Vec4::ZERO; 3]);
+            inputs.vectors[0].to_array()
         })
     };
     assert_eq!(tick(&mut app, GeneratorState::Capturing), [[0.; 4]; 2]);
