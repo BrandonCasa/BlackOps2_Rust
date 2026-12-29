@@ -2,6 +2,16 @@ use crate::{GameState, assets::GameDefinition, player::Player};
 use bevy::prelude::*;
 #[cfg(feature = "renzora")]
 use renzora_scene_api::{DefaultCamera, SceneCamera, UiViewCamera};
+
+// Bevy resolves embedded assets relative to the calling module. Register and
+// load each entry in one place, retaining the handle for the pipeline's lifetime.
+macro_rules! shader_entry {
+    ($app:expr,$path:literal) => {{
+        bevy::asset::embedded_asset!($app, $path);
+        bevy::asset::load_embedded_asset!($app, $path)
+    }};
+}
+
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
@@ -35,6 +45,7 @@ mod projectors;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
 pub(crate) mod skinning;
+mod vertex;
 pub(crate) mod world;
 pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
 #[derive(Component, Clone, Copy, Default)]

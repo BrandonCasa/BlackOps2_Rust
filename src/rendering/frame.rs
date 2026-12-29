@@ -1,7 +1,7 @@
 use super::native_effect::NativeEffectView;
 use super::native_water::{PreparedWaterView, render_water};
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
+    asset::RenderAssetUsages,
     camera::{CameraOutputMode, CameraUpdateSystems},
     core_pipeline::{
         Core3dSystems, FullscreenShader,
@@ -128,10 +128,8 @@ impl Plugin for NativeFramePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ExtractComponentPlugin::<NativeRenderView>::default())
             .add_systems(PostUpdate, maintain_float_z.after(CameraUpdateSystems));
-        embedded_asset!(app, "depth_resolve.wesl");
-        embedded_asset!(app, "scene_output.wesl");
-        let depth_shader = load_embedded_asset!(app, "depth_resolve.wesl");
-        let output_shader = load_embedded_asset!(app, "scene_output.wesl");
+        let depth_shader = shader_entry!(app, "depth_resolve.wesl");
+        let output_shader = shader_entry!(app, "scene_output.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

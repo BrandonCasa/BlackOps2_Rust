@@ -8,7 +8,6 @@ use crate::upscale::{
 };
 mod motion;
 use bevy::{
-    asset::{embedded_asset, load_embedded_asset},
     camera::MainPassResolutionOverride,
     core_pipeline::{
         FullscreenShader,
@@ -111,10 +110,8 @@ pub(super) struct NativeDlssPlugin;
 impl Plugin for NativeDlssPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(OnEnter(crate::GameState::StartingSession), reset_history);
-        embedded_asset!(app, "dlss_inputs.wesl");
-        embedded_asset!(app, "dlss_motion.wesl");
-        let shader = load_embedded_asset!(app, "dlss_inputs.wesl");
-        let motion_shader = load_embedded_asset!(app, "dlss_motion.wesl");
+        let shader = shader_entry!(app, "dlss_inputs.wesl");
+        let motion_shader = shader_entry!(app, "dlss_motion.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

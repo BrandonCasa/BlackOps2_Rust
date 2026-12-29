@@ -1,4 +1,4 @@
-//! Build immutable world and model bind groups once all their images are resident.
+//! Build immutable material bind groups once all their images are resident.
 use super::material::MaterialTexture;
 use bevy::render::{
     render_asset::RenderAssets,

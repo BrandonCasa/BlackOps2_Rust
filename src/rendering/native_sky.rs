@@ -2,7 +2,6 @@ use std::{path::Path, sync::Arc};
 
 use super::native::{NativeWorldGeometry, NativeWorldScene, PreparedNativeGeometry};
 use bevy::{
-    asset::{embedded_asset, load_embedded_asset},
     mesh::VertexBufferLayout,
     prelude::*,
     render::{
@@ -273,8 +272,7 @@ impl Plugin for NativeSkyPlugin {
         app.add_plugins(ExtractResourcePlugin::<NativeSky>::default())
             .add_systems(PostUpdate, update_rotation);
         load_shader_library!(app, "native_sky.wesl");
-        embedded_asset!(app, "native_sky_entry.wesl");
-        let shader = load_embedded_asset!(app, "native_sky_entry.wesl");
+        let shader = shader_entry!(app, "native_sky_entry.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

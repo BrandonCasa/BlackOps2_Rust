@@ -1,6 +1,6 @@
 use super::animated_models::{AnimatedModel, AnimatedModelInstance, NativeSkinPalette};
 use bevy::{
-    asset::{RenderAssetUsages, load_embedded_asset},
+    asset::RenderAssetUsages,
     core_pipeline::schedule::camera_driver,
     ecs::system::{SystemParamItem, lifetimeless::SRes},
     prelude::*,
@@ -35,7 +35,7 @@ impl Plugin for NativeSkinningPlugin {
             RenderAssetPlugin::<PreparedAnimatedModel>::default(),
             SyncComponentPlugin::<AnimatedModelInstance>::default(),
         ));
-        let shader = load_embedded_asset!(app, "native_skinning.wesl");
+        let shader = shader_entry!(app, "native_skinning.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

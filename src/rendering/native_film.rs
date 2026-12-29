@@ -1,5 +1,4 @@
 use bevy::{
-    asset::{embedded_asset, load_embedded_asset},
     core_pipeline::FullscreenShader,
     platform::collections::HashMap,
     prelude::*,
@@ -293,13 +292,10 @@ fn resizing_editor_panels_keeps_bloom_mips_within_device_limits() {
 pub(crate) struct NativeFilmPlugin;
 impl Plugin for NativeFilmPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "native_film_bloom.wesl");
-        embedded_asset!(app, "native_film_lut.wesl");
-        embedded_asset!(app, "native_film_apply.wesl");
         let shaders = FilmShaders {
-            bloom: load_embedded_asset!(app, "native_film_bloom.wesl"),
-            lut: load_embedded_asset!(app, "native_film_lut.wesl"),
-            apply: load_embedded_asset!(app, "native_film_apply.wesl"),
+            bloom: shader_entry!(app, "native_film_bloom.wesl"),
+            lut: shader_entry!(app, "native_film_lut.wesl"),
+            apply: shader_entry!(app, "native_film_apply.wesl"),
         };
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render

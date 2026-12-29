@@ -1,7 +1,7 @@
 use super::native_weapon_view::{NativeWeaponInputs, NativeWeaponViewOwner};
 use avian3d::prelude::SpatialQuery;
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
+    asset::RenderAssetUsages,
     camera::primitives::Frustum,
     core_pipeline::schedule::Core3d,
     platform::collections::HashMap,
@@ -120,8 +120,7 @@ impl Plugin for NativeRangefinderUiPlugin {
                     .after(TransformSystems::Propagate)
                     .in_set(RangefinderUiSystems::Update),
             );
-        embedded_asset!(app, "native_rangefinder_ui.wesl");
-        let shader = load_embedded_asset!(app, "native_rangefinder_ui.wesl");
+        let shader = shader_entry!(app, "native_rangefinder_ui.wesl");
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

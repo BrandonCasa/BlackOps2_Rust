@@ -1,6 +1,6 @@
 use super::material::MaterialTexture;
 use bevy::{
-    asset::{RenderAssetUsages, UntypedAssetId, embedded_asset, load_embedded_asset},
+    asset::{RenderAssetUsages, UntypedAssetId},
     camera::visibility::{self, VisibilityClass},
     core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
     ecs::{
@@ -1060,44 +1060,89 @@ impl NativeWorldFamily {
         })
     }
 
+    fn vertex_buffers(self, stride: u64) -> Vec<VertexBufferLayout> {
+        use super::vertex::*;
+        use NativeWorldFamily::*;
+        use VertexFormat::*;
+        let (uv, normal, tangent, lightmap) = match stride {
+            36 => (UV, NORMAL, TANGENT, attribute(5, 32, Unorm16x2)),
+            44 => (
+                attribute(2, 20, Float32x2),
+                attribute(3, 28, Unorm10_10_10_2),
+                attribute(4, 32, Unorm10_10_10_2),
+                attribute(5, 36, Float32x2),
+            ),
+            _ => panic!("Invalid original world vertex stride {stride}"),
+        };
+        let attributes = match self {
+            GeometricGloss | GeometricDiffuse | GeometricSpecular | GeometricLayered => {
+                vec![POSITION3, COLOR, uv, normal, lightmap]
+            }
+            UnlitReplace | UnlitAdd | UnlitDecalAdd | UnlitDecalMultiply => {
+                vec![POSITION3, COLOR, uv]
+            }
+            _ => vec![POSITION, COLOR, uv, normal, tangent, lightmap],
+        };
+        let mut buffers = vec![buffer(stride, attributes)];
+        if let Map(layout) = self {
+            buffers.extend(layout.auxiliary());
+        } else if let Some((bytes, attributes)) = self.auxiliary_stream() {
+            buffers.push(buffer(bytes, attributes.to_vec()));
+        }
+        buffers
+    }
+
     fn auxiliary_stride(self) -> Option<u64> {
         match self {
             Self::Map(layout) => layout.stride(),
-            Self::LayerAdd
-            | Self::DiffuseLayerMultiply
-            | Self::DiffuseRevealMultiply
-            | Self::RevealAdd
-            | Self::RevealMultiply
-            | Self::ColorThreeLayerNormal
-            | Self::ColorThreeLayerReveal
-            | Self::ColorThreeLayerSpecular => Some(12),
-            Self::DiffuseColorMultiply
-            | Self::ColorMultiply
-            | Self::ColorBlend
-            | Self::ColorAdd
-            | Self::GeometricLayered => Some(4),
-            Self::ColorDoubleBlend
-            | Self::ColorAddMultiply
-            | Self::DiffuseDoubleMultiply
-            | Self::LayerSelected
-            | Self::Layered
-            | Self::RevealLayered
-            | Self::SpecularLayered
-            | Self::RevealSpecularLayered
-            | Self::BaseSpecularLayered
-            | Self::BaseSpecularRevealLayered
-            | Self::DiffuseLayered
-            | Self::DiffuseRevealLayered
-            | Self::NoBaseGlossRevealLayered => Some(8),
-            Self::FourLayerRevealAddMultiply
-            | Self::ThreeLayerNormals
-            | Self::ThreeLayerReveal
-            | Self::ThreeLayerRetainedSpecular
-            | Self::ThreeLayerDoubleReveal
-            | Self::BaseSpecularThreeLayerReveal
-            | Self::BaseSpecularThreeLayerDoubleReveal => Some(16),
-            _ => None,
+            _ => self.auxiliary_stream().map(|(bytes, _)| bytes),
         }
+    }
+
+    // Authored streams are tightly packed. Use the same layout when checking
+    // the exported stride and when specializing the GPU pipeline.
+    fn auxiliary_stream(self) -> Option<(u64, &'static [VertexAttribute])> {
+        use super::vertex::attribute;
+        use NativeWorldFamily::*;
+        use VertexFormat::*;
+        const UV: VertexAttribute = attribute(6, 0, Float16x2);
+        const UV_PAIR: VertexAttribute = attribute(6, 0, Float16x4);
+        const THIRD_UV: VertexAttribute = attribute(7, 8, Float16x2);
+        const COLOR4: VertexAttribute = attribute(7, 4, Unorm8x4);
+        const COLOR8: VertexAttribute = attribute(7, 8, Unorm8x4);
+        const COLOR12: VertexAttribute = attribute(8, 12, Unorm8x4);
+        Some(match self {
+            DiffuseColorMultiply | ColorMultiply | ColorBlend | ColorAdd | GeometricLayered => {
+                (4, &[UV])
+            }
+            ColorDoubleBlend | ColorAddMultiply | DiffuseDoubleMultiply => (8, &[UV_PAIR]),
+            LayerSelected
+            | Layered
+            | RevealLayered
+            | SpecularLayered
+            | RevealSpecularLayered
+            | BaseSpecularLayered
+            | BaseSpecularRevealLayered
+            | DiffuseLayered
+            | DiffuseRevealLayered
+            | NoBaseGlossRevealLayered => (8, &[UV, COLOR4]),
+            LayerAdd
+            | DiffuseLayerMultiply
+            | DiffuseRevealMultiply
+            | RevealAdd
+            | RevealMultiply
+            | ColorThreeLayerNormal
+            | ColorThreeLayerReveal
+            | ColorThreeLayerSpecular => (12, &[UV_PAIR, COLOR8]),
+            FourLayerRevealAddMultiply => (16, &[UV_PAIR, THIRD_UV, COLOR12]),
+            ThreeLayerNormals
+            | ThreeLayerReveal
+            | ThreeLayerRetainedSpecular
+            | ThreeLayerDoubleReveal
+            | BaseSpecularThreeLayerReveal
+            | BaseSpecularThreeLayerDoubleReveal => (16, &[UV_PAIR, COLOR8, COLOR12]),
+            _ => return None,
+        })
     }
 
     fn reveal1_binding(self) -> Option<u32> {
@@ -1113,6 +1158,37 @@ impl NativeWorldFamily {
             | Self::DiffuseRevealLayered
             | Self::NoBaseGlossRevealLayered => Some(24),
             _ => None,
+        }
+    }
+}
+
+#[test]
+fn equally_sized_world_streams_keep_different_uv_and_color_inputs() {
+    use NativeWorldFamily::*;
+    use VertexFormat::*;
+    for (family, formats) in [
+        (ColorDoubleBlend, &[Float16x4][..]),
+        (Layered, &[Float16x2, Unorm8x4]),
+        (ThreeLayerReveal, &[Float16x4, Unorm8x4, Unorm8x4]),
+        (
+            FourLayerRevealAddMultiply,
+            &[Float16x4, Float16x2, Unorm8x4],
+        ),
+    ] {
+        for stride in [36, 44] {
+            let buffers = family.vertex_buffers(stride);
+            let stream = &buffers[1];
+            assert_eq!(buffers[0].array_stride, stride);
+            assert_eq!(Some(stream.array_stride), family.auxiliary_stride());
+            assert!(
+                stream
+                    .attributes
+                    .iter()
+                    .map(|a| a.format)
+                    .eq(formats.iter().copied())
+            );
+            let end = stream.attributes.last().unwrap();
+            assert_eq!(end.offset + end.format.size(), stream.array_stride);
         }
     }
 }
@@ -1151,11 +1227,31 @@ pub struct NativeWorldState {
 }
 
 impl NativeWorldState {
-    pub(crate) fn depth_bias(self) -> DepthBiasState {
-        DepthBiasState {
-            constant: i32::from(self.polygon_offset) * 256,
-            slope_scale: f32::from(self.polygon_offset),
-            clamp: 0.0,
+    /// Original render-state bits apply to water and MMS as well as BSP and model draws.
+    pub(super) fn raster_pipeline(self, samples: u32) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                front_face: self.front_face,
+                cull_mode: self.cull_mode,
+                ..default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: super::frame::NATIVE_DEPTH_FORMAT,
+                depth_write_enabled: Some(self.depth_write),
+                depth_compare: Some(self.depth_compare),
+                stencil: default(),
+                bias: DepthBiasState {
+                    constant: i32::from(self.polygon_offset) * 256,
+                    slope_scale: f32::from(self.polygon_offset),
+                    clamp: 0.0,
+                },
+            }),
+            multisample: MultisampleState {
+                count: samples,
+                ..default()
+            },
+            ..default()
         }
     }
 }
@@ -1241,22 +1337,7 @@ impl Plugin for NativeWorldPlugin {
         load_shader_library!(app, "native_world_color_layers.wesl");
         load_shader_library!(app, "native_world_three_layers.wesl");
         load_shader_library!(app, "native_world_variants.wesl");
-        embedded_asset!(app, "native_entry.wesl");
-        embedded_asset!(app, "native_layer_entry.wesl");
-        embedded_asset!(app, "native_plain_entry.wesl");
-        embedded_asset!(app, "native_color_layer_entry.wesl");
-        embedded_asset!(app, "native_three_layer_entry.wesl");
-        embedded_asset!(app, "native_variants_entry.wesl");
-        embedded_asset!(app, "native_unlit_entry.wesl");
-        embedded_asset!(app, "native_ember_entry.wesl");
-        let shader = load_embedded_asset!(app, "native_entry.wesl");
-        let layer_shader = load_embedded_asset!(app, "native_layer_entry.wesl");
-        let plain_shader = load_embedded_asset!(app, "native_plain_entry.wesl");
-        let color_layer_shader = load_embedded_asset!(app, "native_color_layer_entry.wesl");
-        let three_layer_shader = load_embedded_asset!(app, "native_three_layer_entry.wesl");
-        let variants_shader = load_embedded_asset!(app, "native_variants_entry.wesl");
-        let unlit_shader = load_embedded_asset!(app, "native_unlit_entry.wesl");
-        let ember_shader = load_embedded_asset!(app, "native_ember_entry.wesl");
+        let pipeline = NativePipeline::new(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -1264,16 +1345,7 @@ impl Plugin for NativeWorldPlugin {
             .world_mut()
             .register_required_components::<NativeWorldObject, NativeObjectOffset>();
         render_app
-            .insert_resource(NativePipeline::new(
-                shader,
-                layer_shader,
-                plain_shader,
-                color_layer_shader,
-                three_layer_shader,
-                variants_shader,
-                unlit_shader,
-                ember_shader,
-            ))
+            .insert_resource(pipeline)
             .insert_resource(GpuPreprocessingSupport {
                 max_supported_mode: GpuPreprocessingMode::None,
             })
@@ -1314,25 +1386,16 @@ pub(crate) struct NativePipeline {
 }
 
 impl NativePipeline {
-    fn new(
-        shader: Handle<Shader>,
-        layer_shader: Handle<Shader>,
-        plain_shader: Handle<Shader>,
-        color_layer_shader: Handle<Shader>,
-        three_layer_shader: Handle<Shader>,
-        variants_shader: Handle<Shader>,
-        unlit_shader: Handle<Shader>,
-        ember_shader: Handle<Shader>,
-    ) -> Self {
+    fn new(app: &mut App) -> Self {
         Self {
-            shader,
-            layer_shader,
-            plain_shader,
-            color_layer_shader,
-            three_layer_shader,
-            variants_shader,
-            unlit_shader,
-            ember_shader,
+            shader: shader_entry!(app, "native_entry.wesl"),
+            layer_shader: shader_entry!(app, "native_layer_entry.wesl"),
+            plain_shader: shader_entry!(app, "native_plain_entry.wesl"),
+            color_layer_shader: shader_entry!(app, "native_color_layer_entry.wesl"),
+            three_layer_shader: shader_entry!(app, "native_three_layer_entry.wesl"),
+            variants_shader: shader_entry!(app, "native_variants_entry.wesl"),
+            unlit_shader: shader_entry!(app, "native_unlit_entry.wesl"),
+            ember_shader: shader_entry!(app, "native_ember_entry.wesl"),
             scene_layout: super::projectors::layout(
                 "native world scene",
                 &BindGroupLayoutEntries::single(
@@ -1365,279 +1428,108 @@ impl SpecializedRenderPipeline for NativePipeline {
     type Key = NativePipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let mut vertex_layout = VertexBufferLayout {
-            array_stride: 36,
-            step_mode: VertexStepMode::Vertex,
-            attributes: vec![
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Unorm8x4,
-                    offset: 16,
-                    shader_location: 1,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float16x2,
-                    offset: 20,
-                    shader_location: 2,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Unorm10_10_10_2,
-                    offset: 24,
-                    shader_location: 3,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Unorm10_10_10_2,
-                    offset: 28,
-                    shader_location: 4,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Unorm16x2,
-                    offset: 32,
-                    shader_location: 5,
-                },
-            ],
-        };
-        if key.vertex_stride == 44 {
-            vertex_layout.array_stride = 44;
-            vertex_layout.attributes[2].format = VertexFormat::Float32x2;
-            vertex_layout.attributes[3].offset = 28;
-            vertex_layout.attributes[4].offset = 32;
-            vertex_layout.attributes[5].offset = 36;
-            vertex_layout.attributes[5].format = VertexFormat::Float32x2;
-        } else {
-            assert_eq!(key.vertex_stride, 36, "Original world vertex layout");
-        }
-        if matches!(
-            key.family,
-            NativeWorldFamily::GeometricGloss
-                | NativeWorldFamily::GeometricDiffuse
-                | NativeWorldFamily::GeometricSpecular
-                | NativeWorldFamily::GeometricLayered
-        ) {
-            vertex_layout
-                .attributes
-                .retain(|attribute| attribute.shader_location != 4);
-            vertex_layout.attributes[0].format = VertexFormat::Float32x3;
-        }
-        if matches!(
-            key.family,
-            NativeWorldFamily::UnlitReplace
-                | NativeWorldFamily::UnlitAdd
-                | NativeWorldFamily::UnlitDecalAdd
-                | NativeWorldFamily::UnlitDecalMultiply
-        ) {
-            vertex_layout
-                .attributes
-                .retain(|attribute| attribute.shader_location <= 2);
-            vertex_layout.attributes[0].format = VertexFormat::Float32x3;
-        }
-        let mut buffers = vec![vertex_layout];
-        if let NativeWorldFamily::Map(layout) = key.family {
-            buffers.extend(layout.auxiliary());
-        } else if let Some(stride) = key.family.auxiliary_stride() {
-            let mut attributes = vec![VertexAttribute {
-                format: if stride == 16
-                    || stride == 12
-                    || matches!(
-                        key.family,
-                        NativeWorldFamily::DiffuseDoubleMultiply
-                            | NativeWorldFamily::ColorDoubleBlend
-                            | NativeWorldFamily::ColorAddMultiply
-                    ) {
-                    VertexFormat::Float16x4
-                } else {
-                    VertexFormat::Float16x2
-                },
-                offset: 0,
-                shader_location: 6,
-            }];
-            if stride == 8
-                && !matches!(
-                    key.family,
-                    NativeWorldFamily::DiffuseDoubleMultiply
-                        | NativeWorldFamily::ColorDoubleBlend
-                        | NativeWorldFamily::ColorAddMultiply
-                )
-            {
-                attributes.push(VertexAttribute {
-                    format: VertexFormat::Unorm8x4,
-                    offset: 4,
-                    shader_location: 7,
-                });
-            }
-            if stride == 12 {
-                attributes.push(VertexAttribute {
-                    format: VertexFormat::Unorm8x4,
-                    offset: 8,
-                    shader_location: 7,
-                });
-            }
-            if stride == 16 {
-                attributes.extend([
-                    VertexAttribute {
-                        format: if key.family == NativeWorldFamily::FourLayerRevealAddMultiply {
-                            VertexFormat::Float16x2
-                        } else {
-                            VertexFormat::Unorm8x4
-                        },
-                        offset: 8,
-                        shader_location: 7,
-                    },
-                    VertexAttribute {
-                        format: VertexFormat::Unorm8x4,
-                        offset: 12,
-                        shader_location: 8,
-                    },
-                ]);
-            }
-            buffers.push(VertexBufferLayout {
-                array_stride: stride,
-                step_mode: VertexStepMode::Vertex,
-                attributes,
-            });
-        }
+        use NativeWorldFamily::*;
+        let buffers = key.family.vertex_buffers(key.vertex_stride);
         let (shader, vertex) = match key.family {
-            NativeWorldFamily::Map(_) => (key.map_shader.as_ref().expect("BSP shader"), "vertex"),
-            NativeWorldFamily::Ember => (&self.ember_shader, "vertex"),
-            NativeWorldFamily::FourLayerRevealAddMultiply => {
-                (&self.variants_shader, "vertex_four_layer")
-            }
-            NativeWorldFamily::ColorDoubleBlend | NativeWorldFamily::ColorAddMultiply => {
-                (&self.variants_shader, "vertex_color_overlays")
-            }
-            NativeWorldFamily::DiffuseLayerMultiply | NativeWorldFamily::DiffuseRevealMultiply => {
+            Map(_) => (key.map_shader.as_ref().expect("BSP shader"), "vertex"),
+            Ember => (&self.ember_shader, "vertex"),
+            FourLayerRevealAddMultiply => (&self.variants_shader, "vertex_four_layer"),
+            ColorDoubleBlend | ColorAddMultiply => (&self.variants_shader, "vertex_color_overlays"),
+            DiffuseLayerMultiply | DiffuseRevealMultiply => {
                 (&self.variants_shader, "vertex_diffuse_three")
             }
-            NativeWorldFamily::Lava => (&self.unlit_shader, "vertex_lava"),
-            NativeWorldFamily::Wallbuy => (&self.unlit_shader, "vertex_wallbuy"),
-            NativeWorldFamily::UnlitDecalAdd => (&self.unlit_shader, "vertex_no_fog"),
-            NativeWorldFamily::UnlitReplace
-            | NativeWorldFamily::UnlitAdd
-            | NativeWorldFamily::UnlitDecalMultiply => (&self.unlit_shader, "vertex_fog"),
-            NativeWorldFamily::GeometricDiffuse => (&self.plain_shader, "vertex_geometric_diffuse"),
-            NativeWorldFamily::Lightmapped => (&self.shader, "vertex"),
-            NativeWorldFamily::Diffuse | NativeWorldFamily::RevealDiffuse => {
-                (&self.plain_shader, "vertex_diffuse")
+            Lava => (&self.unlit_shader, "vertex_lava"),
+            Wallbuy => (&self.unlit_shader, "vertex_wallbuy"),
+            UnlitDecalAdd => (&self.unlit_shader, "vertex_no_fog"),
+            UnlitReplace | UnlitAdd | UnlitDecalMultiply => (&self.unlit_shader, "vertex_fog"),
+            GeometricDiffuse => (&self.plain_shader, "vertex_geometric_diffuse"),
+            Lightmapped => (&self.shader, "vertex"),
+            Diffuse | RevealDiffuse => (&self.plain_shader, "vertex_diffuse"),
+            NormalSpecular | RevealNormalSpecular => (&self.plain_shader, "vertex_specular"),
+            GeometricGloss | GeometricSpecular => (&self.plain_shader, "vertex_geometric_specular"),
+            ColorMultiply | ColorBlend | ColorAdd => (&self.color_layer_shader, "vertex"),
+            LayerSelected | Layered | RevealLayered | SpecularLayered | RevealSpecularLayered => {
+                (&self.layer_shader, "vertex")
             }
-            NativeWorldFamily::NormalSpecular | NativeWorldFamily::RevealNormalSpecular => {
-                (&self.plain_shader, "vertex_specular")
-            }
-            NativeWorldFamily::GeometricGloss | NativeWorldFamily::GeometricSpecular => {
-                (&self.plain_shader, "vertex_geometric_specular")
-            }
-            NativeWorldFamily::ColorMultiply
-            | NativeWorldFamily::ColorBlend
-            | NativeWorldFamily::ColorAdd => (&self.color_layer_shader, "vertex"),
-            NativeWorldFamily::LayerSelected
-            | NativeWorldFamily::Layered
-            | NativeWorldFamily::RevealLayered
-            | NativeWorldFamily::SpecularLayered
-            | NativeWorldFamily::RevealSpecularLayered => (&self.layer_shader, "vertex"),
-            NativeWorldFamily::ThreeLayerReveal | NativeWorldFamily::ThreeLayerDoubleReveal => {
-                (&self.three_layer_shader, "vertex")
-            }
-            NativeWorldFamily::BaseSpecularLayered
-            | NativeWorldFamily::BaseSpecularRevealLayered
-            | NativeWorldFamily::NoBaseGlossRevealLayered => {
+            ThreeLayerReveal | ThreeLayerDoubleReveal => (&self.three_layer_shader, "vertex"),
+            BaseSpecularLayered | BaseSpecularRevealLayered | NoBaseGlossRevealLayered => {
                 (&self.variants_shader, "vertex_layer")
             }
-            NativeWorldFamily::LayerAdd
-            | NativeWorldFamily::RevealAdd
-            | NativeWorldFamily::RevealMultiply
-            | NativeWorldFamily::ColorThreeLayerNormal
-            | NativeWorldFamily::ColorThreeLayerSpecular
-            | NativeWorldFamily::ColorThreeLayerReveal => {
-                (&self.variants_shader, "vertex_color_three")
-            }
-            NativeWorldFamily::ThreeLayerRetainedSpecular
-            | NativeWorldFamily::ThreeLayerNormals
-            | NativeWorldFamily::BaseSpecularThreeLayerReveal
-            | NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal => {
-                (&self.variants_shader, "vertex_three")
-            }
-            NativeWorldFamily::DiffuseLayered | NativeWorldFamily::DiffuseRevealLayered => {
+            LayerAdd
+            | RevealAdd
+            | RevealMultiply
+            | ColorThreeLayerNormal
+            | ColorThreeLayerSpecular
+            | ColorThreeLayerReveal => (&self.variants_shader, "vertex_color_three"),
+            ThreeLayerRetainedSpecular
+            | ThreeLayerNormals
+            | BaseSpecularThreeLayerReveal
+            | BaseSpecularThreeLayerDoubleReveal => (&self.variants_shader, "vertex_three"),
+            DiffuseLayered | DiffuseRevealLayered => {
                 (&self.variants_shader, "vertex_diffuse_layer")
             }
-            NativeWorldFamily::DiffuseDoubleMultiply => {
-                (&self.variants_shader, "vertex_diffuse_double_color")
-            }
-            NativeWorldFamily::DiffuseColorMultiply => {
-                (&self.variants_shader, "vertex_diffuse_color")
-            }
-            NativeWorldFamily::GeometricLayered => {
-                (&self.variants_shader, "vertex_geometric_layer")
-            }
+            DiffuseDoubleMultiply => (&self.variants_shader, "vertex_diffuse_double_color"),
+            DiffuseColorMultiply => (&self.variants_shader, "vertex_diffuse_color"),
+            GeometricLayered => (&self.variants_shader, "vertex_geometric_layer"),
         };
+        let blend = key.state.blend.is_some();
+        let cutout = key.state.alpha_cutoff == 128;
         let fragment = match key.family {
-            NativeWorldFamily::Map(_) => "fragment",
-            NativeWorldFamily::FourLayerRevealAddMultiply => "fragment_four_layer",
-            NativeWorldFamily::LayerSelected => "fragment_selected",
-            NativeWorldFamily::ColorDoubleBlend => "fragment_color_double_blend",
-            NativeWorldFamily::ColorAddMultiply => "fragment_color_add_multiply",
-            NativeWorldFamily::Ember => "fragment",
-            NativeWorldFamily::Lava => "fragment_lava",
-            NativeWorldFamily::Wallbuy => "fragment_wallbuy",
-            NativeWorldFamily::UnlitReplace => "fragment_replace",
-            NativeWorldFamily::UnlitAdd => "fragment_add",
-            NativeWorldFamily::UnlitDecalAdd => "fragment_decal_add",
-            NativeWorldFamily::UnlitDecalMultiply => "fragment_decal_multiply",
-            NativeWorldFamily::GeometricGloss => "fragment_geometric_gloss",
-            NativeWorldFamily::GeometricDiffuse => "fragment_geometric_diffuse",
-            NativeWorldFamily::Lightmapped
-            | NativeWorldFamily::Layered
-            | NativeWorldFamily::ThreeLayerReveal => "fragment",
-            NativeWorldFamily::Diffuse => "fragment_diffuse",
-            NativeWorldFamily::RevealDiffuse => "fragment_diffuse_reveal",
-            NativeWorldFamily::NormalSpecular => "fragment_specular",
-            NativeWorldFamily::RevealNormalSpecular => "fragment_specular_reveal",
-            NativeWorldFamily::GeometricSpecular => "fragment_geometric_specular",
-            NativeWorldFamily::DiffuseDoubleMultiply => "fragment_diffuse_double_multiply",
-            NativeWorldFamily::DiffuseColorMultiply => "fragment_diffuse_multiply",
-            NativeWorldFamily::ColorMultiply => "fragment_multiply",
-            NativeWorldFamily::ColorBlend => "fragment_blend",
-            NativeWorldFamily::ColorAdd => "fragment_add",
-            NativeWorldFamily::ThreeLayerDoubleReveal => "fragment_double_reveal",
-            NativeWorldFamily::RevealLayered => "fragment_reveal",
-            NativeWorldFamily::SpecularLayered => "fragment_specular",
-            NativeWorldFamily::RevealSpecularLayered => "fragment_reveal_specular",
-            NativeWorldFamily::BaseSpecularLayered => "fragment_base_specular_layer",
-            NativeWorldFamily::BaseSpecularRevealLayered => "fragment_base_specular_reveal_layer",
-            NativeWorldFamily::ColorThreeLayerReveal => "fragment_color_three_reveal",
-            NativeWorldFamily::ColorThreeLayerSpecular => "fragment_color_three_specular",
-            NativeWorldFamily::DiffuseLayerMultiply => "fragment_diffuse_layer_multiply",
-            NativeWorldFamily::DiffuseRevealMultiply => "fragment_diffuse_reveal_multiply",
-            NativeWorldFamily::ThreeLayerRetainedSpecular => "fragment_retained_specular",
-            NativeWorldFamily::ThreeLayerNormals => "fragment_three_normals",
-            NativeWorldFamily::LayerAdd => "fragment_layer_add",
-            NativeWorldFamily::RevealAdd => "fragment_reveal_add",
-            NativeWorldFamily::RevealMultiply => "fragment_reveal_multiply",
-            NativeWorldFamily::ColorThreeLayerNormal => "fragment_color_three_normal",
-            NativeWorldFamily::BaseSpecularThreeLayerReveal => {
-                "fragment_base_specular_three_layer_reveal"
-            }
-            NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal => {
+            Diffuse if blend => "fragment_diffuse_blend",
+            NormalSpecular if blend => "fragment_specular_blend",
+            GeometricDiffuse if blend => "fragment_geometric_diffuse_blend",
+            GeometricSpecular if blend => "fragment_geometric_specular_blend",
+            Diffuse if cutout => "fragment_diffuse_cutout",
+            NormalSpecular if cutout => "fragment_specular_cutout",
+            Map(_) => "fragment",
+            FourLayerRevealAddMultiply => "fragment_four_layer",
+            LayerSelected => "fragment_selected",
+            ColorDoubleBlend => "fragment_color_double_blend",
+            ColorAddMultiply => "fragment_color_add_multiply",
+            Ember => "fragment",
+            Lava => "fragment_lava",
+            Wallbuy => "fragment_wallbuy",
+            UnlitReplace => "fragment_replace",
+            UnlitAdd => "fragment_add",
+            UnlitDecalAdd => "fragment_decal_add",
+            UnlitDecalMultiply => "fragment_decal_multiply",
+            GeometricGloss => "fragment_geometric_gloss",
+            GeometricDiffuse => "fragment_geometric_diffuse",
+            Lightmapped | Layered | ThreeLayerReveal => "fragment",
+            Diffuse => "fragment_diffuse",
+            RevealDiffuse => "fragment_diffuse_reveal",
+            NormalSpecular => "fragment_specular",
+            RevealNormalSpecular => "fragment_specular_reveal",
+            GeometricSpecular => "fragment_geometric_specular",
+            DiffuseDoubleMultiply => "fragment_diffuse_double_multiply",
+            DiffuseColorMultiply => "fragment_diffuse_multiply",
+            ColorMultiply => "fragment_multiply",
+            ColorBlend => "fragment_blend",
+            ColorAdd => "fragment_add",
+            ThreeLayerDoubleReveal => "fragment_double_reveal",
+            RevealLayered => "fragment_reveal",
+            SpecularLayered => "fragment_specular",
+            RevealSpecularLayered => "fragment_reveal_specular",
+            BaseSpecularLayered => "fragment_base_specular_layer",
+            BaseSpecularRevealLayered => "fragment_base_specular_reveal_layer",
+            ColorThreeLayerReveal => "fragment_color_three_reveal",
+            ColorThreeLayerSpecular => "fragment_color_three_specular",
+            DiffuseLayerMultiply => "fragment_diffuse_layer_multiply",
+            DiffuseRevealMultiply => "fragment_diffuse_reveal_multiply",
+            ThreeLayerRetainedSpecular => "fragment_retained_specular",
+            ThreeLayerNormals => "fragment_three_normals",
+            LayerAdd => "fragment_layer_add",
+            RevealAdd => "fragment_reveal_add",
+            RevealMultiply => "fragment_reveal_multiply",
+            ColorThreeLayerNormal => "fragment_color_three_normal",
+            BaseSpecularThreeLayerReveal => "fragment_base_specular_three_layer_reveal",
+            BaseSpecularThreeLayerDoubleReveal => {
                 "fragment_base_specular_three_layer_double_reveal"
             }
-            NativeWorldFamily::DiffuseLayered => "fragment_diffuse_layer",
-            NativeWorldFamily::DiffuseRevealLayered => "fragment_diffuse_reveal_layer",
-            NativeWorldFamily::NoBaseGlossRevealLayered => "fragment_no_base_gloss_reveal_layer",
-            NativeWorldFamily::GeometricLayered => "fragment_geometric_layer",
-        };
-        let fragment = match (key.family, key.state.alpha_cutoff == 128) {
-            (NativeWorldFamily::Diffuse, true) => "fragment_diffuse_cutout",
-            (NativeWorldFamily::NormalSpecular, true) => "fragment_specular_cutout",
-            _ => fragment,
-        };
-        let fragment = match (key.family, key.state.blend.is_some()) {
-            (NativeWorldFamily::Diffuse, true) => "fragment_diffuse_blend",
-            (NativeWorldFamily::NormalSpecular, true) => "fragment_specular_blend",
-            (NativeWorldFamily::GeometricDiffuse, true) => "fragment_geometric_diffuse_blend",
-            (NativeWorldFamily::GeometricSpecular, true) => "fragment_geometric_specular_blend",
-            _ => fragment,
+            DiffuseLayered => "fragment_diffuse_layer",
+            DiffuseRevealLayered => "fragment_diffuse_reveal_layer",
+            NoBaseGlossRevealLayered => "fragment_no_base_gloss_reveal_layer",
+            GeometricLayered => "fragment_geometric_layer",
         };
         RenderPipelineDescriptor {
             label: Some("T6 lightmapped world".into()),
@@ -1663,24 +1555,7 @@ impl SpecializedRenderPipeline for NativePipeline {
                 key.hybrid,
                 key.state.depth_write,
             )),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                front_face: key.state.front_face,
-                cull_mode: key.state.cull_mode,
-                ..default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: super::frame::NATIVE_DEPTH_FORMAT,
-                depth_write_enabled: Some(key.state.depth_write),
-                depth_compare: Some(key.state.depth_compare),
-                stencil: default(),
-                bias: key.state.depth_bias(),
-            }),
-            multisample: MultisampleState {
-                count: key.samples,
-                ..default()
-            },
-            ..default()
+            ..key.state.raster_pipeline(key.samples)
         }
     }
 }

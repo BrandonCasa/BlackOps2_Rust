@@ -112,11 +112,11 @@ impl MaterialDefinition {
         Ok(SonarMaterial {
             program,
             constant: Vec4::new(emissive.x, detail.x, 0., 0.),
-            textures: vec![
+            textures: Some(Box::new([
                 source.hashed_texture(server, "Thermal_Map", "colorMap")?,
                 source.hashed_texture(server, "Normal_Map", "normalMap")?,
                 source.hashed_texture(server, "Thermal_Gradient", "colorMap")?,
-            ],
+            ])),
             state: source.state_bits_for(3, "disabled")?,
         })
     }
@@ -285,10 +285,6 @@ impl MaterialDefinition {
                 ));
             }
             let state = self.lit_state()?;
-            let (normal_map00, normal_sampler00) =
-                self.hashed_texture(server, "normalMap00", "normalMap")?;
-            let (normal_map01, normal_sampler01) =
-                self.hashed_texture(server, "normalMap01", "normalMap")?;
             Ok((
                 NativeWaterMaterial {
                     constants: NativeWaterConstants {
@@ -302,14 +298,12 @@ impl MaterialDefinition {
                         color_s: self.constant("waterColorS")?,
                         normal_scale: self.hashed_constant("waterNormalScale")?,
                     },
-                    normal_map00,
-                    normal_sampler00,
-                    normal_map01,
-                    normal_sampler01,
-                    lightmap_secondary: lightmap,
-                    lightmap_sampler: code_sampler(MipmapFilterMode::Nearest),
-                    reflection_probe: probe,
-                    reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                    textures: [
+                        self.hashed_texture(server, "normalMap00", "normalMap")?,
+                        self.hashed_texture(server, "normalMap01", "normalMap")?,
+                        directional(lightmap),
+                        reflection(probe),
+                    ],
                 },
                 state,
             ))

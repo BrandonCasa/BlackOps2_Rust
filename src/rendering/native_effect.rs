@@ -1,6 +1,6 @@
 use super::native::NativeWorldScene;
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
+    asset::RenderAssetUsages,
     camera::visibility::{self, VisibilityClass},
     core_pipeline::core_3d::{Transparent3d, TransparentSortingInfo3d},
     ecs::{
@@ -379,12 +379,9 @@ impl Plugin for NativeEffectPlugin {
             ));
         load_shader_library!(app, "native_fx.wesl");
         load_shader_library!(app, "native_cloud.wesl");
-        embedded_asset!(app, "native_fx_entry.wesl");
-        let shader = load_embedded_asset!(app, "native_fx_entry.wesl");
-        embedded_asset!(app, "native_cloud_entry.wesl");
-        let cloud_shader = load_embedded_asset!(app, "native_cloud_entry.wesl");
-        embedded_asset!(app, "native_fx_source.wesl");
-        let source_shader = load_embedded_asset!(app, "native_fx_source.wesl");
+        let shader = shader_entry!(app, "native_fx_entry.wesl");
+        let cloud_shader = shader_entry!(app, "native_cloud_entry.wesl");
+        let source_shader = shader_entry!(app, "native_fx_source.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

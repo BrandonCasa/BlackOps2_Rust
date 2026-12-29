@@ -456,7 +456,7 @@ impl LoadedWorld {
                     probes[surface.reflection_probe_index].clone(),
                 ) {
                     Ok((material, state)) => {
-                        for image in material.images() {
+                        for (image, _) in &material.textures {
                             images.entry(image.id()).or_insert_with(|| image.clone());
                         }
                         bound_water.insert(key, (water_materials.add(material), state));
