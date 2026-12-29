@@ -282,6 +282,89 @@ impl Default for LightGrid {
     }
 }
 
+impl Light {
+    fn grid_rows(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
+        let pos = self.position_radius.xz();
+        let radius = self.position_radius.w;
+        let cell = |p: Vec2| {
+            (p / 8. + Vec2::splat(32.))
+                .clamp(Vec2::ZERO, Vec2::splat((GRID_SIDE - 1) as f32))
+                .as_uvec2()
+        };
+        let (lo, hi) = if self.projector.y > 0. {
+            // The source far plane is axial. Bound the apex and projected
+            // base, including corners outside a sphere of the same radius.
+            let outer = self.direction_outer.w;
+            let tangent = (1. - outer * outer).max(0.).sqrt() / outer.max(1e-6);
+            let aperture = self.projector.yw();
+            let extent = if self.rgb_inner.w.round() == 100. {
+                aperture.max_element()
+            } else {
+                aperture.length()
+            };
+            let axis = self.direction_outer.xz();
+            let base = pos + axis * radius;
+            let width = (Vec2::ONE - axis * axis).max(Vec2::ZERO).map(f32::sqrt)
+                * (radius * tangent * extent);
+            (cell(pos.min(base - width)), cell(pos.max(base + width)))
+        } else {
+            (cell(pos - radius), cell(pos + radius))
+        };
+        (lo.y..=hi.y).map(move |y| {
+            let base = y as usize * GRID_SIDE;
+            base + lo.x as usize..base + hi.x as usize + 1
+        })
+    }
+}
+
+impl LightGrid {
+    fn rebuild(&mut self, fixed: &[Light], fx: &[Light], limit: u64) -> bool {
+        self.cells.fill(UVec2::ZERO);
+        let lights = fixed.iter().chain(fx);
+        // Count before allocating. A large projector can cover every cell,
+        // and a device may support much less storage than the host.
+        let capacity = (limit.saturating_sub(self.cells.size().get()) / Light::min_size().get())
+            .min(u32::MAX as u64);
+        let mut count = 0;
+        for light in lights.clone() {
+            for row in light.grid_rows() {
+                count += row.len();
+                if count as u64 > capacity {
+                    self.cells.fill(UVec2::ZERO);
+                    self.lights.clear();
+                    self.lights.push(default());
+                    return false;
+                }
+                for cell in &mut self.cells[row] {
+                    cell.y += 1;
+                }
+            }
+        }
+
+        // Each cell gets a contiguous slice in the final GPU buffer. Its
+        // end cursor advances in source order to preserve shadow selection.
+        let mut offset = 0;
+        for cell in &mut self.cells {
+            let len = cell.y;
+            *cell = UVec2::splat(offset);
+            offset += len;
+        }
+        self.lights.resize(count, default());
+        if self.lights.is_empty() {
+            self.lights.push(default());
+        }
+        for light in lights {
+            for row in light.grid_rows() {
+                for cell in &mut self.cells[row] {
+                    self.lights[cell.y as usize] = *light;
+                    cell.y += 1;
+                }
+            }
+        }
+        true
+    }
+}
+
 #[derive(Resource, Default)]
 pub(super) struct Lighting {
     grid: StorageBuffer<LightGrid>,
@@ -458,7 +541,6 @@ fn extract_lights(
     mut output: ResMut<Lighting>,
     mut fixed: Local<FixedLights>,
     mut current: Local<Vec<Light>>,
-    mut cells: Local<Vec<Vec<Light>>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
 ) {
@@ -508,54 +590,12 @@ fn extract_lights(
     if !rebuild && *current == output.previous_fx && output.grid.buffer().is_some() {
         return;
     }
-    cells.resize_with(GRID_COUNT, Vec::new);
-    for &light in fixed.lights.iter().chain(current.iter()) {
-        let pos = light.position_radius.xz();
-        let radius = light.position_radius.w;
-        let cell = |p: Vec2| {
-            (p / 8. + Vec2::splat(32.))
-                .clamp(Vec2::ZERO, Vec2::splat((GRID_SIDE - 1) as f32))
-                .as_uvec2()
-        };
-        let (lo, hi) = if light.projector.y > 0. {
-            // The source far plane is axial. Bound the apex and projected
-            // base, including corners outside a sphere of the same radius.
-            let outer = light.direction_outer.w;
-            let tangent = (1. - outer * outer).max(0.).sqrt() / outer.max(1e-6);
-            let aperture = light.projector.yw();
-            let extent = if light.rgb_inner.w.round() == 100. {
-                aperture.max_element()
-            } else {
-                aperture.length()
-            };
-            let axis = light.direction_outer.xz();
-            let base = pos + axis * radius;
-            let width = (Vec2::ONE - axis * axis).max(Vec2::ZERO).map(f32::sqrt)
-                * (radius * tangent * extent);
-            (cell(pos.min(base - width)), cell(pos.max(base + width)))
-        } else {
-            (cell(pos - radius), cell(pos + radius))
-        };
-        for y in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                cells[GRID_SIDE * y as usize + x as usize].push(light);
-            }
-        }
-    }
-    let grid = output.grid.get_mut();
-    grid.lights.clear();
-    for (range, bin) in grid.cells.iter_mut().zip(cells.iter_mut()) {
-        range.x = grid.lights.len() as u32;
-        grid.lights.append(bin);
-        range.y = grid.lights.len() as u32;
-    }
-    if grid.lights.is_empty() {
-        grid.lights.push(default());
-    }
-    if grid.size().get() > storage_limit(&device.limits()) {
+    if !output
+        .grid
+        .get_mut()
+        .rebuild(&fixed.lights, &current, storage_limit(&device.limits()))
+    {
         warn_once!("Local light grid exceeds the GPU storage binding limit");
-        grid.cells.fill(UVec2::ZERO);
-        grid.lights.truncate(1);
     }
     output.grid.write_buffer(&device, &queue);
     std::mem::swap(&mut *current, &mut output.previous_fx);
@@ -1098,6 +1138,54 @@ mod tests {
     use super::*;
     use crate::native_fx::lighting::Source;
     use crate::rendering::native_water::PrimaryLightDefinition;
+
+    #[test]
+    fn grid_keeps_source_then_fx_order_and_recovers_after_overflow() {
+        let lamp = |id: f32, x: f32| Light {
+            position_radius: Vec4::new(x, 0., 4., 1.),
+            rgb_inner: Vec4::splat(id),
+            ..default()
+        };
+        let fixed = [lamp(1., 8.), lamp(2., 4.)];
+        let fx = [lamp(3., 7.5)];
+        let mut grid = LightGrid::default();
+        let limit = 4096 * 8 + 5 * 80;
+        let i = 32 * GRID_SIDE + 32;
+        for _ in 0..2 {
+            assert!(grid.rebuild(&fixed, &fx, limit));
+            assert_eq!(grid.size().get(), limit);
+            assert_eq!(grid.cells[i], UVec2::new(0, 3));
+            assert_eq!(grid.cells[i + 1], UVec2::new(3, 5));
+            assert!(grid.lights == [fixed[0], fixed[1], fx[0], fixed[0], fx[0]]);
+            assert!(!grid.rebuild(&fixed, &fx, limit - 1));
+            assert!(grid.cells.iter().all(|v| *v == UVec2::ZERO));
+            assert_eq!(grid.lights.len(), 1);
+        }
+        assert!(grid.rebuild(&[], &[], limit));
+        assert_eq!(grid.size(), LightGrid::min_size());
+    }
+
+    #[test]
+    fn grid_covers_wide_projector_corners_and_clamps_far_lamps() {
+        let spot = Light {
+            position_radius: Vec4::new(0., 0., 0., 8.),
+            projector: Vec4::ONE,
+            direction_outer: Vec3::Z.extend(0.5),
+            ..default()
+        };
+        let far = Light {
+            position_radius: Vec4::new(500., 0., 500., 1.),
+            ..default()
+        };
+        let mut grid = LightGrid::default();
+        assert!(grid.rebuild(&[spot, far], &[], 128 << 10));
+        let corner = grid.cells[33 * GRID_SIDE + 34];
+        assert_eq!(corner.y - corner.x, 1);
+        assert!(grid.lights[corner.x as usize] == spot);
+        let edge = grid.cells[GRID_COUNT - 1];
+        assert_eq!(edge.y - edge.x, 1);
+        assert!(grid.lights[edge.x as usize] == far);
+    }
 
     #[test]
     fn offset_spot_is_used_once_and_tracks_the_lantern_glass() {
