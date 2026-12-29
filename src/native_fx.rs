@@ -1606,7 +1606,7 @@ fn animate(
             }
             continue;
         }
-        let (updated_bounds, index_count) = if e.kind == 5 {
+        let geometry = if e.kind == 5 {
             let start = p.trail_start.expect("trail start recorded at birth");
             geometry::trail(
                 e.trail.as_ref().expect("trail source validated at birth"),
@@ -1662,13 +1662,19 @@ fn animate(
                 draw.geometry = EffectSource::Sprite(vertices);
                 (bounds, 6)
             })
-        }
-        .unwrap_or_else(|error| {
-            panic!(
-                "Original FX {} element {}: {error}",
-                emitter.name, p.element
-            )
-        });
+        };
+        let (updated_bounds, index_count) = match geometry {
+            Ok(draw) => draw,
+            Err(error) => {
+                error_once!(
+                    "Original FX {} element {}: {error}",
+                    emitter.name,
+                    p.element
+                );
+                commands.entity(entity).try_despawn();
+                continue;
+            }
+        };
         draw.index_count = index_count;
         draw.sort_center = pose.translation;
         if let Some(mut bounds) = bounds {

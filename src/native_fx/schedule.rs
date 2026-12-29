@@ -137,10 +137,14 @@ impl ElementSchedule {
         let (distance, step) = (f64::from(distance), f64::from(step));
         let total = self.trail_remainder + distance;
         let count = (total / step).floor();
-        assert!(
-            count <= f64::from(u32::MAX),
-            "Invalid FX trail split distance"
-        );
+        // A teleport or corrupt split size can imply billions of births in
+        // one update. Break the ribbon at an unrepresentable Uint16 span.
+        if count > f64::from(u16::MAX) {
+            warn_once!("FX trail movement exceeds a Uint16 strip");
+            self.trail_start = None;
+            self.trail_remainder = 0.;
+            return;
+        }
         for index in 1..=count as u32 {
             let along = f64::from(index) * step - self.trail_remainder;
             births.push(now - delta + delta * (along / distance));
@@ -293,5 +297,12 @@ mod tests {
             state.trail_births(32., 4., distance, step, true, &mut births);
         }
         assert_eq!(births, [24., 28.]);
+        state.trail_start = Some(Vec3::ZERO);
+        state.trail_births(40., 8., f32::MAX, 0.5, false, &mut births);
+        assert_eq!(births, [24., 28.]);
+        assert!(state.trail_start.is_none());
+        assert_eq!(state.trail_remainder, 0.);
+        state.trail_births(48., 8., 1., 1., true, &mut births);
+        assert_eq!(births, [24., 28., 48.]);
     }
 }
