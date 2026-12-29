@@ -14,14 +14,7 @@ use std::sync::OnceLock;
 pub(super) struct Program {
     pub layout: Layout,
     pub textures: Vec<String>,
-    pub constants: Vec<Vec<Constant>>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Constant {
-    pub name: String,
-    pub offset: usize,
-    pub width: usize,
+    pub constants: Vec<Vec<super::material::ConstantBinding>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]

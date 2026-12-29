@@ -1,13 +1,14 @@
+mod bindings;
+mod state;
+pub(crate) use bindings::{ConstantBinding, ConstantDefinition, Slot, TextureDefinition};
+
 use std::path::{Path, PathBuf};
 
 use bevy::{
     asset::{AssetPath, RenderAssetUsages},
     image::ImageLoaderSettings,
     prelude::*,
-    render::render_resource::{
-        AddressMode, BlendComponent, BlendFactor, BlendOperation, BlendState, ColorWrites,
-        CompareFunction, Face, FilterMode, FrontFace, MipmapFilterMode, SamplerDescriptor,
-    },
+    render::render_resource::{AddressMode, FilterMode, MipmapFilterMode, SamplerDescriptor},
 };
 use serde::Deserialize;
 
@@ -44,7 +45,7 @@ pub(crate) struct MaterialDefinition {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StateDefinition {
+pub(crate) struct StateDefinition {
     src_blend_rgb: String,
     dst_blend_rgb: String,
     src_blend_alpha: String,
@@ -61,34 +62,6 @@ struct StateDefinition {
     polygon_offset: String,
     stencil_front: Option<serde_json::Value>,
     stencil_back: Option<serde_json::Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TextureDefinition {
-    name: Option<String>,
-    name_hash: Option<u32>,
-    semantic: String,
-    image: String,
-    sampler_state: SamplerDefinition,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SamplerDefinition {
-    clamp_u: bool,
-    clamp_v: bool,
-    clamp_w: bool,
-    filter: String,
-    mip_map: String,
-}
-
-#[derive(Deserialize)]
-struct ConstantDefinition {
-    name: Option<String>,
-    #[serde(rename = "nameHash")]
-    name_hash: Option<u32>,
-    literal: [f32; 4],
 }
 
 impl MaterialDefinition {
@@ -133,15 +106,15 @@ impl MaterialDefinition {
                 ));
             }
         };
-        let emissive = source.constant_hash("Emissive_Amount", 2875883048)?;
-        let detail = source.constant_hash("Detail_Amount", 871442466)?;
+        let emissive = source.hashed_constant("Emissive_Amount")?;
+        let detail = source.hashed_constant("Detail_Amount")?;
         Ok(SonarMaterial {
             program,
             constant: Vec4::new(emissive.x, detail.x, 0., 0.),
             textures: vec![
-                source.texture_key(server, "Thermal_Map", "colorMap", Some(70768136))?,
-                source.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?,
-                source.texture_key(server, "Thermal_Gradient", "colorMap", Some(414530162))?,
+                source.hashed_texture(server, "Thermal_Map", "colorMap")?,
+                source.hashed_texture(server, "Normal_Map", "normalMap")?,
+                source.hashed_texture(server, "Thermal_Gradient", "colorMap")?,
             ],
             state: source.state_bits_for(3, "disabled")?,
         })
@@ -245,42 +218,16 @@ impl MaterialDefinition {
         } else {
             4
         };
-        let alpha = self
-            .state_bits_entry
-            .get(slot)
-            .and_then(|&i| self.state_bits.get(i as usize))
-            .map(|state| state.alpha_test.as_str())
-            .filter(|&alpha| matches!(alpha, "gt0" | "ge128" | "disabled"))
-            .ok_or_else(|| format!("{family} requires a supported alpha test in slot {slot}"))?;
-        let state = self.state_bits_for(slot, alpha)?;
+        let pass = StateDefinition::for_pass(&self.state_bits_entry, &self.state_bits, slot)?;
+        let state = pass.world(&pass.alpha_test)?;
         let mut constants = Constants {
             alpha_test: Vec4::X * f32::from(state.alpha_cutoff),
             ..default()
         };
-        let hash = |name: &str| {
-            name.bytes()
-                .fold(0u32, |h, c| h.wrapping_mul(33) ^ u32::from(c | 32))
-        };
-        for (values, bindings) in constants.values.iter_mut().zip(&program.constants) {
+        for (register, bindings) in constants.values.iter_mut().zip(&program.constants) {
             for binding in bindings {
-                let name = &binding.name;
-                let key = hash(name);
-                let value = self
-                    .constants
-                    .iter()
-                    .find(|c| {
-                        c.name_hash == Some(key)
-                            || c.name
-                                .as_ref()
-                                .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                    })
-                    .ok_or_else(|| format!("Missing {family} shader constant {name}"))?;
-                if !(1..=4).contains(&binding.width) || binding.offset > 4 - binding.width {
-                    return Err(format!("Invalid {family} constant range for {name}"));
-                }
-                for i in 0..binding.width {
-                    values[binding.offset + i] = value.literal[i];
-                }
+                let value = Slot::shader(&binding.name).constant(&self.constants)?;
+                binding.write(std::slice::from_mut(register), value)?;
             }
         }
         let mut textures = Vec::with_capacity(program.textures.len() + usize::from(layout.probe));
@@ -303,21 +250,7 @@ impl MaterialDefinition {
                 textures.push((image, code_sampler(MipmapFilterMode::Nearest)));
                 continue;
             }
-            let key = hash(name);
-            let texture = self
-                .textures
-                .iter()
-                .find(|t| {
-                    t.name_hash == Some(key)
-                        || t.name
-                            .as_ref()
-                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                })
-                .ok_or_else(|| format!("Missing {family} texture {name}"))?;
-            textures.push((
-                image(server, &texture.image),
-                texture.sampler_state.descriptor()?,
-            ));
+            textures.push(Slot::shader(name).texture(&self.textures, server, None)?);
         }
         layout.textures = textures.len() as u8;
         if layout.probe {
@@ -370,7 +303,7 @@ impl MaterialDefinition {
                     _ => NativeModelUnlitProgram::ViewmodelOpaque,
                 };
                 let (color_map, color_sampler) =
-                    self.texture_key(server, "Color_Map", "colorMap", Some(3053961470))?;
+                    self.hashed_texture(server, "Color_Map", "colorMap")?;
                 let alpha = if matches!(
                     program,
                     NativeModelUnlitProgram::ViewmodelSqrtAlpha
@@ -387,7 +320,7 @@ impl MaterialDefinition {
                             color_sampler,
                         },
                         program,
-                        scale_rgb: self.constant_hash("Emissive_Amount", 2875883048)?,
+                        scale_rgb: self.hashed_constant("Emissive_Amount")?,
                     },
                     self.state_bits_for(3, alpha)?,
                 ));
@@ -401,11 +334,10 @@ impl MaterialDefinition {
                 return Ok((
                     NativeModelMaterial::Sonar {
                         textures: [
-                            self.texture_key(
+                            Slot::Hashed("StaticNoiseMap", 1231620122).texture(
+                                &self.textures,
                                 server,
-                                "StaticNoiseMap",
-                                "colorMap",
-                                Some(1231620122),
+                                Some("colorMap"),
                             )?,
                             self.texture(server, "Lookup", "colorMap")?,
                         ],
@@ -444,13 +376,13 @@ impl MaterialDefinition {
                                 Vec4::new(
                                     self.constant("EdgeMinDist")?.x,
                                     self.constant("EdgeMaxDist")?.x,
-                                    self.constant_hash("Player_Color_Multiplier", 2216979909)?.x,
-                                    self.constant_hash("Pulse_Lookup_Scale", 1915875877)?.x,
+                                    self.hashed_constant("Player_Color_Multiplier")?.x,
+                                    self.hashed_constant("Pulse_Lookup_Scale")?.x,
                                 ),
                                 Vec4::new(
-                                    self.constant_hash("Player_Lookup_Scale", 476534793)?.x,
-                                    self.constant_hash("Outline_Lookup_Scale", 1235725306)?.x,
-                                    self.constant_hash("Min_Player_Intensity", 857136406)?.x,
+                                    self.hashed_constant("Player_Lookup_Scale")?.x,
+                                    self.hashed_constant("Outline_Lookup_Scale")?.x,
+                                    self.hashed_constant("Min_Player_Intensity")?.x,
                                     0.,
                                 ),
                                 self.constant("PulseColor")?,
@@ -458,10 +390,10 @@ impl MaterialDefinition {
                                     edge.x,
                                     edge.y,
                                     edge.z,
-                                    self.constant_hash("Edge_Color_Multiplier", 693037141)?.x,
+                                    self.hashed_constant("Edge_Color_Multiplier")?.x,
                                 ),
                                 Vec4::new(
-                                    self.constant_hash("Pulse_Color_Multiplier", 1531143913)?.x,
+                                    self.hashed_constant("Pulse_Color_Multiplier")?.x,
                                     0.,
                                     0.,
                                     0.,
@@ -477,29 +409,24 @@ impl MaterialDefinition {
                 let glow = self.constant("Glow_Color")?;
                 return Ok((
                     NativeModelMaterial::Ui3dReticle {
-                        noise: self.texture_key(
-                            server,
-                            "Detail_Map",
-                            "colorMap",
-                            Some(1436567410),
-                        )?,
+                        noise: self.hashed_texture(server, "Detail_Map", "colorMap")?,
                         constants: NativeReticleConstants {
                             source: [
                                 Vec4::new(
                                     glow.x,
                                     glow.y,
                                     glow.z,
-                                    self.constant_hash("Emissive_Amount", 2875883048)?.x,
+                                    self.hashed_constant("Emissive_Amount")?.x,
                                 ),
                                 Vec4::new(
                                     self.constant("Noise_Scale")?.x,
-                                    self.constant_hash("Glow_Falloff", 746727556)?.x,
-                                    self.constant_hash("Color_Map_Noise", 3994589023)?.x,
+                                    self.hashed_constant("Glow_Falloff")?.x,
+                                    self.hashed_constant("Color_Map_Noise")?.x,
                                     0.,
                                 ),
-                                self.constant_hash("Reticle_Color", 701365634)?,
-                                self.constant_hash("Reticle_Alt_Color", 3943878052)?,
-                                self.constant_hash("Glow_Alt_Color", 2900146391)?,
+                                self.hashed_constant("Reticle_Color")?,
+                                self.hashed_constant("Reticle_Alt_Color")?,
+                                self.hashed_constant("Glow_Alt_Color")?,
                             ],
                         },
                     },
@@ -515,7 +442,7 @@ impl MaterialDefinition {
                 use super::native_model::{NativeReticleConstants, NativeReticleProgram};
                 let two = family == "mc_sw4_3d_reticle_dynamic_2colors_5f888f0w";
                 let glow = self.constant("Glow_Color")?;
-                let reticle = self.constant_hash("Reticle_Color", 701365634)?;
+                let reticle = self.hashed_constant("Reticle_Color")?;
                 return Ok((
                     NativeModelMaterial::Reticle {
                         program: if two {
@@ -526,8 +453,8 @@ impl MaterialDefinition {
                             NativeReticleProgram::Dynamic
                         },
                         textures: [
-                            self.texture_key(server, "Detail_Map", "colorMap", Some(1436567410))?,
-                            self.texture_key(server, "Color_Map", "colorMap", Some(3053961470))?,
+                            self.hashed_texture(server, "Detail_Map", "colorMap")?,
+                            self.hashed_texture(server, "Color_Map", "colorMap")?,
                         ],
                         constants: NativeReticleConstants {
                             source: [
@@ -535,13 +462,13 @@ impl MaterialDefinition {
                                     glow.x,
                                     glow.y,
                                     glow.z,
-                                    self.constant_hash("Emissive_Amount", 2875883048)?.x,
+                                    self.hashed_constant("Emissive_Amount")?.x,
                                 ),
                                 Vec4::new(
                                     self.constant("Noise_Scale")?.x,
-                                    self.constant_hash("Color_Map_Scale", 4000797241)?.x,
-                                    self.constant_hash("Glow_Falloff", 746727556)?.x,
-                                    self.constant_hash("Color_Map_Noise", 3994589023)?.x,
+                                    self.hashed_constant("Color_Map_Scale")?.x,
+                                    self.hashed_constant("Glow_Falloff")?.x,
+                                    self.hashed_constant("Color_Map_Noise")?.x,
                                 ),
                                 Vec4::new(
                                     self.constant("Background")?.x,
@@ -550,12 +477,12 @@ impl MaterialDefinition {
                                     reticle.z,
                                 ),
                                 if two {
-                                    self.constant_hash("Reticle_Alt_Color", 3943878052)?
+                                    self.hashed_constant("Reticle_Alt_Color")?
                                 } else {
                                     Vec4::ZERO
                                 },
                                 if two {
-                                    self.constant_hash("Glow_Alt_Color", 2900146391)?
+                                    self.hashed_constant("Glow_Alt_Color")?
                                 } else {
                                     Vec4::ZERO
                                 },
@@ -569,27 +496,17 @@ impl MaterialDefinition {
                 return Ok((
                     NativeModelMaterial::OpticLens {
                         textures: [
-                            self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?,
-                            self.texture_key(server, "Color_Map", "colorMap", Some(3053961470))?,
-                            self.texture_key(
-                                server,
-                                "Specular_Color_Map",
-                                "specularMap",
-                                Some(2940931118),
-                            )?,
-                            self.texture_key(
-                                server,
-                                "Specular_Gloss_Map",
-                                "colorMap",
-                                Some(3548237271),
-                            )?,
+                            self.hashed_texture(server, "Normal_Map", "normalMap")?,
+                            self.hashed_texture(server, "Color_Map", "colorMap")?,
+                            self.hashed_texture(server, "Specular_Color_Map", "specularMap")?,
+                            self.hashed_texture(server, "Specular_Gloss_Map", "colorMap")?,
                         ],
                         probe,
                         probe_sampler: code_sampler(MipmapFilterMode::Linear),
                         controls: Vec4::new(
-                            self.constant_hash("Specular_Amount", 1307013020)?.x,
-                            self.constant_hash("Reflection_Amount", 211931156)?.x,
-                            self.constant_hash("Specular_Decay_Threshold", 994574754)?.x,
+                            self.hashed_constant("Specular_Amount")?.x,
+                            self.hashed_constant("Reflection_Amount")?.x,
+                            self.hashed_constant("Specular_Decay_Threshold")?.x,
                             0.,
                         ),
                     },
@@ -619,8 +536,8 @@ impl MaterialDefinition {
                                 Vec4::new(rotation.x, rotation.y, origin.x, origin.y),
                                 Vec4::new(
                                     self.constant("Layer1Depth")?.x,
-                                    self.constant_hash("Gloss_Amount", 3432544439)?.x,
-                                    self.constant_hash("Reflection_Amount", 211931156)?.x,
+                                    self.hashed_constant("Gloss_Amount")?.x,
+                                    self.hashed_constant("Reflection_Amount")?.x,
                                     0.,
                                 ),
                             ],
@@ -659,14 +576,12 @@ impl MaterialDefinition {
                         source[1].w = source_color_speed.y;
                         let source_hdr_amount = self.constant("hdrAmount")?;
                         source[2].x = source_hdr_amount.x;
-                        let source_distort_amount =
-                            self.constant_hash("DistortAmount", 2693350095)?;
+                        let source_distort_amount = self.hashed_constant("DistortAmount")?;
                         source[2].w = source_distort_amount.x;
                         let source_distortion_scale = self.constant("distortionScale")?;
                         source[3].x = source_distortion_scale.x;
                         source[3].y = source_distortion_scale.y;
-                        let source_distortion_speed =
-                            self.constant_hash("DistortionSpeed", 4084488332)?;
+                        let source_distortion_speed = self.hashed_constant("DistortionSpeed")?;
                         source[3].z = source_distortion_speed.x;
                         source[3].w = source_distortion_speed.y;
                         (
@@ -695,14 +610,12 @@ impl MaterialDefinition {
                         source[2].y = source_falloff_power.x;
                         let source_falloff_boost = self.constant("FalloffBoost")?;
                         source[2].z = source_falloff_boost.x;
-                        let source_distort_amount =
-                            self.constant_hash("DistortAmount", 2693350095)?;
+                        let source_distort_amount = self.hashed_constant("DistortAmount")?;
                         source[2].w = source_distort_amount.x;
                         let source_distortion_scale = self.constant("distortionScale")?;
                         source[3].x = source_distortion_scale.x;
                         source[3].y = source_distortion_scale.y;
-                        let source_distortion_speed =
-                            self.constant_hash("DistortionSpeed", 4084488332)?;
+                        let source_distortion_speed = self.hashed_constant("DistortionSpeed")?;
                         source[3].z = source_distortion_speed.x;
                         source[3].w = source_distortion_speed.y;
                         let source_feather_kill = self.constant("FeatherKill")?;
@@ -713,7 +626,7 @@ impl MaterialDefinition {
                             NativeEffectModelProgram::DistortAlpha,
                             vec![
                                 self.texture(server, "colorMap", "colorMap")?,
-                                self.texture_key(server, "AlphaMap", "colorMap", Some(170923560))?,
+                                self.hashed_texture(server, "AlphaMap", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -773,10 +686,10 @@ impl MaterialDefinition {
                         let source_hdr_amount = self.constant("hdrAmount")?;
                         source[1].x = source_hdr_amount.x;
                         let source_alpha_falloff_power =
-                            self.constant_hash("AlphaFalloffPower", 42483651)?;
+                            self.hashed_constant("AlphaFalloffPower")?;
                         source[1].y = source_alpha_falloff_power.x;
                         let source_alpha_falloff_boost =
-                            self.constant_hash("AlphaFalloffBoost", 68285721)?;
+                            self.hashed_constant("AlphaFalloffBoost")?;
                         source[1].z = source_alpha_falloff_boost.x;
                         let source_color_speed = self.constant("ColorSpeed")?;
                         source[2].x = source_color_speed.x;
@@ -786,15 +699,13 @@ impl MaterialDefinition {
                         source[2].w = source_color_scale.y;
                         let source_fade_factor = self.constant("FadeFactor")?;
                         source[3].x = source_fade_factor.x;
-                        let source_distortion_speed =
-                            self.constant_hash("DistortionSpeed", 4084488332)?;
+                        let source_distortion_speed = self.hashed_constant("DistortionSpeed")?;
                         source[3].y = source_distortion_speed.x;
                         source[3].z = source_distortion_speed.y;
                         let source_distortion_scale = self.constant("distortionScale")?;
                         source[4].x = source_distortion_scale.x;
                         source[4].y = source_distortion_scale.y;
-                        let source_distortion_amount =
-                            self.constant_hash("DistortionAmount", 1260895079)?;
+                        let source_distortion_amount = self.hashed_constant("DistortionAmount")?;
                         source[4].z = source_distortion_amount.x;
                         let source_color_offset = self.constant("ColorOffset")?;
                         source[5].x = source_color_offset.x;
@@ -804,16 +715,14 @@ impl MaterialDefinition {
                         source[6].y = source_color.y;
                         source[6].z = source_color.z;
                         source[6].w = source_color.w;
-                        let source_distortion2_speed =
-                            self.constant_hash("Distortion2Speed", 3544024158)?;
+                        let source_distortion2_speed = self.hashed_constant("Distortion2Speed")?;
                         source[7].x = source_distortion2_speed.x;
                         source[7].y = source_distortion2_speed.y;
-                        let source_distortion2_scale =
-                            self.constant_hash("Distortion2Scale", 3543472193)?;
+                        let source_distortion2_scale = self.hashed_constant("Distortion2Scale")?;
                         source[7].z = source_distortion2_scale.x;
                         source[7].w = source_distortion2_scale.y;
                         let source_distortion2_amount =
-                            self.constant_hash("Distortion2Amount", 1663396853)?;
+                            self.hashed_constant("Distortion2Amount")?;
                         source[8].x = source_distortion2_amount.x;
                         let source_color2_speed = self.constant("Color2Speed")?;
                         source[8].y = source_color2_speed.x;
@@ -835,33 +744,13 @@ impl MaterialDefinition {
                         (
                             NativeEffectModelProgram::ElectricDisc,
                             vec![
-                                self.texture_key(
-                                    server,
-                                    "DistortionMap2",
-                                    "colorMap",
-                                    Some(3897646725),
-                                )?,
+                                self.hashed_texture(server, "DistortionMap2", "colorMap")?,
                                 self.texture(server, "colorMap2", "colorMap")?,
-                                self.texture_key(
-                                    server,
-                                    "DistortionMap",
-                                    "colorMap",
-                                    Some(2981422039),
-                                )?,
+                                self.hashed_texture(server, "DistortionMap", "colorMap")?,
                                 self.texture(server, "colorMap", "colorMap")?,
-                                self.texture_key(server, "AlphaMap", "colorMap", Some(170923560))?,
-                                self.texture_key(
-                                    server,
-                                    "AlphaMap3",
-                                    "colorMap",
-                                    Some(1345510171),
-                                )?,
-                                self.texture_key(
-                                    server,
-                                    "AlphaMap2",
-                                    "colorMap",
-                                    Some(1345510170),
-                                )?,
+                                self.hashed_texture(server, "AlphaMap", "colorMap")?,
+                                self.hashed_texture(server, "AlphaMap3", "colorMap")?,
+                                self.hashed_texture(server, "AlphaMap2", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -935,15 +824,13 @@ impl MaterialDefinition {
                         source[7].y = source_color.y;
                         source[7].z = source_color.z;
                         source[7].w = source_color.w;
-                        let source_distortion_speed =
-                            self.constant_hash("DistortionSpeed", 4084488332)?;
+                        let source_distortion_speed = self.hashed_constant("DistortionSpeed")?;
                         source[8].x = source_distortion_speed.x;
                         source[8].y = source_distortion_speed.y;
                         let source_distortion_scale = self.constant("distortionScale")?;
                         source[8].z = source_distortion_scale.x;
                         source[8].w = source_distortion_scale.y;
-                        let source_distortion_amount =
-                            self.constant_hash("DistortionAmount", 1260895079)?;
+                        let source_distortion_amount = self.hashed_constant("DistortionAmount")?;
                         source[9].x = source_distortion_amount.x;
                         let source_sin_max = self.constant("SinMax")?;
                         source[9].y = source_sin_max.x;
@@ -954,14 +841,12 @@ impl MaterialDefinition {
                         let source_sin_mult = self.constant("SinMult")?;
                         source[10].x = source_sin_mult.x;
                         let source_distortion_amount3 =
-                            self.constant_hash("DistortionAmount3", 2954831988)?;
+                            self.hashed_constant("DistortionAmount3")?;
                         source[10].y = source_distortion_amount3.x;
-                        let source_distortion_speed3 =
-                            self.constant_hash("DistortionSpeed3", 1644128831)?;
+                        let source_distortion_speed3 = self.hashed_constant("DistortionSpeed3")?;
                         source[10].z = source_distortion_speed3.x;
                         source[10].w = source_distortion_speed3.y;
-                        let source_distortion_scale3 =
-                            self.constant_hash("DistortionScale3", 1659407168)?;
+                        let source_distortion_scale3 = self.hashed_constant("DistortionScale3")?;
                         source[11].x = source_distortion_scale3.x;
                         source[11].y = source_distortion_scale3.y;
                         let source_flag_speed = self.constant("FlagSpeed")?;
@@ -970,20 +855,10 @@ impl MaterialDefinition {
                             NativeEffectModelProgram::Portal,
                             vec![
                                 self.texture(server, "Layer4Map", "colorMap")?,
-                                self.texture_key(
-                                    server,
-                                    "DistortionMap3",
-                                    "colorMap",
-                                    Some(3897646724),
-                                )?,
+                                self.hashed_texture(server, "DistortionMap3", "colorMap")?,
                                 self.texture(server, "Layer3Map", "colorMap")?,
                                 self.texture(server, "Layer2Map", "colorMap")?,
-                                self.texture_key(
-                                    server,
-                                    "DistortionMap",
-                                    "colorMap",
-                                    Some(2981422039),
-                                )?,
+                                self.hashed_texture(server, "DistortionMap", "colorMap")?,
                                 self.texture(server, "Layer1Map", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
@@ -1008,18 +883,16 @@ impl MaterialDefinition {
                         source[2].z = source_color.z;
                         source[2].w = source_color.w;
                         let source_alpha_falloff_power =
-                            self.constant_hash("AlphaFalloffPower", 42483651)?;
+                            self.hashed_constant("AlphaFalloffPower")?;
                         source[3].x = source_alpha_falloff_power.x;
                         let source_alpha_falloff_boost =
-                            self.constant_hash("AlphaFalloffBoost", 68285721)?;
+                            self.hashed_constant("AlphaFalloffBoost")?;
                         source[3].y = source_alpha_falloff_boost.x;
                         let source_fade_factor = self.constant("FadeFactor")?;
                         source[3].z = source_fade_factor.x;
-                        let source_distortion_amount =
-                            self.constant_hash("DistortionAmount", 1260895079)?;
+                        let source_distortion_amount = self.hashed_constant("DistortionAmount")?;
                         source[3].w = source_distortion_amount.x;
-                        let source_distortion_speed =
-                            self.constant_hash("DistortionSpeed", 4084488332)?;
+                        let source_distortion_speed = self.hashed_constant("DistortionSpeed")?;
                         source[4].x = source_distortion_speed.x;
                         source[4].y = source_distortion_speed.y;
                         let source_distortion_scale = self.constant("distortionScale")?;
@@ -1034,15 +907,10 @@ impl MaterialDefinition {
                         (
                             NativeEffectModelProgram::SkyPillar,
                             vec![
-                                self.texture_key(
-                                    server,
-                                    "DistortionMap",
-                                    "colorMap",
-                                    Some(2981422039),
-                                )?,
+                                self.hashed_texture(server, "DistortionMap", "colorMap")?,
                                 self.texture(server, "colorMap", "colorMap")?,
-                                self.texture_key(server, "AlphaMap", "colorMap", Some(170923560))?,
-                                self.texture_key(server, "RevealMap", "colorMap", Some(886589909))?,
+                                self.hashed_texture(server, "AlphaMap", "colorMap")?,
+                                self.hashed_texture(server, "RevealMap", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -1052,10 +920,10 @@ impl MaterialDefinition {
                         let source_hdr_amount = self.constant("hdrAmount")?;
                         source[0].x = source_hdr_amount.x;
                         let source_alpha_falloff_power =
-                            self.constant_hash("AlphaFalloffPower", 42483651)?;
+                            self.hashed_constant("AlphaFalloffPower")?;
                         source[0].y = source_alpha_falloff_power.x;
                         let source_alpha_falloff_boost =
-                            self.constant_hash("AlphaFalloffBoost", 68285721)?;
+                            self.hashed_constant("AlphaFalloffBoost")?;
                         source[0].z = source_alpha_falloff_boost.x;
                         let source_fade_factor = self.constant("FadeFactor")?;
                         source[0].w = source_fade_factor.x;
@@ -1064,16 +932,14 @@ impl MaterialDefinition {
                         source[1].y = source_color.y;
                         source[1].z = source_color.z;
                         source[1].w = source_color.w;
-                        let source_distortion2_speed =
-                            self.constant_hash("Distortion2Speed", 3544024158)?;
+                        let source_distortion2_speed = self.hashed_constant("Distortion2Speed")?;
                         source[2].x = source_distortion2_speed.x;
                         source[2].y = source_distortion2_speed.y;
-                        let source_distortion2_scale =
-                            self.constant_hash("Distortion2Scale", 3543472193)?;
+                        let source_distortion2_scale = self.hashed_constant("Distortion2Scale")?;
                         source[2].z = source_distortion2_scale.x;
                         source[2].w = source_distortion2_scale.y;
                         let source_distortion2_amount =
-                            self.constant_hash("Distortion2Amount", 1663396853)?;
+                            self.hashed_constant("Distortion2Amount")?;
                         source[3].x = source_distortion2_amount.x;
                         let source_color2_speed = self.constant("Color2Speed")?;
                         source[3].y = source_color2_speed.x;
@@ -1088,19 +954,9 @@ impl MaterialDefinition {
                         (
                             NativeEffectModelProgram::ElectricSphere,
                             vec![
-                                self.texture_key(
-                                    server,
-                                    "DistortionMap2",
-                                    "colorMap",
-                                    Some(3897646725),
-                                )?,
+                                self.hashed_texture(server, "DistortionMap2", "colorMap")?,
                                 self.texture(server, "colorMap2", "colorMap")?,
-                                self.texture_key(
-                                    server,
-                                    "AlphaMap2",
-                                    "colorMap",
-                                    Some(1345510170),
-                                )?,
+                                self.hashed_texture(server, "AlphaMap2", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -1110,10 +966,10 @@ impl MaterialDefinition {
                         let source_hdr_amount = self.constant("hdrAmount")?;
                         source[0].x = source_hdr_amount.x;
                         let source_alpha_falloff_power =
-                            self.constant_hash("AlphaFalloffPower", 42483651)?;
+                            self.hashed_constant("AlphaFalloffPower")?;
                         source[0].y = source_alpha_falloff_power.x;
                         let source_alpha_falloff_boost =
-                            self.constant_hash("AlphaFalloffBoost", 68285721)?;
+                            self.hashed_constant("AlphaFalloffBoost")?;
                         source[0].z = source_alpha_falloff_boost.x;
                         let source_fade_factor = self.constant("FadeFactor")?;
                         source[0].w = source_fade_factor.x;
@@ -1122,16 +978,14 @@ impl MaterialDefinition {
                         source[1].y = source_color.y;
                         source[1].z = source_color.z;
                         source[1].w = source_color.w;
-                        let source_distortion2_speed =
-                            self.constant_hash("Distortion2Speed", 3544024158)?;
+                        let source_distortion2_speed = self.hashed_constant("Distortion2Speed")?;
                         source[2].x = source_distortion2_speed.x;
                         source[2].y = source_distortion2_speed.y;
-                        let source_distortion2_scale =
-                            self.constant_hash("Distortion2Scale", 3543472193)?;
+                        let source_distortion2_scale = self.hashed_constant("Distortion2Scale")?;
                         source[2].z = source_distortion2_scale.x;
                         source[2].w = source_distortion2_scale.y;
                         let source_distortion2_amount =
-                            self.constant_hash("Distortion2Amount", 1663396853)?;
+                            self.hashed_constant("Distortion2Amount")?;
                         source[3].x = source_distortion2_amount.x;
                         let source_color2_speed = self.constant("Color2Speed")?;
                         source[3].y = source_color2_speed.x;
@@ -1146,19 +1000,9 @@ impl MaterialDefinition {
                         (
                             NativeEffectModelProgram::ElectricSphereAlpha,
                             vec![
-                                self.texture_key(
-                                    server,
-                                    "DistortionMap2",
-                                    "colorMap",
-                                    Some(3897646725),
-                                )?,
+                                self.hashed_texture(server, "DistortionMap2", "colorMap")?,
                                 self.texture(server, "colorMap2", "colorMap")?,
-                                self.texture_key(
-                                    server,
-                                    "AlphaMap2",
-                                    "colorMap",
-                                    Some(1345510170),
-                                )?,
+                                self.hashed_texture(server, "AlphaMap2", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -1174,10 +1018,10 @@ impl MaterialDefinition {
                         let source_hdr_amount = self.constant("hdrAmount")?;
                         source[1].x = source_hdr_amount.x;
                         let source_alpha_falloff_power =
-                            self.constant_hash("AlphaFalloffPower", 42483651)?;
+                            self.hashed_constant("AlphaFalloffPower")?;
                         source[1].y = source_alpha_falloff_power.x;
                         let source_alpha_falloff_boost =
-                            self.constant_hash("AlphaFalloffBoost", 68285721)?;
+                            self.hashed_constant("AlphaFalloffBoost")?;
                         source[1].z = source_alpha_falloff_boost.x;
                         let source_color_speed = self.constant("ColorSpeed")?;
                         source[2].x = source_color_speed.x;
@@ -1195,28 +1039,21 @@ impl MaterialDefinition {
                         let source_normal_height = self.constant("NormalHeight")?;
                         source[4].x = source_normal_height.x;
                         source[4].y = source_normal_height.y;
-                        let source_distortion_speed =
-                            self.constant_hash("DistortionSpeed", 4084488332)?;
+                        let source_distortion_speed = self.hashed_constant("DistortionSpeed")?;
                         source[4].z = source_distortion_speed.x;
                         source[4].w = source_distortion_speed.y;
                         let source_distortion_scale = self.constant("distortionScale")?;
                         source[5].x = source_distortion_scale.x;
                         source[5].y = source_distortion_scale.y;
-                        let source_distortion_amount =
-                            self.constant_hash("DistortionAmount", 1260895079)?;
+                        let source_distortion_amount = self.hashed_constant("DistortionAmount")?;
                         source[5].z = source_distortion_amount.x;
                         (
                             NativeEffectModelProgram::IceBlizzard,
                             vec![
                                 self.texture(server, "normalMap", "normalMap")?,
-                                self.texture_key(
-                                    server,
-                                    "DistortionMap",
-                                    "colorMap",
-                                    Some(2981422039),
-                                )?,
+                                self.hashed_texture(server, "DistortionMap", "colorMap")?,
                                 self.texture(server, "colorMap", "colorMap")?,
-                                self.texture_key(server, "AlphaMap", "colorMap", Some(170923560))?,
+                                self.hashed_texture(server, "AlphaMap", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -1232,10 +1069,10 @@ impl MaterialDefinition {
                         let source_hdr_amount = self.constant("hdrAmount")?;
                         source[1].x = source_hdr_amount.x;
                         let source_alpha_falloff_power =
-                            self.constant_hash("AlphaFalloffPower", 42483651)?;
+                            self.hashed_constant("AlphaFalloffPower")?;
                         source[1].y = source_alpha_falloff_power.x;
                         let source_alpha_falloff_boost =
-                            self.constant_hash("AlphaFalloffBoost", 68285721)?;
+                            self.hashed_constant("AlphaFalloffBoost")?;
                         source[1].z = source_alpha_falloff_boost.x;
                         let source_color_speed = self.constant("ColorSpeed")?;
                         source[2].x = source_color_speed.x;
@@ -1256,7 +1093,7 @@ impl MaterialDefinition {
                             vec![
                                 self.texture(server, "normalMap", "normalMap")?,
                                 self.texture(server, "colorMap", "colorMap")?,
-                                self.texture_key(server, "AlphaMap", "colorMap", Some(170923560))?,
+                                self.hashed_texture(server, "AlphaMap", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -1289,13 +1126,8 @@ impl MaterialDefinition {
                             NativeEffectModelProgram::Tendril,
                             vec![
                                 self.texture(server, "colorMap", "colorMap")?,
-                                self.texture_key(
-                                    server,
-                                    "AlphaMap2",
-                                    "colorMap",
-                                    Some(1345510170),
-                                )?,
-                                self.texture_key(server, "AlphaMap", "colorMap", Some(170923560))?,
+                                self.hashed_texture(server, "AlphaMap2", "colorMap")?,
+                                self.hashed_texture(server, "AlphaMap", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -1305,23 +1137,22 @@ impl MaterialDefinition {
                         let source_water_speed = self.constant("WaterSpeed")?;
                         source[0].x = source_water_speed.x;
                         let source_leading_edge_brightness =
-                            self.constant_hash("Leading_Edge_Brightness", 3228582790)?;
+                            self.hashed_constant("Leading_Edge_Brightness")?;
                         source[0].y = source_leading_edge_brightness.x;
                         let source_state_2_leading_edge_color =
-                            self.constant_hash("State_2_Leading_Edge_Color", 348546551)?;
+                            self.hashed_constant("State_2_Leading_Edge_Color")?;
                         source[1].x = source_state_2_leading_edge_color.x;
                         source[1].y = source_state_2_leading_edge_color.y;
                         source[1].z = source_state_2_leading_edge_color.z;
                         let source_state_2_alteration =
-                            self.constant_hash("State_2_Alteration", 1288488438)?;
+                            self.hashed_constant("State_2_Alteration")?;
                         source[2].x = source_state_2_alteration.x;
                         source[2].y = source_state_2_alteration.y;
                         source[2].z = source_state_2_alteration.z;
                         let source_reflection_multiplier =
-                            self.constant_hash("ReflectionMultiplier", 111253676)?;
+                            self.hashed_constant("ReflectionMultiplier")?;
                         source[2].w = source_reflection_multiplier.x;
-                        let source_water_multiplier =
-                            self.constant_hash("WaterMultiplier", 1116993630)?;
+                        let source_water_multiplier = self.hashed_constant("WaterMultiplier")?;
                         source[3].x = source_water_multiplier.x;
                         let source_water_scale = self.constant("WaterScale")?;
                         source[3].y = source_water_scale.x;
@@ -1329,14 +1160,9 @@ impl MaterialDefinition {
                         (
                             NativeEffectModelProgram::WaterReveal,
                             vec![
-                                self.texture_key(
-                                    server,
-                                    "Temporal_Map",
-                                    "colorMap",
-                                    Some(2782436735),
-                                )?,
+                                self.hashed_texture(server, "Temporal_Map", "colorMap")?,
                                 self.texture(server, "normalMap", "normalMap")?,
-                                self.texture_key(server, "Warp_Map", "colorMap", Some(3827006327))?,
+                                self.hashed_texture(server, "Warp_Map", "colorMap")?,
                                 self.texture(server, "NormalDetailMap", "normalMap")?,
                                 self.texture(server, "colorMap", "colorMap")?,
                                 self.texture(server, "SpecularAndGloss", "specularMap")?,
@@ -1346,14 +1172,12 @@ impl MaterialDefinition {
                     }
                     "mc_sw4_3d_unlit_scroll_jq69qew7" => {
                         let mut source = [Vec4::ZERO; 12];
-                        let source_cycle_direction =
-                            self.constant_hash("Cycle_Direction", 3048967178)?;
+                        let source_cycle_direction = self.hashed_constant("Cycle_Direction")?;
                         source[0].x = source_cycle_direction.x;
                         source[0].y = source_cycle_direction.y;
                         let source_cycle_scale = self.constant("Cycle_Scale")?;
                         source[0].z = source_cycle_scale.x;
-                        let source_reflection_amount =
-                            self.constant_hash("Reflection_Amount", 211931156)?;
+                        let source_reflection_amount = self.hashed_constant("Reflection_Amount")?;
                         source[0].w = source_reflection_amount.x;
                         let source_hdr_amount = self.constant("hdrAmount")?;
                         source[1].x = source_hdr_amount.x;
@@ -1361,12 +1185,7 @@ impl MaterialDefinition {
                             NativeEffectModelProgram::OrbScroll,
                             vec![
                                 self.texture(server, "colorMap", "colorMap")?,
-                                self.texture_key(
-                                    server,
-                                    "Cycle_Map",
-                                    "colorMap",
-                                    Some(3445507347),
-                                )?,
+                                self.hashed_texture(server, "Cycle_Map", "colorMap")?,
                             ],
                             NativeEffectModelConstants { source },
                         )
@@ -1407,7 +1226,7 @@ impl MaterialDefinition {
                 let (normal_map, normal_sampler) =
                     self.texture(server, "NormalDetailMap", "normalMap")?;
                 let (specular_map, specular_sampler) =
-                    self.texture_key(server, "Specular_Map", "specularMap", Some(3532398796))?;
+                    self.hashed_texture(server, "Specular_Map", "specularMap")?;
                 return Ok((
                     NativeModelMaterial::TransparentPhong {
                         player_icon: true,
@@ -1423,8 +1242,8 @@ impl MaterialDefinition {
                         specular_sampler,
                         controls: Vec4::new(
                             self.constant("ReflectionAmount")?.x,
-                            self.constant_hash("Specular_Amount", 1307013020)?.x,
-                            self.constant_hash("Detail_Normal_Tile", 2210134934)?.x,
+                            self.hashed_constant("Specular_Amount")?.x,
+                            self.hashed_constant("Detail_Normal_Tile")?.x,
                             0.,
                         ),
                     },
@@ -1433,13 +1252,13 @@ impl MaterialDefinition {
             }
             if family == "mc_sw4_3d_phong_simple_emissive_flicker_9j5f25q3" {
                 let (color_map, color_sampler) =
-                    self.texture_key(server, "DiffuseAndGloss", "colorMap", Some(3574481249))?;
+                    self.hashed_texture(server, "DiffuseAndGloss", "colorMap")?;
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let (flicker_map, flicker_sampler) =
-                    self.texture_key(server, "FlickerMap", "colorMap", Some(23340576))?;
+                    self.hashed_texture(server, "FlickerMap", "colorMap")?;
                 let (emissive_map, emissive_sampler) =
-                    self.texture_key(server, "EmissiveMap", "colorMap", Some(878789447))?;
+                    self.hashed_texture(server, "EmissiveMap", "colorMap")?;
                 return Ok((
                     NativeModelMaterial::Flicker {
                         base: NativeModelTextures {
@@ -1462,7 +1281,7 @@ impl MaterialDefinition {
                                 self.constant("FlickerMax")?.x,
                             ),
                             map_column: Vec4::new(
-                                self.constant_hash("FlickerMapCol", 1271696416)?.x,
+                                self.hashed_constant("FlickerMapCol")?.x,
                                 0.,
                                 0.,
                                 0.,
@@ -1482,8 +1301,8 @@ impl MaterialDefinition {
                 let constants = super::native_model::NativeClanTagConstants {
                     controls: Vec4::new(
                         self.constant("ReflectionAmount")?.x,
-                        self.constant_hash("Detail_Normal_Tile", 2210134934)?.x,
-                        self.constant_hash("Specular_Amount", 1307013020)?.x,
+                        self.hashed_constant("Detail_Normal_Tile")?.x,
+                        self.hashed_constant("Specular_Amount")?.x,
                         self.constant("Row_Chars_")?.x,
                     ),
                     atlas: Vec4::new(
@@ -1539,28 +1358,18 @@ impl MaterialDefinition {
                 use super::native_model::{NativeModelTileConstants, NativeModelTileSpecular};
                 let state = self.lit_state()?;
                 let textures = [
-                    self.texture_key(server, "Macro_AO_Mix_Map", "colorMap", Some(3976875907))?,
-                    self.texture_key(server, "Macro_NormalMap", "normalMap", Some(329745474))?,
-                    self.texture_key(server, "Micro_1_NormalMap", "normalMap", Some(3069501348))?,
-                    self.texture_key(server, "Micro_2_NormalMap", "normalMap", Some(3400726183))?,
-                    self.texture_key(server, "Micro_1_ColorMap", "colorMap", Some(3580385162))?,
-                    self.texture_key(server, "Micro_2_ColorMap", "colorMap", Some(2643103145))?,
+                    self.hashed_texture(server, "Macro_AO_Mix_Map", "colorMap")?,
+                    self.hashed_texture(server, "Macro_NormalMap", "normalMap")?,
+                    self.hashed_texture(server, "Micro_1_NormalMap", "normalMap")?,
+                    self.hashed_texture(server, "Micro_2_NormalMap", "normalMap")?,
+                    self.hashed_texture(server, "Micro_1_ColorMap", "colorMap")?,
+                    self.hashed_texture(server, "Micro_2_ColorMap", "colorMap")?,
                 ];
                 let specular = if family.contains("tile_blend_spec_") {
                     Some(NativeModelTileSpecular {
                         layers: [
-                            self.texture_key(
-                                server,
-                                "Micro1SpecularAndGloss",
-                                "specularMap",
-                                Some(830013099),
-                            )?,
-                            self.texture_key(
-                                server,
-                                "Micro2SpecularAndGloss",
-                                "specularMap",
-                                Some(2415611304),
-                            )?,
+                            self.hashed_texture(server, "Micro1SpecularAndGloss", "specularMap")?,
+                            self.hashed_texture(server, "Micro2SpecularAndGloss", "specularMap")?,
                         ],
                         probe,
                         probe_sampler: code_sampler(MipmapFilterMode::Linear),
@@ -1568,18 +1377,18 @@ impl MaterialDefinition {
                 } else {
                     None
                 };
-                let scale1 = self.constant_hash("Micro_1_Scale", 404288371)?;
-                let scale2 = self.constant_hash("Micro_2_Scale", 2106384112)?;
+                let scale1 = self.hashed_constant("Micro_1_Scale")?;
+                let scale2 = self.hashed_constant("Micro_2_Scale")?;
                 let constants = NativeModelTileConstants {
                     scales: Vec4::new(scale1.x, scale1.y, scale2.x, scale2.y),
                     heights_ao: Vec4::new(
-                        self.constant_hash("Micro_1_Height", 4005921460)?.x,
-                        self.constant_hash("Macro_Height", 523422290)?.x,
-                        self.constant_hash("AO_Diffuse_Adj", 2569221807)?.x,
-                        self.constant_hash("Micro_2_Height", 4266698135)?.x,
+                        self.hashed_constant("Micro_1_Height")?.x,
+                        self.hashed_constant("Macro_Height")?.x,
+                        self.hashed_constant("AO_Diffuse_Adj")?.x,
+                        self.hashed_constant("Micro_2_Height")?.x,
                     ),
                     reflection: if specular.is_some() {
-                        self.constant_hash("reflection_amount", 211931156)?
+                        self.hashed_constant("reflection_amount")?
                     } else {
                         Vec4::ZERO
                     },
@@ -1598,15 +1407,18 @@ impl MaterialDefinition {
                 use super::native_model::{
                     NativeModelParallaxConstants, NativeModelThreeLayerTextures,
                 };
-                let (normal_map, normal_sampler) =
-                    self.texture_key(server, "CamoNormalMap", "normalMap", Some(132570893))?;
+                let (normal_map, normal_sampler) = Slot::Hashed("CamoNormalMap", 132570893)
+                    .texture(&self.textures, server, Some("normalMap"))?;
                 let (layer1_map, layer1_sampler) = self.texture(server, "colorMap", "colorMap")?;
                 let (layer2_map, layer2_sampler) =
                     self.texture(server, "SpecularAndGloss", "colorMap")?;
-                let (layer3_map, layer3_sampler) =
-                    self.texture_key(server, "WeaponSpecularMap", "color2Map", Some(199096721))?;
-                let (weapon_normal_map, weapon_normal_sampler) =
-                    self.texture_key(server, "WeaponNormalMap", "color1Map", Some(1002983661))?;
+                let (layer3_map, layer3_sampler) = Slot::Hashed("WeaponSpecularMap", 199096721)
+                    .texture(&self.textures, server, Some("color2Map"))?;
+                let (weapon_normal_map, weapon_normal_sampler) = Slot::Hashed(
+                    "WeaponNormalMap",
+                    1002983661,
+                )
+                .texture(&self.textures, server, Some("color1Map"))?;
                 let mut source = [Vec4::ZERO; 11];
                 source[0].x = self.constant("ReflectionAmount")?.x;
                 source[0].y = self.constant("SpecularAmount")?.x;
@@ -1700,17 +1512,17 @@ impl MaterialDefinition {
                 let gloss_amount = if feather {
                     Vec4::ZERO
                 } else {
-                    self.constant_hash("Gloss_Amount", 3432544439)?
+                    self.hashed_constant("Gloss_Amount")?
                 };
                 let hdr_amount = if staff || camo {
-                    self.constant_hash("Emissive_Amount_Off", 996647064)?
+                    self.hashed_constant("Emissive_Amount_Off")?
                 } else {
                     self.constant("hdrAmount")?
                 };
                 let reflection_amount = if feather {
                     Vec4::ZERO
                 } else {
-                    self.constant_hash("Reflection_Amount", 211931156)?
+                    self.hashed_constant("Reflection_Amount")?
                 };
                 let last = if feather {
                     Vec4::new(self.constant("FadeFactor")?.x, 0., 0., 0.)
@@ -1730,7 +1542,7 @@ impl MaterialDefinition {
                         warp.y,
                         self.constant("NormalHeight")?.x,
                         if staff {
-                            self.constant_hash("Charge_Level", 963960723)?.x
+                            self.hashed_constant("Charge_Level")?.x
                         } else {
                             0.
                         },
@@ -1851,9 +1663,8 @@ impl MaterialDefinition {
                     let (layer2_map, layer2_sampler) =
                         self.texture(server, "Layer2Map", "colorMap")?;
                     let (layer3_map, layer3_sampler) =
-                        self.texture_key(server, "Layer3MapOn", "colorMap", Some(3424736909))?;
-                    let off =
-                        self.texture_key(server, "Layer3Map_Off", "colorMap", Some(1507458012))?;
+                        self.hashed_texture(server, "Layer3MapOn", "colorMap")?;
+                    let off = self.hashed_texture(server, "Layer3Map_Off", "colorMap")?;
                     return Ok((
                         NativeModelMaterial::Staff3Layer {
                             textures: NativeModelThreeLayerTextures {
@@ -1870,7 +1681,7 @@ impl MaterialDefinition {
                             },
                             off,
                             constants,
-                            emission_on: self.constant_hash("Emissive_Amount_On", 811104566)?,
+                            emission_on: self.hashed_constant("Emissive_Amount_On")?,
                         },
                         state,
                     ));
@@ -1880,7 +1691,7 @@ impl MaterialDefinition {
                 let (layer1_map, layer1_sampler) = self.texture(server, "Layer1Map", "colorMap")?;
                 let (layer2_map, layer2_sampler) = self.texture(server, "Layer2Map", "colorMap")?;
                 let (layer3_map, layer3_sampler) = if camo {
-                    self.texture_key(server, "Layer3Map_Off", "colorMap", Some(1507458012))?
+                    self.hashed_texture(server, "Layer3Map_Off", "colorMap")?
                 } else {
                     self.texture(server, "Layer3Map", "colorMap")?
                 };
@@ -1897,8 +1708,11 @@ impl MaterialDefinition {
                     reflection_sampler: code_sampler(MipmapFilterMode::Linear),
                 };
                 let material = if camo {
-                    let (weapon_normal_map, weapon_normal_sampler) =
-                        self.texture_key(server, "WeaponNormalMap", "color1Map", Some(1002983661))?;
+                    let (weapon_normal_map, weapon_normal_sampler) = Slot::Hashed(
+                        "WeaponNormalMap",
+                        1002983661,
+                    )
+                    .texture(&self.textures, server, Some("color1Map"))?;
                     NativeModelMaterial::Camo3Layer {
                         textures,
                         constants,
@@ -2032,8 +1846,8 @@ impl MaterialDefinition {
                 let layer1_depth = self.constant("Layer1Depth")?;
                 let layer2_depth = self.constant("Layer2Depth")?;
                 let layer3_depth = self.constant("Layer3Depth")?;
-                let gloss_amount = self.constant_hash("Gloss_Amount", 3432544439)?;
-                let reflection_amount = self.constant_hash("Reflection_Amount", 211931156)?;
+                let gloss_amount = self.hashed_constant("Gloss_Amount")?;
+                let reflection_amount = self.hashed_constant("Reflection_Amount")?;
                 let layer4_scale = self.constant("Layer4Scale")?;
                 let layer4_offset = self.constant("Layer4Offset")?;
                 let layer4_scroll = self.constant("Layer4Scroll")?;
@@ -2142,9 +1956,9 @@ impl MaterialDefinition {
             }
             if family == "mc_sw4_3d_viewmodel_transparent_z9z0z75f" {
                 let (color_map, color_sampler) =
-                    self.texture_key(server, "Color_Map", "colorMap", Some(3053961470))?;
+                    self.hashed_texture(server, "Color_Map", "colorMap")?;
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let (specular_map, specular_sampler) =
                     self.texture(server, "SpecularAndGloss", "specularMap")?;
                 return Ok((
@@ -2161,8 +1975,8 @@ impl MaterialDefinition {
                         specular_map,
                         specular_sampler,
                         controls: Vec4::new(
-                            self.constant_hash("Reflection_Amount", 211931156)?.x,
-                            self.constant_hash("Specular_Amount", 1307013020)?.x,
+                            self.hashed_constant("Reflection_Amount")?.x,
+                            self.hashed_constant("Specular_Amount")?.x,
                             1.,
                             0.,
                         ),
@@ -2176,17 +1990,17 @@ impl MaterialDefinition {
             ) {
                 use super::native_model::NativeClothRevealConstants;
                 let (color_map, color_sampler) =
-                    self.texture_key(server, "Diffuse_Map", "colorMap", Some(4030327853))?;
+                    self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let (specular_map, specular_sampler) =
                     self.texture(server, "SpecularAndGloss", "specularMap")?;
                 let (temporal_map, temporal_sampler) =
-                    self.texture_key(server, "Temporal_Map", "colorMap", Some(2782436735))?;
-                let edge1 = self.constant_hash("State_1_Leading_Edge_Color", 3218137492)?;
-                let edge2 = self.constant_hash("State_2_Leading_Edge_Color", 348546551)?;
-                let alter1 = self.constant_hash("State_1_Alteration", 3105072277)?;
-                let alter2 = self.constant_hash("State_2_Alteration", 1288488438)?;
+                    self.hashed_texture(server, "Temporal_Map", "colorMap")?;
+                let edge1 = self.hashed_constant("State_1_Leading_Edge_Color")?;
+                let edge2 = self.hashed_constant("State_2_Leading_Edge_Color")?;
+                let alter1 = self.hashed_constant("State_1_Alteration")?;
+                let alter2 = self.hashed_constant("State_2_Alteration")?;
                 let alpha_test = family == "mc_sw4_3d_char_cloth_reveal2_727ej010";
                 return Ok((
                     NativeModelMaterial::ClothReveal {
@@ -2206,7 +2020,7 @@ impl MaterialDefinition {
                         constants: NativeClothRevealConstants {
                             source: [
                                 Vec4::new(
-                                    self.constant_hash("Leading_Edge_Brightness", 3228582790)?.x,
+                                    self.hashed_constant("Leading_Edge_Brightness")?.x,
                                     edge1.x,
                                     edge1.y,
                                     edge1.z,
@@ -2215,7 +2029,7 @@ impl MaterialDefinition {
                                 alter1,
                                 alter2
                                     .truncate()
-                                    .extend(self.constant_hash("Specular_Amount", 1307013020)?.x),
+                                    .extend(self.hashed_constant("Specular_Amount")?.x),
                             ],
                         },
                     },
@@ -2262,33 +2076,28 @@ impl MaterialDefinition {
                 use super::native_model::NativeSourceCharacterConstants;
                 let mut source = [Vec4::ZERO; 5];
                 source[0] = self
-                    .constant_hash("Fill_Direction", 2912016085)?
+                    .hashed_constant("Fill_Direction")?
                     .truncate()
-                    .extend(self.constant_hash("Hightlight_1_Size", 287662256)?.x);
+                    .extend(self.hashed_constant("Hightlight_1_Size")?.x);
                 source[1] = Vec4::new(
-                    self.constant_hash("Highlight_1_Sharpness", 2675429970)?.x,
-                    self.constant_hash("Highlight_1_Brightness", 3598703080)?.x,
+                    self.hashed_constant("Highlight_1_Sharpness")?.x,
+                    self.hashed_constant("Highlight_1_Brightness")?.x,
                     0.,
                     0.,
                 );
                 source[2] = self
-                    .constant_hash("Fill_Direction2", 1607250247)?
+                    .hashed_constant("Fill_Direction2")?
                     .truncate()
-                    .extend(self.constant_hash("Highlight_2_Size", 3136287143)?.x);
+                    .extend(self.hashed_constant("Highlight_2_Size")?.x);
                 source[3] = Vec4::new(
-                    self.constant_hash("Highlight_2_Sharpness", 3466487505)?.x,
-                    self.constant_hash("Highlight_2_Brightness", 606829963)?.x,
+                    self.hashed_constant("Highlight_2_Sharpness")?.x,
+                    self.hashed_constant("Highlight_2_Brightness")?.x,
                     self.constant("OverallBrightness")?.x,
                     0.,
                 );
                 return Ok((
                     NativeModelMaterial::Cornea {
-                        normal: self.texture_key(
-                            server,
-                            "Surface_Normal_Map",
-                            "normalMap",
-                            Some(188291226),
-                        )?,
+                        normal: self.hashed_texture(server, "Surface_Normal_Map", "normalMap")?,
                         mask: self.texture(server, "Mask", "colorMap")?,
                         constants: NativeSourceCharacterConstants { source },
                     },
@@ -2304,7 +2113,7 @@ impl MaterialDefinition {
                 let cutout = family == "mc_sw4_3d_phong_emissive_fritz_76q5wqjw";
                 let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let speed = self.constant("SparkleSpeed")?;
                 let mut source = [Vec4::ZERO; 5];
                 source[0] = Vec4::new(
@@ -2337,12 +2146,7 @@ impl MaterialDefinition {
                             reflection_sampler: code_sampler(MipmapFilterMode::Linear),
                         },
                         specular: self.texture(server, "SpecularAndGloss", "specularMap")?,
-                        emission: Some(self.texture_key(
-                            server,
-                            "Glow_Map",
-                            "colorMap",
-                            Some(1825069840),
-                        )?),
+                        emission: Some(self.hashed_texture(server, "Glow_Map", "colorMap")?),
                         mask: Some(self.texture(server, "WarpMap", "colorMap")?),
                         reveal: Some(self.texture(server, "SparkleMap", "colorMap")?),
                         constants: NativeSourceCharacterConstants { source },
@@ -2362,23 +2166,22 @@ impl MaterialDefinition {
                     SourceCharacterProgram::Glass
                 };
                 let (color_map, color_sampler) = if ember {
-                    self.texture_key(server, "Diffuse_Map", "colorMap", Some(4030327853))?
+                    self.hashed_texture(server, "Diffuse_Map", "colorMap")?
                 } else {
                     self.texture(server, "colorMap", "colorMap")?
                 };
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let mut source = [Vec4::ZERO; 5];
                 let (emission, temporal, reveal) = if ember {
                     source[0] = Vec4::new(
-                        self.constant_hash("Reflection_Amount", 211931156)?.x,
-                        self.constant_hash("Specular_Amount", 1307013020)?.x,
-                        self.constant_hash("Diffuse_Normal_Height_Facing", 1012612089)?
-                            .x,
+                        self.hashed_constant("Reflection_Amount")?.x,
+                        self.hashed_constant("Specular_Amount")?.x,
+                        self.hashed_constant("Diffuse_Normal_Height_Facing")?.x,
                         self.constant("Heat_Scale")?.x,
                     );
-                    let heat = self.constant_hash("Heat_Direction", 2542495778)?;
-                    let ember = self.constant_hash("Ember_Direction", 4131458919)?;
+                    let heat = self.hashed_constant("Heat_Direction")?;
+                    let ember = self.hashed_constant("Ember_Direction")?;
                     source[1] = Vec4::new(heat.x, heat.y, ember.x, ember.y);
                     source[2] = Vec4::new(
                         self.constant("Ember_Scale")?.x,
@@ -2386,27 +2189,17 @@ impl MaterialDefinition {
                         self.constant("Flicker_Min")?.x,
                         self.constant("Seed_Value")?.x,
                     );
-                    source[3].x = self.constant_hash("Emissiver_Amount", 227002554)?.x;
+                    source[3].x = self.hashed_constant("Emissiver_Amount")?.x;
                     (
-                        Some(self.texture_key(server, "Heat_Map", "colorMap", Some(3837378363))?),
-                        Some(self.texture_key(
-                            server,
-                            "Ember_Map",
-                            "colorMap",
-                            Some(3617419774),
-                        )?),
-                        Some(self.texture_key(
-                            server,
-                            "EmberGlow_Reveal_Map",
-                            "colorMap",
-                            Some(690691323),
-                        )?),
+                        Some(self.hashed_texture(server, "Heat_Map", "colorMap")?),
+                        Some(self.hashed_texture(server, "Ember_Map", "colorMap")?),
+                        Some(self.hashed_texture(server, "EmberGlow_Reveal_Map", "colorMap")?),
                     )
                 } else {
                     source[0] = Vec4::new(
                         self.constant("ReflectionAmount")?.x,
                         self.constant("SpecularAmount")?.x,
-                        self.constant_hash("EmissiveDepth", 3526985878)?.x,
+                        self.hashed_constant("EmissiveDepth")?.x,
                         self.constant("hdrAmount")?.x,
                     );
                     (None, None, None)
@@ -2472,33 +2265,29 @@ impl MaterialDefinition {
                 let (color_map, color_sampler) = if program == SourceCharacterProgram::Hair {
                     self.texture(server, "colorMap", "colorMap")?
                 } else {
-                    self.texture_key(server, "Diffuse_Map", "colorMap", Some(4030327853))?
+                    self.hashed_texture(server, "Diffuse_Map", "colorMap")?
                 };
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let emission = if matches!(
                     program,
                     SourceCharacterProgram::Hair | SourceCharacterProgram::Skin { .. }
                 ) {
                     None
                 } else {
-                    Some(self.texture_key(server, "Emissive_Map", "colorMap", Some(3229466552))?)
+                    Some(self.hashed_texture(server, "Emissive_Map", "colorMap")?)
                 };
                 let mask = match program {
                     SourceCharacterProgram::Skin { .. } | SourceCharacterProgram::SkinEmissive => {
-                        Some(self.texture_key(
+                        Some(Slot::Hashed("skin rim mask", 2247950716).texture(
+                            &self.textures,
                             server,
-                            "skin rim mask",
-                            "colorMap",
-                            Some(2247950716),
+                            Some("colorMap"),
                         )?)
                     }
-                    SourceCharacterProgram::RevealEmissive { .. } => Some(self.texture_key(
-                        server,
-                        "Temporal_Map",
-                        "colorMap",
-                        Some(2782436735),
-                    )?),
+                    SourceCharacterProgram::RevealEmissive { .. } => {
+                        Some(self.hashed_texture(server, "Temporal_Map", "colorMap")?)
+                    }
                     _ => None,
                 };
                 let mut source = [Vec4::ZERO; 5];
@@ -2511,42 +2300,37 @@ impl MaterialDefinition {
                     }
                     SourceCharacterProgram::Skin { .. } | SourceCharacterProgram::SkinEmissive => {
                         source[0] = Vec4::new(
-                            self.constant_hash("Reflection_Amount", 211931156)?.x,
-                            self.constant_hash("Specular_Amount", 1307013020)?.x,
-                            self.constant_hash("Diffuse_Normal_Height_Facing", 1012612089)?
-                                .x,
+                            self.hashed_constant("Reflection_Amount")?.x,
+                            self.hashed_constant("Specular_Amount")?.x,
+                            self.hashed_constant("Diffuse_Normal_Height_Facing")?.x,
                             if program == SourceCharacterProgram::SkinEmissive {
-                                self.constant_hash("Emissive_Amount", 2875883048)?.x
+                                self.hashed_constant("Emissive_Amount")?.x
                             } else {
                                 0.
                             },
                         );
                     }
                     SourceCharacterProgram::ClothEmissive => {
-                        source[0] = Vec4::new(
-                            1.,
-                            1.,
-                            1.,
-                            self.constant_hash("Emissive_Amount", 2875883048)?.x,
-                        )
+                        source[0] =
+                            Vec4::new(1., 1., 1., self.hashed_constant("Emissive_Amount")?.x)
                     }
                     SourceCharacterProgram::RevealEmissive { .. } => {
-                        let edge1 = self.constant_hash("State_1_Leading_Edge_Color", 3218137492)?;
+                        let edge1 = self.hashed_constant("State_1_Leading_Edge_Color")?;
                         source[0] = Vec4::new(
-                            self.constant_hash("Leading_Edge_Brightness", 3228582790)?.x,
+                            self.hashed_constant("Leading_Edge_Brightness")?.x,
                             edge1.x,
                             edge1.y,
                             edge1.z,
                         );
-                        source[1] = self.constant_hash("State_2_Leading_Edge_Color", 348546551)?;
-                        source[2] = self.constant_hash("State_1_Alteration", 3105072277)?;
+                        source[1] = self.hashed_constant("State_2_Leading_Edge_Color")?;
+                        source[2] = self.hashed_constant("State_1_Alteration")?;
                         source[3] = self
-                            .constant_hash("State_2_Alteration", 1288488438)?
+                            .hashed_constant("State_2_Alteration")?
                             .truncate()
-                            .extend(self.constant_hash("Diffuse_Emissive_Level", 2251066627)?.x);
+                            .extend(self.hashed_constant("Diffuse_Emissive_Level")?.x);
                         source[4] = Vec4::new(
-                            self.constant_hash("Diffuse_Emissive_Speed", 2226647986)?.x,
-                            self.constant_hash("Specular_Amount", 1307013020)?.x,
+                            self.hashed_constant("Diffuse_Emissive_Speed")?.x,
+                            self.hashed_constant("Specular_Amount")?.x,
                             0.,
                             0.,
                         );
@@ -2574,9 +2358,9 @@ impl MaterialDefinition {
             }
             if family == "mc_sw4_3d_char_cloth_4z8fq5wu" {
                 let (color_map, color_sampler) =
-                    self.texture_key(server, "Diffuse_Map", "colorMap", Some(4030327853))?;
+                    self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let (specular_map, specular_sampler) =
                     self.texture(server, "SpecularAndGloss", "specularMap")?;
                 return Ok((
@@ -2620,11 +2404,11 @@ impl MaterialDefinition {
                 };
                 let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let (specular_map, specular_sampler) =
                     self.texture(server, "SpecularAndGloss", "specularMap")?;
                 let (glow_map, glow_sampler) =
-                    self.texture_key(server, "Glow_Map", "colorMap", Some(1825069840))?;
+                    self.hashed_texture(server, "Glow_Map", "colorMap")?;
                 let constants = NativeModelEmissiveConstants {
                     controls: Vec4::new(
                         self.constant("ReflectionAmount")?.x,
@@ -2633,7 +2417,7 @@ impl MaterialDefinition {
                         if multi {
                             self.constant("Threshold")?.x
                         } else {
-                            self.constant_hash("Specular_Push", 604090542)?.x
+                            self.hashed_constant("Specular_Push")?.x
                         },
                     ),
                     gloss_push: Vec4::new(
@@ -2645,7 +2429,7 @@ impl MaterialDefinition {
                         if scripted_glow || multi {
                             0.
                         } else {
-                            self.constant_hash("Emissive_Push", 3493630810)?.x
+                            self.hashed_constant("Emissive_Push")?.x
                         },
                         0.,
                         0.,
@@ -2691,34 +2475,19 @@ impl MaterialDefinition {
                 let color_speed = self.constant("ColorSpeed")?;
                 let color_scale = self.constant("ColorScale")?;
                 let alpha_speed = self.constant("AlphaSpeed")?;
-                let minus_scale = self.constant_hash("ColorScaleMinus", 1621481545)?;
-                let minus_speed = self.constant_hash("ColorSpeedMinus", 1638779318)?;
-                let mask_scale = self.constant_hash("AlphaMaskScale", 504449656)?;
-                let mask_offset = self.constant_hash("AlphaMaskOffset", 3599644333)?;
+                let minus_scale = self.hashed_constant("ColorScaleMinus")?;
+                let minus_speed = self.hashed_constant("ColorSpeedMinus")?;
+                let mask_scale = self.hashed_constant("AlphaMaskScale")?;
+                let mask_offset = self.hashed_constant("AlphaMaskOffset")?;
                 return Ok((
                     NativeModelMaterial::SmokePillar {
                         textures: [
-                            self.texture_key(server, "AlphaMap", "colorMap", Some(170923560))?,
-                            self.texture_key(server, "AlphaMap2", "colorMap", Some(1345510170))?,
-                            self.texture_key(
-                                server,
-                                "AlphaMap2Mask",
-                                "colorMap",
-                                Some(2515352718),
-                            )?,
-                            self.texture_key(
-                                server,
-                                "AlphaMapMinus",
-                                "colorMap",
-                                Some(2564398276),
-                            )?,
+                            self.hashed_texture(server, "AlphaMap", "colorMap")?,
+                            self.hashed_texture(server, "AlphaMap2", "colorMap")?,
+                            self.hashed_texture(server, "AlphaMap2Mask", "colorMap")?,
+                            self.hashed_texture(server, "AlphaMapMinus", "colorMap")?,
                             self.texture(server, "colorMap", "colorMap")?,
-                            self.texture_key(
-                                server,
-                                "ColorMapMinus",
-                                "colorMap",
-                                Some(2816785293),
-                            )?,
+                            self.hashed_texture(server, "ColorMapMinus", "colorMap")?,
                         ],
                         constants: super::native_model::NativeModelSmokeConstants {
                             source: [
@@ -3228,23 +2997,21 @@ impl MaterialDefinition {
             }
             let state = self.lit_state()?;
             let (normal_map00, normal_sampler00) =
-                self.texture_key(server, "normalMap00", "normalMap", Some(449481359))?;
+                self.hashed_texture(server, "normalMap00", "normalMap")?;
             let (normal_map01, normal_sampler01) =
-                self.texture_key(server, "normalMap01", "normalMap", Some(449481358))?;
+                self.hashed_texture(server, "normalMap01", "normalMap")?;
             Ok((
                 NativeWaterMaterial {
                     constants: NativeWaterConstants {
-                        normal_position_scale: self
-                            .constant_hash("waterNormalPositionScale", 3341333671)?,
-                        lo_normal_scroll: self.constant_hash("waterLoNormalScroll", 1855396200)?,
-                        hi_normal_scroll: self.constant_hash("waterHiNormalScroll", 27397098)?,
-                        normal_scroll_speed: self
-                            .constant_hash("waterNormalScrollSpeed", 323802060)?,
-                        control0: self.constant_hash("waterControlVar0", 2815841959)?,
-                        control1: self.constant_hash("waterControlVar1", 2815841958)?,
+                        normal_position_scale: self.hashed_constant("waterNormalPositionScale")?,
+                        lo_normal_scroll: self.hashed_constant("waterLoNormalScroll")?,
+                        hi_normal_scroll: self.hashed_constant("waterHiNormalScroll")?,
+                        normal_scroll_speed: self.hashed_constant("waterNormalScrollSpeed")?,
+                        control0: self.hashed_constant("waterControlVar0")?,
+                        control1: self.hashed_constant("waterControlVar1")?,
                         color_n: self.constant("waterColorN")?,
                         color_s: self.constant("waterColorS")?,
-                        normal_scale: self.constant_hash("waterNormalScale", 2251460126)?,
+                        normal_scale: self.hashed_constant("waterNormalScale")?,
                     },
                     normal_map00,
                     normal_sampler00,
@@ -3348,14 +3115,14 @@ impl MaterialDefinition {
             if family == "wpc_sw4_3d_burning_embers_nuketown_74j6971w" {
                 let state = self.world_state("gt0")?;
                 let (color_map, color_sampler) =
-                    self.texture_key(server, "Diffuse_Map", "colorMap", Some(4030327853))?;
+                    self.hashed_texture(server, "Diffuse_Map", "colorMap")?;
                 let (normal_map, normal_sampler) =
-                    self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
+                    self.hashed_texture(server, "Normal_Map", "normalMap")?;
                 let (super_map, super_sampler) =
-                    self.texture_key(server, "Embers_Super_Map", "colorMap", Some(2799170835))?;
+                    self.hashed_texture(server, "Embers_Super_Map", "colorMap")?;
                 let (ember_map, ember_sampler) =
-                    self.texture_key(server, "Ember_Map", "colorMap", Some(3617419774))?;
-                let direction = self.constant_hash("Ember_Direction", 4131458919)?;
+                    self.hashed_texture(server, "Ember_Map", "colorMap")?;
+                let direction = self.hashed_constant("Ember_Direction")?;
                 return Ok((
                     NativeWorldMaterial::Ember {
                         base: NativeWorldTextures {
@@ -4104,165 +3871,22 @@ impl MaterialDefinition {
         self.state_bits_for(4, alpha_test)
     }
 
-    fn state_bits_for(
-        &self,
-        technique: usize,
-        alpha_test: &str,
-    ) -> Result<NativeWorldState, String> {
-        // stateBitsEntry indexes the state table independently of technique order.
-        let index = self
-            .state_bits_entry
-            .get(technique)
-            .copied()
-            .filter(|index| *index >= 0)
-            .ok_or_else(|| format!("Original stateBitsEntry[{technique}] has no state"))?;
-        let state = self.state_bits.get(index as usize).ok_or_else(|| {
-            format!("Original stateBitsEntry[{technique}] references missing stateBits[{index}]")
-        })?;
-        let factor = |name: &str| match name {
-            "zero" => Ok(BlendFactor::Zero),
-            "one" => Ok(BlendFactor::One),
-            "srccolor" => Ok(BlendFactor::Src),
-            "invsrccolor" => Ok(BlendFactor::OneMinusSrc),
-            "srcalpha" => Ok(BlendFactor::SrcAlpha),
-            "invsrcalpha" => Ok(BlendFactor::OneMinusSrcAlpha),
-            "destalpha" => Ok(BlendFactor::DstAlpha),
-            "invdestalpha" => Ok(BlendFactor::OneMinusDstAlpha),
-            "destcolor" => Ok(BlendFactor::Dst),
-            "invdestcolor" => Ok(BlendFactor::OneMinusDst),
-            other => Err(format!("Unsupported original blend factor {other}")),
-        };
-        let component = |operation: &str, source: &str, destination: &str| {
-            let operation = match operation {
-                "disabled" if source == "one" && destination == "zero" => BlendOperation::Add,
-                "add" => BlendOperation::Add,
-                "subtract" => BlendOperation::Subtract,
-                "revsubtract" => BlendOperation::ReverseSubtract,
-                "min" => BlendOperation::Min,
-                "max" => BlendOperation::Max,
-                other => return Err(format!("Unsupported original blend operation {other}")),
-            };
-            Ok(BlendComponent {
-                src_factor: factor(source)?,
-                dst_factor: factor(destination)?,
-                operation,
-            })
-        };
-        let blend = if state.blend_op_rgb == "disabled" && state.blend_op_alpha == "disabled" {
-            None
-        } else {
-            Some(BlendState {
-                color: component(
-                    &state.blend_op_rgb,
-                    &state.src_blend_rgb,
-                    &state.dst_blend_rgb,
-                )?,
-                alpha: component(
-                    &state.blend_op_alpha,
-                    &state.src_blend_alpha,
-                    &state.dst_blend_alpha,
-                )?,
-            })
-        };
-        if state.alpha_test != alpha_test {
-            return Err(format!(
-                "Original alphaTest {} does not match this WESL program's {} test",
-                state.alpha_test, alpha_test
-            ));
-        }
-        if state.polymode_line {
-            return Err(format!(
-                "Add original raster state polymodeLine={}, polygonOffset={} to the native pipeline",
-                state.polymode_line, state.polygon_offset
-            ));
-        }
-        let polygon_offset = match state.polygon_offset.as_str() {
-            "offset0" => 0,
-            "offset1" => 1,
-            "offset2" => 2,
-            other => return Err(format!("Unsupported original polygonOffset {other}")),
-        };
-        if state.stencil_front.is_some() || state.stencil_back.is_some() {
-            return Err(
-                "Add this material's original stencil state to the native pipeline".to_owned(),
-            );
-        }
-        let depth_compare = match state.depth_test.as_str() {
-            "always" => CompareFunction::Always,
-            "less" => CompareFunction::Greater,
-            "equal" => CompareFunction::Equal,
-            "less_equal" => CompareFunction::GreaterEqual,
-            other => {
-                return Err(format!(
-                    "Add original depthTest {other} to the native pipeline"
-                ));
-            }
-        };
-        let cull_mode = match state.cull_face.as_str() {
-            "none" => None,
-            "back" => Some(Face::Back),
-            "front" => Some(Face::Front),
-            other => return Err(format!("Unknown original cullFace {other}")),
-        };
-        let mut color_write = ColorWrites::empty();
-        if state.color_write_rgb {
-            color_write |= ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE;
-        }
-        if state.color_write_alpha {
-            color_write |= ColorWrites::ALPHA;
-        }
-        Ok(NativeWorldState {
-            blend,
-            alpha_cutoff: match alpha_test {
-                "ge128" => 128,
-                "gt0" => 1,
-                _ => 0,
-            },
-            depth_compare,
-            depth_write: state.depth_write,
-            polygon_offset,
-            cull_mode,
-            front_face: FrontFace::Cw,
-            color_write,
-        })
-    }
-
     pub(crate) fn texture(
         &self,
         server: &AssetServer,
         name: &str,
         semantic: &str,
     ) -> Result<(Handle<Image>, SamplerDescriptor<'static>), String> {
-        self.texture_key(server, name, semantic, None)
+        Slot::Named(name).texture(&self.textures, server, Some(semantic))
     }
 
-    fn texture_key(
+    fn hashed_texture(
         &self,
         server: &AssetServer,
         name: &str,
         semantic: &str,
-        hash: Option<u32>,
     ) -> Result<(Handle<Image>, SamplerDescriptor<'static>), String> {
-        let mut matches = self.textures.iter().filter(|texture| match hash {
-            Some(hash) => texture.name_hash == Some(hash),
-            None => texture.name.as_deref() == Some(name),
-        });
-        let texture = matches
-            .next()
-            .ok_or_else(|| format!("Export the required original texture slot {name}"))?;
-        if matches.next().is_some() {
-            return Err(format!("Original texture slot {name} is duplicated"));
-        }
-        if texture.image.is_empty() || texture.semantic != semantic {
-            return Err(format!(
-                "Original texture slot {name} requires an image with semantic {semantic}"
-            ));
-        }
-        let sampler = texture
-            .sampler_state
-            .descriptor()
-            .map_err(|error| format!("Texture {name}: {error}"))?;
-        Ok((image(server, &texture.image), sampler))
+        Slot::hashed(name).texture(&self.textures, server, Some(semantic))
     }
 
     fn parallax_layer(
@@ -4285,68 +3909,11 @@ impl MaterialDefinition {
     }
 
     fn constant(&self, name: &str) -> Result<Vec4, String> {
-        self.constant_key(name, None)
+        Slot::Named(name).constant(&self.constants)
     }
 
-    fn constant_hash(&self, name: &str, hash: u32) -> Result<Vec4, String> {
-        self.constant_key(name, Some(hash))
-    }
-
-    fn constant_key(&self, name: &str, hash: Option<u32>) -> Result<Vec4, String> {
-        let mut matches = self.constants.iter().filter(|constant| match hash {
-            Some(hash) => constant.name_hash == Some(hash),
-            None => constant.name.as_deref() == Some(name),
-        });
-        let constant = matches
-            .next()
-            .ok_or_else(|| format!("Export the required original constant {name}"))?;
-        if matches.next().is_some() || !constant.literal.iter().all(|value| value.is_finite()) {
-            return Err(format!(
-                "Original constant {name} must be one finite float4"
-            ));
-        }
-        Ok(Vec4::from_array(constant.literal))
-    }
-}
-
-impl SamplerDefinition {
-    fn descriptor(&self) -> Result<SamplerDescriptor<'static>, String> {
-        let (filter, anisotropy_clamp) = match self.filter.as_str() {
-            "disabled" | "nearest" => (FilterMode::Nearest, 1),
-            "linear" => (FilterMode::Linear, 1),
-            "aniso2x" | "aniso4x" => (FilterMode::Linear, 2),
-            other => return Err(format!("Unknown original sampler filter {other}")),
-        };
-        let mipmap_filter = match self.mip_map.as_str() {
-            "disabled" | "nearest" => MipmapFilterMode::Nearest,
-            "linear" => MipmapFilterMode::Linear,
-            other => return Err(format!("Unknown original sampler mipMap {other}")),
-        };
-        let mipmap_filter = if anisotropy_clamp > 1 {
-            MipmapFilterMode::Linear
-        } else {
-            mipmap_filter
-        };
-        let address = |clamp| {
-            if clamp {
-                AddressMode::ClampToEdge
-            } else {
-                AddressMode::Repeat
-            }
-        };
-        Ok(SamplerDescriptor {
-            address_mode_u: address(self.clamp_u),
-            address_mode_v: address(self.clamp_v),
-            address_mode_w: address(self.clamp_w),
-            mag_filter: filter,
-            min_filter: filter,
-            mipmap_filter,
-            lod_min_clamp: 0.0,
-            lod_max_clamp: f32::MAX,
-            compare: None,
-            anisotropy_clamp,
-            ..default()
-        })
+    fn hashed_constant(&self, name: &str) -> Result<Vec4, String> {
+        Slot::hashed(name).constant(&self.constants)
     }
 }
 

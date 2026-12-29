@@ -1,11 +1,14 @@
 use std::{collections::BTreeMap, path::Path};
 
-use bevy::{asset::uuid_handle, prelude::*, render::render_resource::*};
+use bevy::{asset::uuid_handle, prelude::*};
 use serde::Deserialize;
 
 use crate::{
     maps::MapId,
-    rendering::{material::image, native_effect::*},
+    rendering::{
+        material::{ConstantBinding, ConstantDefinition, Slot, StateDefinition, TextureDefinition},
+        native_effect::*,
+    },
 };
 
 #[derive(Resource)]
@@ -23,48 +26,18 @@ struct Definition {
     technique_set: String,
     camera_region: String,
     state_bits_entry: Vec<i8>,
-    state_bits: Vec<serde_json::Value>,
-    textures: Vec<Texture>,
-    constants: Vec<Constant>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Texture {
-    name: Option<String>,
-    image: String,
-    sampler_state: SourceSampler,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SourceSampler {
-    clamp_u: bool,
-    clamp_v: bool,
-    clamp_w: bool,
-    filter: String,
-    mip_map: String,
-}
-
-#[derive(Deserialize)]
-struct Constant {
-    name: Option<String>,
-    literal: [f32; 4],
+    state_bits: Vec<StateDefinition>,
+    textures: Vec<TextureDefinition>,
+    constants: Vec<ConstantDefinition>,
 }
 
 #[derive(Deserialize)]
 struct SourceProgram {
     family: String,
     textures: Vec<String>,
-    constants: Vec<SourceConstant>,
+    constants: Vec<ConstantBinding>,
     distortion: bool,
     superflare: bool,
-}
-#[derive(Deserialize)]
-struct SourceConstant {
-    offset: usize,
-    width: usize,
-    name: String,
 }
 
 struct Programs {
@@ -139,9 +112,13 @@ impl Materials {
                     let path = root
                         .join("materials")
                         .join(format!("{}.json", name.replace('*', "_")));
-                    let definition: Definition = crate::origins::read(&path);
-                    let result = definition
-                        .bind(server, &programs)
+                    let result = std::fs::read(&path)
+                        .map_err(|error| error.to_string())
+                        .and_then(|bytes| {
+                            serde_json::from_slice::<Definition>(&bytes)
+                                .map_err(|error| error.to_string())
+                        })
+                        .and_then(|definition| definition.bind(server, &programs))
                         .map(|material| materials.add(material))
                         .map_err(|error| {
                             format!("Original FX material {name} ({}): {error}", path.display())
@@ -169,37 +146,33 @@ impl Definition {
         if self.game != "t6" || self.kind != "material" || self.version != 1 {
             return Err("requires the original T6 material.v1 record".into());
         }
+        use NativeEffectProgram::*;
         let program = match self.technique_set.as_str() {
-            "effect_w77q49e8" => NativeEffectProgram::Zfeather,
-            "effect_wj9j7075" => NativeEffectProgram::ZfeatherDissolve,
-            "effect_842ee834" => NativeEffectProgram::SimpleFog,
-            "effect_32z8zqf9" => NativeEffectProgram::SimpleFogDissolve,
-            "effect_jqj65q53" => NativeEffectProgram::Additive,
-            "effect_5e098749" | "effect_ze9wj511" => NativeEffectProgram::AdditiveFeather,
-            "effect_737e1je4" | "effect_e3ej38qz" => NativeEffectProgram::LocalAdditiveFeather,
-            "effect_z096f2e2" => NativeEffectProgram::OutdoorFeather,
-            "effect_1519efqw" => NativeEffectProgram::OutdoorFogFeather,
+            "effect_w77q49e8" => Zfeather,
+            "effect_wj9j7075" => ZfeatherDissolve,
+            "effect_842ee834" => SimpleFog,
+            "effect_32z8zqf9" => SimpleFogDissolve,
+            "effect_jqj65q53" => Additive,
+            "effect_5e098749" | "effect_ze9wj511" => AdditiveFeather,
+            "effect_737e1je4" | "effect_e3ej38qz" => LocalAdditiveFeather,
+            "effect_z096f2e2" => OutdoorFeather,
+            "effect_1519efqw" => OutdoorFogFeather,
             "effect_50567j38" | "effect_z0z25860" | "effect_8wjj7fj0" | "effect_1w3e5wf8" => {
-                NativeEffectProgram::SimpleFeather
+                SimpleFeather
             }
-            "effect_ezz8jfwj" | "effect_775wj8ww" => NativeEffectProgram::EyeFeather,
-            "effect_910219f6" | "effect_f4225412" | "effect_60e2624u" => {
-                NativeEffectProgram::EyeAdditive
-            }
-            "effect_8e1qf0qq" | "effect_eq3qqw5f" => NativeEffectProgram::SimpleAdditive,
-            "effect_8f63534j" => NativeEffectProgram::SimpleAdditive,
-            "effect_zeqqz943" => NativeEffectProgram::EyeLocalAdditive,
-            "effect_j2z83wz5" | "effect_325z1f9w" | "effect_f63zfq8f" => {
-                NativeEffectProgram::EyeLocalFeather
-            }
-            "effect_3z0w0424" => NativeEffectProgram::FogLocalFeather,
-            "effect_jz61190f" => NativeEffectProgram::EyeFogFeather,
-            "particlecloud_ew972295" => NativeEffectProgram::CloudRain,
-            "particlecloud_j32z635q" => NativeEffectProgram::CloudSnow,
-            "particlecloud_9337w7f6" => NativeEffectProgram::CloudSimple,
-            "particlecloud_w7046j83" => NativeEffectProgram::CloudAdditive,
-            "particlecloud_zwwzq468" => NativeEffectProgram::CloudVertical,
-            "particlecloud_zqe90390" => NativeEffectProgram::CloudOutdoorAdditive,
+            "effect_ezz8jfwj" | "effect_775wj8ww" => EyeFeather,
+            "effect_910219f6" | "effect_f4225412" | "effect_60e2624u" => EyeAdditive,
+            "effect_8e1qf0qq" | "effect_eq3qqw5f" | "effect_8f63534j" => SimpleAdditive,
+            "effect_zeqqz943" => EyeLocalAdditive,
+            "effect_j2z83wz5" | "effect_325z1f9w" | "effect_f63zfq8f" => EyeLocalFeather,
+            "effect_3z0w0424" => FogLocalFeather,
+            "effect_jz61190f" => EyeFogFeather,
+            "particlecloud_ew972295" => CloudRain,
+            "particlecloud_j32z635q" => CloudSnow,
+            "particlecloud_9337w7f6" => CloudSimple,
+            "particlecloud_w7046j83" => CloudAdditive,
+            "particlecloud_zwwzq468" => CloudVertical,
+            "particlecloud_zqe90390" => CloudOutdoorAdditive,
             _ => {
                 let Some((index, source)) = programs
                     .contracts
@@ -212,8 +185,8 @@ impl Definition {
                         self.technique_set
                     ));
                 };
-                NativeEffectProgram::Source {
-                    index: index as u8,
+                Source {
+                    index: u8::try_from(index).map_err(|_| "FX shader index exceeds 255")?,
                     distortion: source.distortion,
                     superflare: source.superflare,
                 }
@@ -228,328 +201,148 @@ impl Definition {
             ));
         }
         // UNLIT may select an editor shader. FX use EMISSIVE.
-        let state_index = self
-            .state_bits_entry
-            .get(3)
-            .copied()
-            .filter(|index| *index >= 0)
-            .ok_or("required EMISSIVE state is absent")?;
-        let state = self
-            .state_bits
-            .get(state_index as usize)
-            .ok_or("required EMISSIVE state is missing")?;
-        // Materials sharing a shader can use different blend factors.
-        let factor = |field: &str| -> Result<BlendFactor, String> {
-            match state.get(field).and_then(|v| v.as_str()) {
-                Some("zero") => Ok(BlendFactor::Zero),
-                Some("one") => Ok(BlendFactor::One),
-                Some("srcalpha") => Ok(BlendFactor::SrcAlpha),
-                Some("invsrcalpha") => Ok(BlendFactor::OneMinusSrcAlpha),
-                Some("invdestalpha") => Ok(BlendFactor::OneMinusDstAlpha),
-                Some("invdestcolor") => Ok(BlendFactor::OneMinusDst),
-                other => Err(format!("port source {field}={other:?}")),
-            }
-        };
-        let blend = BlendState {
-            color: BlendComponent {
-                src_factor: factor("srcBlendRgb")?,
-                dst_factor: factor("dstBlendRgb")?,
-                operation: BlendOperation::Add,
-            },
-            alpha: BlendComponent {
-                src_factor: factor("srcBlendAlpha")?,
-                dst_factor: factor("dstBlendAlpha")?,
-                operation: BlendOperation::Add,
-            },
-        };
-        let depth_compare = match state.get("depthTest").and_then(|v| v.as_str()) {
-            Some("less_equal") => CompareFunction::GreaterEqual,
-            Some("disabled") => CompareFunction::Always,
-            other => return Err(format!("port source depthTest={other:?}")),
-        };
-        for (field, expected) in [
-            ("blendOpRgb", "add"),
-            ("blendOpAlpha", "add"),
-            ("polygonOffset", "offset0"),
-        ] {
-            if state.get(field).and_then(|v| v.as_str()) != Some(expected) {
-                return Err(format!(
-                    "port source {field}={:?} before submitting this effect",
-                    state.get(field)
-                ));
-            }
-        }
-        let alpha_test = match state.get("alphaTest").and_then(|value| value.as_str()) {
-            Some("disabled") => Vec4::ZERO,
-            Some("gt0") => Vec4::X,
-            Some("ge128") => Vec4::new(2., 0., 0., 0.),
-            other => {
-                return Err(format!(
-                    "Unsupported original particle alpha test {other:?}"
-                ));
-            }
-        };
-        for (field, expected) in [
-            ("colorWriteRgb", true),
-            ("colorWriteAlpha", true),
-            ("polymodeLine", false),
-            ("depthWrite", false),
-        ] {
-            if state.get(field).and_then(|v| v.as_bool()) != Some(expected) {
-                return Err(format!(
-                    "port source {field}={:?} before submitting this effect",
-                    state.get(field)
-                ));
-            }
-        }
-        let cull_mode = match state.get("cullFace").and_then(|v| v.as_str()) {
-            Some("back") => Some(Face::Back),
-            Some("front") => Some(Face::Front),
-            Some("none") => None,
-            other => return Err(format!("port source cullFace={other:?}")),
-        };
-        let stencil_face = |value: &serde_json::Value| -> Result<StencilFaceState, String> {
-            for field in ["pass", "fail", "zfail"] {
-                if value.get(field).and_then(|v| v.as_str()) != Some("keep") {
-                    return Err(format!("port original stencil operation {field}"));
-                }
-            }
-            if value.get("func").and_then(|v| v.as_str()) != Some("equal") {
-                return Err("port original stencil comparison".into());
-            }
-            Ok(StencilFaceState {
-                compare: CompareFunction::Equal,
-                fail_op: StencilOperation::Keep,
-                depth_fail_op: StencilOperation::Keep,
-                pass_op: StencilOperation::Keep,
-            })
-        };
-        let stencil = match (state.get("stencilFront"), state.get("stencilBack")) {
-            (None, None) => None,
-            (Some(front), back) => {
-                let front = stencil_face(front)?;
-                let back = back.map(stencil_face).transpose()?.unwrap_or(front);
-                Some(NativeEffectStencil {
-                    front,
-                    back,
-                    read_mask: 0xff,
-                    write_mask: 0xff,
-                    reference: 0,
-                })
-            }
-            (None, Some(_)) => return Err("original back stencil has no front state".into()),
-        };
-        let source = if let NativeEffectProgram::Source { index, .. } = program {
+        let (state, alpha_test) =
+            StateDefinition::for_pass(&self.state_bits_entry, &self.state_bits, 3)?.effect()?;
+        let source = if let Source { index, .. } = program {
             Some(&programs.contracts[usize::from(index)])
         } else {
             None
         };
-        let texture_name = source.map_or("colorMap", |source| source.textures[0].as_str());
-        let mut textures = self
-            .textures
-            .iter()
-            .filter(|v| v.name.as_deref() == Some(texture_name));
-        let texture = textures
-            .next()
-            .ok_or_else(|| format!("Required source texture {texture_name} is absent"))?;
-        if textures.next().is_some() || texture.image.is_empty() {
-            return Err(format!(
-                "Required source texture {texture_name} must have one image"
-            ));
-        }
-        let secondary = source
-            .and_then(|source| source.textures.get(1))
-            .map(|name| {
-                let texture = self
-                    .textures
-                    .iter()
-                    .find(|texture| texture.name.as_ref() == Some(name))
-                    .ok_or_else(|| {
-                        format!("Required original particle texture {name} is absent")
-                    })?;
-                Ok::<_, String>((
-                    image(server, &texture.image),
-                    texture.sampler_state.descriptor()?,
-                ))
-            })
-            .transpose()?;
+        let texture = |name| Slot::Named(name).texture(&self.textures, server, None);
+        let constant = |name| Slot::Named(name).constant(&self.constants);
         let mut source_constants = [Vec4::ZERO; 16];
-        if let Some(source) = source {
+        let ((color_map, color_sampler), secondary) = if let Some(source) = source {
             for binding in &source.constants {
-                let value = self
-                    .constants
-                    .iter()
-                    .find(|constant| constant.name.as_ref() == Some(&binding.name))
-                    .ok_or_else(|| {
-                        format!(
-                            "Required original particle constant {} is absent",
-                            binding.name
-                        )
-                    })?;
-                for component in 0..binding.width {
-                    assert!(value.literal[component].is_finite());
-                    let scale = match binding.name.as_str() {
-                        "FlareIntensity" if program.superflare() => 0.3,
-                        _ => 1.,
-                    };
-                    source_constants[(binding.offset + component) / 4]
-                        [(binding.offset + component) % 4] = value.literal[component] * scale;
+                let mut value = constant(&binding.name)?;
+                if binding.name == "FlareIntensity" && program.superflare() {
+                    value *= 0.3;
                 }
+                binding.write(&mut source_constants, value)?;
             }
-        }
+            match source.textures.as_slice() {
+                [primary] => (texture(primary)?, None),
+                [primary, secondary] => (texture(primary)?, Some(texture(secondary)?)),
+                _ => return Err(format!("{} requires one or two textures", source.family)),
+            }
+        } else {
+            (texture("colorMap")?, None)
+        };
+
         let feather_parms = if matches!(
             program,
-            NativeEffectProgram::Zfeather
-                | NativeEffectProgram::ZfeatherDissolve
-                | NativeEffectProgram::AdditiveFeather
-                | NativeEffectProgram::LocalAdditiveFeather
-                | NativeEffectProgram::OutdoorFeather
-                | NativeEffectProgram::OutdoorFogFeather
-                | NativeEffectProgram::SimpleFeather
-                | NativeEffectProgram::EyeFeather
-                | NativeEffectProgram::EyeLocalFeather
-                | NativeEffectProgram::FogLocalFeather
-                | NativeEffectProgram::EyeFogFeather
+            Zfeather
+                | ZfeatherDissolve
+                | AdditiveFeather
+                | LocalAdditiveFeather
+                | OutdoorFeather
+                | OutdoorFogFeather
+                | SimpleFeather
+                | EyeFeather
+                | EyeLocalFeather
+                | FogLocalFeather
+                | EyeFogFeather
         ) {
-            let mut constants = self
-                .constants
-                .iter()
-                .filter(|v| v.name.as_deref() == Some("featherParms"));
-            let constant = constants.next().ok_or("required featherParms is absent")?;
-            if constants.next().is_some() || !constant.literal.iter().all(|v| v.is_finite()) {
-                return Err("required featherParms must be one finite source float4".into());
-            }
-            Vec4::from_array(constant.literal)
+            constant("featherParms")?
         } else {
             Vec4::ZERO
         };
         let mut additive_parms = [Vec4::ZERO; 4];
         if matches!(
             program,
-            NativeEffectProgram::Additive
-                | NativeEffectProgram::AdditiveFeather
-                | NativeEffectProgram::LocalAdditiveFeather
-                | NativeEffectProgram::EyeFeather
-                | NativeEffectProgram::EyeAdditive
-                | NativeEffectProgram::EyeLocalAdditive
-                | NativeEffectProgram::EyeLocalFeather
-                | NativeEffectProgram::FogLocalFeather
-                | NativeEffectProgram::EyeFogFeather
+            Additive
+                | AdditiveFeather
+                | LocalAdditiveFeather
+                | EyeLocalAdditive
+                | EyeLocalFeather
+                | FogLocalFeather
         ) {
-            for (output, name) in additive_parms.iter_mut().zip([
-                "falloffParms",
-                "falloffBeginColor",
-                "falloffEndColor",
-                "eyeOffsetParms",
-            ]) {
-                if matches!(
-                    program,
-                    NativeEffectProgram::EyeFeather
-                        | NativeEffectProgram::EyeAdditive
-                        | NativeEffectProgram::EyeFogFeather
-                ) && name != "eyeOffsetParms"
-                {
-                    continue;
-                }
-                if name == "eyeOffsetParms"
-                    && matches!(
-                        program,
-                        NativeEffectProgram::AdditiveFeather
-                            | NativeEffectProgram::LocalAdditiveFeather
-                            | NativeEffectProgram::FogLocalFeather
-                    )
-                {
-                    continue;
-                }
-                let mut values = self
-                    .constants
-                    .iter()
-                    .filter(|v| v.name.as_deref() == Some(name));
-                let value = values
-                    .next()
-                    .ok_or_else(|| format!("required {name} is absent"))?;
-                if values.next().is_some() || !value.literal.iter().all(|v| v.is_finite()) {
-                    return Err(format!("required {name} must be one finite source float4"));
-                }
-                *output = Vec4::from_array(value.literal);
-            }
+            additive_parms[0] = constant("falloffParms")?;
+            additive_parms[1] = constant("falloffBeginColor")?;
+            additive_parms[2] = constant("falloffEndColor")?;
         }
-        let alpha_dissolve_parms = if matches!(
+        if matches!(
             program,
-            NativeEffectProgram::ZfeatherDissolve | NativeEffectProgram::SimpleFogDissolve
+            Additive
+                | EyeFeather
+                | EyeAdditive
+                | EyeLocalAdditive
+                | EyeLocalFeather
+                | EyeFogFeather
         ) {
-            let mut values = self
-                .constants
-                .iter()
-                .filter(|v| v.name.as_deref() == Some("alphaDissolveParms"));
-            let value = values
-                .next()
-                .ok_or("required alphaDissolveParms is absent")?;
-            if values.next().is_some() || !value.literal.iter().all(|v| v.is_finite()) {
-                return Err("required alphaDissolveParms must be one finite source float4".into());
-            }
-            Vec4::from_array(value.literal)
+            additive_parms[3] = constant("eyeOffsetParms")?;
+        }
+        let alpha_dissolve_parms = if matches!(program, ZfeatherDissolve | SimpleFogDissolve) {
+            constant("alphaDissolveParms")?
         } else {
             Vec4::ZERO
         };
         Ok(NativeEffectMaterial {
             program,
-            source_shader: source.and(programs.shader.clone()),
-            color_map: image(server, &texture.image),
-            color_sampler: texture.sampler_state.descriptor()?,
+            source_shader: source.and_then(|_| programs.shader.clone()),
+            color_map,
+            color_sampler,
             feather_parms,
             additive_parms,
             alpha_dissolve_parms,
             source_constants,
             alpha_test,
             secondary,
-            state: NativeEffectState {
-                blend,
-                depth_compare,
-                cull_mode,
-                front_face: FrontFace::Cw,
-                stencil,
-            },
+            state,
         })
     }
 }
 
-impl SourceSampler {
-    fn descriptor(&self) -> Result<SamplerDescriptor<'static>, String> {
-        let (filter, anisotropy_clamp) = match self.filter.as_str() {
-            "disabled" | "nearest" => (FilterMode::Nearest, 1),
-            "linear" => (FilterMode::Linear, 1),
-            "aniso2x" | "aniso4x" => (FilterMode::Linear, 2),
-            other => return Err(format!("unknown source sampler filter {other}")),
-        };
-        let mipmap_filter = match self.mip_map.as_str() {
-            "disabled" | "nearest" => MipmapFilterMode::Nearest,
-            "linear" => MipmapFilterMode::Linear,
-            other => return Err(format!("unknown source sampler mipMap {other}")),
-        };
-        let address = |clamp| {
-            if clamp {
-                AddressMode::ClampToEdge
-            } else {
-                AddressMode::Repeat
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_embedded_particle_program_binds_its_exported_slots() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        let server = app.world().resource::<AssetServer>();
+        let mut shaders = Assets::default();
+        for map in MapId::ALL {
+            let programs = Programs::load(map, &mut shaders);
+            assert!(!programs.contracts.is_empty());
+            for (index, source) in programs.contracts.iter().enumerate() {
+                let textures: Vec<_> = source.textures.iter().collect::<BTreeSet<_>>().into_iter()
+                    .map(|name| json!({"name":name, "image":name, "samplerState":{
+                        "clampU":false, "clampV":true, "clampW":false, "filter":"aniso2x", "mipMap":"nearest"
+                    }})).collect();
+                let constants: Vec<_> = source
+                    .constants
+                    .iter()
+                    .map(|c| &c.name)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(|name| json!({"name":name,"literal":[1.,2.,3.,4.]}))
+                    .collect();
+                let definition: Definition = serde_json::from_value(json!({
+                    "_game":"t6", "_type":"material", "_version":1, "techniqueSet":source.family,
+                    "cameraRegion":if source.distortion {"distortion"} else {"emissiveFx"},
+                    "textures":textures, "constants":constants, "stateBitsEntry":[-1,-1,-1,0],
+                    "stateBits":[{
+                        "srcBlendRgb":"srcalpha","dstBlendRgb":"invsrcalpha","blendOpRgb":"add",
+                        "srcBlendAlpha":"one","dstBlendAlpha":"zero","blendOpAlpha":"add",
+                        "alphaTest":"gt0","cullFace":"none","depthTest":"less_equal","polygonOffset":"offset0",
+                        "depthWrite":false,"colorWriteRgb":true,"colorWriteAlpha":true,"polymodeLine":false
+                    }]
+                })).unwrap();
+                let bound = definition
+                    .bind(server, &programs)
+                    .unwrap_or_else(|e| panic!("{}: {e}", source.family));
+                assert!(
+                    matches!(bound.program, NativeEffectProgram::Source {index:i,..} if usize::from(i)==index)
+                );
+                assert_eq!(bound.secondary.is_some(), source.textures.len() == 2);
+                assert_eq!(bound.alpha_test, Vec4::X);
+                assert_eq!(bound.color_sampler.anisotropy_clamp, 2);
+                assert_eq!(bound.source_shader, programs.shader);
             }
-        };
-        Ok(SamplerDescriptor {
-            address_mode_u: address(self.clamp_u),
-            address_mode_v: address(self.clamp_v),
-            address_mode_w: address(self.clamp_w),
-            mag_filter: filter,
-            min_filter: filter,
-            mipmap_filter: if anisotropy_clamp > 1 {
-                MipmapFilterMode::Linear
-            } else {
-                mipmap_filter
-            },
-            lod_min_clamp: 0.,
-            lod_max_clamp: f32::MAX,
-            compare: None,
-            anisotropy_clamp,
-            ..default()
-        })
+        }
     }
 }
