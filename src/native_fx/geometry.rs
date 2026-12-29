@@ -114,8 +114,7 @@ pub(super) fn line_rotation(velocity: Vec3, to_eye: Vec3) -> Option<Quat> {
 
 #[test]
 fn origins_box_marker_keeps_its_axis_when_viewed_from_below() {
-    let catalog: super::Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let catalog = super::test_catalog();
     let marker = &catalog.effects["maps/zombie_tomb/fx_tomb_marker"];
     let facing = crate::staff_puzzles::native_rotation(-90., 0., -90.);
     for line in &marker.elements[..2] {
@@ -178,8 +177,7 @@ pub(super) fn quad(
 
 #[test]
 fn spawn_lantern_tapers_at_the_lens_and_opens_away_from_it() {
-    let catalog: super::Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let catalog = super::test_catalog();
     let ray = catalog.effects["maps/zombie_tomb/fx_tomb_light_md"]
         .elements
         .iter()
@@ -398,8 +396,7 @@ pub(super) fn trail(
 
 #[test]
 fn ray_gun_ribbon_has_width_across_the_flight_path() {
-    let catalog: super::Catalog =
-        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let catalog = super::test_catalog();
     let effect = &catalog.effects["weapon/raygun2/fx_zm_raygun2_ug_bolt_emit"];
     let source = effect.elements[0].trail.as_ref().unwrap();
     let (_, bounds, _) = trail(

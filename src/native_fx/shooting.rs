@@ -156,14 +156,14 @@ fn carry_shots(
             && muzzle.platform == shot.platform
         {
             let start = shot.fixed.translation + shot.fixed.rotation * muzzle.local;
-            if emitter.next.is_empty() {
+            if emitter.schedules.is_empty() {
                 if let Some(previous) = &mut emitter.previous {
                     previous.translation = start;
                 }
             } else {
-                for i in 0..emitter.trail_points.len() {
-                    if emitter.counts[i] == 0 {
-                        emitter.trail_points[i] = Some(start);
+                for schedule in &mut emitter.schedules {
+                    if schedule.count == 0 {
+                        schedule.trail_start = Some(start);
                     }
                 }
             }

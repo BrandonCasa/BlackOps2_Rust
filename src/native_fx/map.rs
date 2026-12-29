@@ -60,7 +60,7 @@ fn play(commands: &mut Commands, placement: &MapEffect) -> Entity {
             .entity(entity)
             .entry::<Emitter>()
             .and_modify(move |mut emitter| {
-                emitter.elapsed = -start;
+                emitter.elapsed_ms = -f64::from(start * 1000.);
                 if scheduled {
                     emitter.start_ms = Some((start * 1000.) as i32 as u32);
                 }
@@ -167,7 +167,7 @@ fn repeated_triggers_preserve_group_delays_and_are_independent_of_persistent_gro
     let world = app.world_mut();
     let mut emitters = world.query::<&Emitter>();
     assert_eq!(emitters.iter(world).count(), 3);
-    assert!(emitters.iter(world).all(|e| e.elapsed == -1.7));
+    assert!(emitters.iter(world).all(|e| e.elapsed_ms == -1700.));
     world.resource_mut::<Exploders>().set(902, false);
     app.update();
     let world = app.world_mut();

@@ -7,11 +7,13 @@ mod light_mixer;
 pub(crate) mod lighting;
 mod map;
 mod material;
+mod schedule;
+use schedule::schedule_element;
 pub(crate) mod shooting;
 mod visuals;
 use crate::rendering::native_effect::{
     EffectSource, NativeCloudObject, NativeEffectDraw, NativeEffectGeometry, NativeEffectMaterial,
-    NativeEffectProgram, NativeEffectTransform, NativeOutdoorMap,
+    NativeEffectTransform, NativeOutdoorMap,
 };
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity};
 use bevy::{ecs::entity::EntityHashSet, math::Affine2, prelude::*};
@@ -180,6 +182,64 @@ impl Element {
         .then_some(0.)
     }
 
+    fn apply_offsets(
+        &self,
+        pose: &mut Transform,
+        parent: &Transform,
+        viewmodel: bool,
+        catalog: &Catalog,
+        seed: u64,
+    ) {
+        let random = |offset| channel(catalog, seed, offset);
+        let mut position = native(std::array::from_fn(|axis| {
+            self.origin[axis].sample(random(axis as i32))
+        }));
+        match self.flags & 0x30 {
+            0 => {}
+            0x10 => {
+                let z = random(4) * 2. - 1.;
+                let (sin, cos) = (random(3) * std::f32::consts::TAU).sin_cos();
+                let radial = (1. - z * z).sqrt();
+                position +=
+                    native([radial * cos, radial * sin, z]) * self.offset_radius.sample(random(5));
+            }
+            _ => {
+                let radius = self.offset_radius.sample(random(5));
+                let (sin, cos) = (random(3) * std::f32::consts::TAU).sin_cos();
+                position += native([
+                    radius * cos,
+                    radius * sin,
+                    self.offset_height.sample(random(4)),
+                ]);
+            }
+        }
+        if viewmodel {
+            position *= parent.scale;
+        }
+        pose.translation += if self.flags & 2 != 0 {
+            parent.rotation * position
+        } else {
+            position
+        };
+        let angles: [f32; 3] =
+            std::array::from_fn(|axis| self.angles[axis].sample(random(6 + axis as i32)));
+        pose.rotation *= if self.kind == 7 && self.rotation_axis == 0xe000_0000 {
+            // Source Z maps to engine Y.
+            Quat::from_rotation_y(angles[2])
+        } else if matches!(self.kind, 1 | 2) {
+            oriented_rotation(angles)
+        } else {
+            Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2])
+        };
+    }
+
+    fn has_child_effects(&self) -> bool {
+        self.effect_attached.is_some()
+            || self.effect_emitted.is_some()
+            || self.effect_on_death.is_some()
+            || self.effect_on_impact.is_some()
+    }
+
     fn follows_emitter(&self) -> bool {
         self.flags & 0xc0 == 0x80
     }
@@ -218,28 +278,41 @@ impl Catalog {
     }
 }
 
+#[cfg(test)]
+fn test_catalog() -> &'static Catalog {
+    static CATALOG: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"))
+    })
+}
+
+#[derive(Default)]
+struct ElementSchedule {
+    next_ms: f64,
+    count: u32,
+    limit: u32,
+    trail_start: Option<Vec3>,
+    trail_remainder: f64,
+    loop_model: Option<Entity>,
+}
+
 #[derive(Component, Default)]
 struct Emitter {
     name: String,
-    elapsed: f32,
-    retire_at: Option<f32>,
-    next: Vec<f32>,
-    counts: Vec<u32>,
-    limits: Vec<u32>,
+    elapsed_ms: f64,
+    retire_at_ms: Option<f64>,
+    schedules: Vec<ElementSchedule>,
     seed: u64,
     start_ms: Option<u32>,
     previous: Option<Transform>,
     lighting: Vec3,
-    trail_points: Vec<Option<Vec3>>,
-    trail_distance: Vec<f32>,
-    loop_models: Vec<(usize, Entity)>,
 }
 impl Emitter {
-    fn advance(&mut self, delta: f32) {
+    fn advance(&mut self, delta_ms: f64) {
         // An event starts now. Only a scheduled map effect or a moving trail
         // already has history on the frame it first reaches the renderer.
         if self.start_ms.is_some() || self.previous.is_some() {
-            self.elapsed += delta;
+            self.elapsed_ms += delta_ms;
         }
     }
 }
@@ -513,9 +586,14 @@ fn oriented_rotation([pitch, yaw, roll]: [f32; 3]) -> Quat {
 fn channel(catalog: &Catalog, seed: u64, offset: i32) -> f32 {
     catalog.random_table[(seed as i32 + 6 + offset) as usize]
 }
-fn integer_range(range: Range, catalog: &Catalog, seed: u64, offset: i32) -> f32 {
+// The source chooses integer values using the low 16 bits of the same
+// random table as the floating-point channels.
+fn random_index(catalog: &Catalog, seed: u64, offset: i32, choices: u64) -> u32 {
     let bits = channel(catalog, seed, offset).to_bits() & 0xffff;
-    range.base + ((bits * (range.amplitude as u32 + 1)) >> 16) as f32
+    ((u64::from(bits) * choices) >> 16) as u32
+}
+fn integer_range(range: Range, catalog: &Catalog, seed: u64, offset: i32) -> f32 {
+    range.base + random_index(catalog, seed, offset, u64::from(range.amplitude as u32) + 1) as f32
 }
 
 fn spawn(
@@ -555,41 +633,48 @@ fn spawn(
     transforms: (bevy::transform::helper::TransformHelper, Query<&Transform>),
     particles: Query<&Owned>,
     mut occupied: Local<EntityHashSet>,
-    mut births: Local<Vec<f32>>,
+    mut births: Local<Vec<f64>>,
 ) {
     // Preview has no game mixer to consume sound requests from looping FX.
     let audio = mixer.is_some();
+    let delta_ms = time.delta_secs_f64() * 1000.;
     let weather = weather
         .as_deref()
         .filter(|_| *map == crate::maps::MapId::Origins);
     occupied.clear();
-    occupied.extend(particles.iter().map(|owner| owner.0));
+    // Only retiring emitters need this lookup. Scan each live particle at
+    // most once and keep the partial index for the next emitter.
+    let mut owners = particles.iter();
+    let mut has_particles = |entity| {
+        occupied.contains(&entity)
+            || owners.any(|owner| {
+                occupied.insert(owner.0);
+                owner.0 == entity
+            })
+    };
     let eye = cameras.iter().next().map(GlobalTransform::translation);
     for (entity, mut emitter, local, parented, stopped, source, viewmodel) in &mut emitters {
         if stopped {
-            if !occupied.contains(&entity) {
+            if !has_particles(entity) {
                 commands.entity(entity).despawn();
             }
             continue;
         }
-        if let Some(retire_at) = emitter.retire_at {
-            emitter.elapsed += time.delta_secs();
-            if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
+        if let Some(retire_at_ms) = emitter.retire_at_ms {
+            emitter.elapsed_ms += delta_ms;
+            if emitter.elapsed_ms >= retire_at_ms && !has_particles(entity) {
                 commands.entity(entity).despawn();
             } else if parented && let Ok(pose) = transforms.0.compute_global_transform(entity) {
                 emitter.previous = Some(pose.compute_transform());
             }
             continue;
         }
-        let Some(effect) = catalog.effects.get(&emitter.name) else {
+        let effect = catalog.effects.get(&emitter.name).unwrap_or_else(|| {
             panic!(
-                "{}",
-                format!(
-                    "Required source effect definition missing: {}",
-                    emitter.name
-                ),
-            );
-        };
+                "Required source effect definition missing: {}",
+                emitter.name
+            )
+        });
         // Transform propagation has yet to run for attached effects.
         let final_frame = matches!(source, Some(AttachedSource::FinalFrame));
         let parent = match source {
@@ -611,8 +696,8 @@ fn spawn(
                 .compute_transform(),
             _ => *local,
         };
-        emitter.advance(time.delta_secs());
-        if emitter.next.is_empty() {
+        emitter.advance(delta_ms);
+        if emitter.schedules.is_empty() {
             let traced_beam = emitter.name == "maps/zombie_tomb/fx_tomb_light_md"
                 && fixtures
                     .iter()
@@ -620,70 +705,48 @@ fn spawn(
             if effect.flags & 1 != 0 {
                 emitter.lighting = lighting.sample(&models, weather, parent.translation);
             }
-            let start = time.elapsed_secs() - emitter.elapsed.min(0.);
-            let start_ms = *emitter
-                .start_ms
-                .get_or_insert_with(|| (start * 1000.) as u32);
-            emitter.seed = u64::from(
-                (((start_ms.wrapping_mul(0x343fd).wrapping_add(0x269ec3)) >> 17) * 479) >> 15,
+            emitter.initialize(
+                effect,
+                &catalog,
+                time.elapsed_secs_f64() * 1000.,
+                traced_beam,
             );
-            let start = emitter.previous.map(|pose| pose.translation);
-            for e in &effect.elements {
-                let delay = integer_range(e.delay_ms, &catalog, emitter.seed, 12) * 0.001;
-                let limit = match e.spawn {
-                    _ if traced_beam
-                        && e.visuals
-                            .iter()
-                            .flatten()
-                            .any(|v| v.material.as_deref() == Some("gfx_fxt_light_ray_spot")) =>
-                    {
-                        0
-                    }
-                    Spawn::Loop { count, .. } => count,
-                    Spawn::Once { count } => {
-                        integer_range(count, &catalog, emitter.seed, 13).max(0.) as u32
-                    }
-                };
-                emitter.next.push(delay);
-                emitter.counts.push(0);
-                emitter.limits.push(limit);
-                emitter.trail_points.push(start);
-                emitter.trail_distance.push(0.);
-            }
         }
         let camera_distance =
             eye.map(|eye| eye.distance_squared(parent.translation) / (0.0254 * 0.0254));
-        for (i, e) in effect.elements.iter().enumerate() {
-            // Near-camera refraction can sample outside the scene texture.
-            if emitter
+        // Near-camera refraction can sample outside the scene texture.
+        let suppress_distortion = camera_distance.is_some_and(|d| d < 64. * 64.)
+            && emitter
                 .name
-                .starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch")
-                && camera_distance.is_some_and(|d| d < 64. * 64.)
+                .starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch");
+        let mut spawned = false;
+        for (i, e) in effect.elements.iter().enumerate() {
+            if suppress_distortion
                 && e.visuals.iter().flatten().any(|v| {
                     v.material
                         .as_deref()
                         .is_some_and(|name| name.contains("fx_distortion"))
                 })
             {
-                emitter.counts[i] = emitter.limits[i];
+                emitter.schedules[i].count = emitter.schedules[i].limit;
                 continue;
             }
-            if emitter.elapsed < emitter.next[i] {
+            if emitter.elapsed_ms < emitter.schedules[i].next_ms {
                 continue;
             }
             let flare = e.continuous_flare();
-            if !flare && e.kind != 5 && emitter.counts[i] >= emitter.limits[i] {
+            if !flare && e.kind != 5 && emitter.schedules[i].count >= emitter.schedules[i].limit {
                 continue;
             }
             let visible =
                 camera_distance.is_none_or(|distance| in_spawn_range(e.spawn_range, distance));
             births.clear();
             if flare {
-                if !visible || emitter.counts[i] != 0 {
+                if !visible || emitter.schedules[i].count != 0 {
                     continue;
                 }
-                emitter.counts[i] = 1;
-                births.push(emitter.elapsed);
+                emitter.schedules[i].count = 1;
+                births.push(emitter.elapsed_ms);
             } else {
                 schedule_element(
                     &mut emitter,
@@ -691,84 +754,41 @@ fn spawn(
                     e,
                     i,
                     parent,
-                    time.delta_secs(),
+                    delta_ms,
                     &catalog,
                     final_frame,
                     &mut births,
                 );
             }
-            if !visible
-                && e.effect_attached.is_none()
-                && e.effect_emitted.is_none()
-                && e.effect_on_death.is_none()
-                && e.effect_on_impact.is_none()
-                && e.kind != 12
-            {
+            if !visible && !e.has_child_effects() && e.kind != 12 {
                 continue;
             }
-            let prior_count = emitter.counts[i] - births.len() as u32;
+            let prior_count = emitter.schedules[i].count.wrapping_sub(births.len() as u32);
             for (birth_index, &born) in births.iter().enumerate() {
-                let particle_seed = ((emitter.seed & 0xffff)
-                    + (u64::from(prior_count + birth_index as u32) & 255) * 0x128
-                    + (born * 1000.) as u64)
-                    % 479;
+                let serial = prior_count.wrapping_add(birth_index as u32);
+                let particle_seed =
+                    ((emitter.seed & 0xffff) + (u64::from(serial) & 255) * 0x128 + born as u64)
+                        % 479;
                 let life = integer_range(e.life_ms, &catalog, particle_seed, 11) * 0.001;
-                let Some(age) = e.sample_age(emitter.elapsed - born, life, time.delta_secs())
-                else {
+                let Some(age) = e.sample_age(
+                    ((emitter.elapsed_ms - born) * 0.001) as f32,
+                    life,
+                    time.delta_secs(),
+                ) else {
                     continue;
                 };
                 let r = channel(&catalog, particle_seed, 17);
                 let mut pose = parent;
                 if e.kind == 5 {
                     if let Some(previous) = emitter.previous {
-                        let phase = ((born - (emitter.elapsed - time.delta_secs()))
-                            / time.delta_secs().max(f32::EPSILON))
-                        .clamp(0., 1.);
+                        let phase = ((born - (emitter.elapsed_ms - delta_ms))
+                            / delta_ms.max(f64::EPSILON))
+                        .clamp(0., 1.) as f32;
                         pose.translation = previous.translation.lerp(parent.translation, phase);
                         pose.rotation = previous.rotation.slerp(parent.rotation, phase);
                     }
                 }
-                let mut position = native(std::array::from_fn(|axis| {
-                    e.origin[axis].sample(channel(&catalog, particle_seed, axis as i32))
-                }));
-                match e.flags & 0x30 {
-                    0 => {}
-                    0x10 => {
-                        let z = channel(&catalog, particle_seed, 4) * 2. - 1.;
-                        let angle = channel(&catalog, particle_seed, 3) * std::f32::consts::TAU;
-                        let radial = (1. - z * z).sqrt();
-                        position += native([radial * angle.cos(), radial * angle.sin(), z])
-                            * e.offset_radius.sample(channel(&catalog, particle_seed, 5));
-                    }
-                    _ => {
-                        let radius = e.offset_radius.sample(channel(&catalog, particle_seed, 5));
-                        let angle = channel(&catalog, particle_seed, 3) * std::f32::consts::TAU;
-                        position += native([
-                            radius * angle.cos(),
-                            radius * angle.sin(),
-                            e.offset_height.sample(channel(&catalog, particle_seed, 4)),
-                        ]);
-                    }
-                }
-                if viewmodel {
-                    position *= parent.scale;
-                }
-                pose.translation += if e.flags & 2 != 0 {
-                    parent.rotation * position
-                } else {
-                    position
-                };
-                let angles: [f32; 3] = std::array::from_fn(|axis| {
-                    e.angles[axis].sample(channel(&catalog, particle_seed, 6 + axis as i32))
-                });
-                pose.rotation *= if e.kind == 7 && e.rotation_axis == 0xe000_0000 {
-                    // Source Z maps to engine Y.
-                    Quat::from_rotation_y(angles[2])
-                } else if matches!(e.kind, 1 | 2) {
-                    oriented_rotation(angles)
-                } else {
-                    Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2])
-                };
+                e.apply_offsets(&mut pose, &parent, viewmodel, &catalog, particle_seed);
                 if audio && let Some(alias) = &e.spawn_sound {
                     crate::audio::emit(
                         &mut commands,
@@ -778,32 +798,22 @@ fn spawn(
                 }
                 let visual = e
                     .visuals
-                    .get(
-                        (((channel(&catalog, particle_seed, 15).to_bits() & 0xffff) as u64
-                            * e.visuals.len() as u64)
-                            >> 16) as usize,
-                    )
+                    .get(random_index(&catalog, particle_seed, 15, e.visuals.len() as u64) as usize)
                     .and_then(Option::as_ref);
                 if e.kind == 12 {
                     if let Some(name) = visual.and_then(|v| v.effect.as_ref()) {
                         let child = emit_child(&mut commands, name, pose, entity);
-                        let age = emitter.elapsed - born - time.delta_secs();
-                        let start_ms = emitter
-                            .start_ms
-                            .unwrap()
-                            .wrapping_add((born * 1000.) as u32);
+                        let age = emitter.elapsed_ms - born - delta_ms;
+                        let start_ms = emitter.start_ms.unwrap().wrapping_add(born as u32);
                         commands
                             .entity(child)
                             .entry::<Emitter>()
                             .and_modify(move |mut emitter| {
-                                emitter.elapsed = age;
+                                emitter.elapsed_ms = age;
                                 emitter.start_ms = Some(start_ms);
                             });
                     } else {
-                        panic!(
-                            "{}",
-                            format!("Source runner has no effect: {}", emitter.name),
-                        );
+                        panic!("Source runner has no effect: {}", emitter.name);
                     }
                     continue;
                 }
@@ -819,27 +829,18 @@ fn spawn(
                 }
                 // Empty model rows can carry child events without submitting a
                 // draw. Purely empty rows still consume their birth and sound.
-                if e.kind == 7
-                    && e.visuals.is_empty()
-                    && e.effect_attached.is_none()
-                    && e.effect_emitted.is_none()
-                    && e.effect_on_death.is_none()
-                    && e.effect_on_impact.is_none()
-                {
+                if e.kind == 7 && e.visuals.is_empty() && !e.has_child_effects() {
                     continue;
                 }
-                let existing = emitter
-                    .loop_models
-                    .iter()
-                    .find(|(index, _)| *index == i)
-                    .map(|&(_, model)| model)
+                let existing = emitter.schedules[i]
+                    .loop_model
                     .filter(|&model| particles.contains(model));
                 let particle_entity = existing.unwrap_or_else(|| {
                     commands
                         .spawn((SessionEntity, Owned(entity), pose, Visibility::default()))
                         .id()
                 });
-                occupied.insert(entity);
+                spawned = true; // Deferred spawns are absent from the particle query.
                 let mut particle = Particle {
                     element: i,
                     initial: pose,
@@ -852,7 +853,7 @@ fn spawn(
                         .sample(channel(&catalog, particle_seed, 18)),
                     seed: particle_seed,
                     trail_start: None,
-                    atlas_start: e.atlas.index,
+                    atlas_start: e.atlas.initial_frame(&catalog, particle_seed, serial),
                     emitted_at: pose.translation,
                     emit_step: (e.emit_distance.sample(channel(&catalog, particle_seed, 14))
                         + e.emit_distance_variance
@@ -866,19 +867,6 @@ fn spawn(
                     collision_velocity: Vec3::ZERO,
                     resting: false,
                 };
-                if !e.visuals.is_empty() && !matches!(e.kind, 6..=9) {
-                    let entries = e.atlas.entry_count_and_range & 0x1ff;
-                    particle.atlas_start = match e.atlas.behavior & 3 {
-                        0 => e.atlas.index,
-                        1 => {
-                            (((channel(&catalog, particle_seed, 16).to_bits() & 0xffff) as u64
-                                * u64::from(entries))
-                                >> 16) as u32
-                        }
-                        2 => (prior_count + birth_index as u32) & (entries - 1),
-                        _ => 0,
-                    };
-                }
                 if e.kind == 8 {
                     commands
                         .entity(particle_entity)
@@ -890,10 +878,7 @@ fn spawn(
                     );
                 } else if e.kind == 7 && !e.visuals.is_empty() {
                     let Some(model) = visual.and_then(|v| v.model.as_ref()) else {
-                        panic!(
-                            "{}",
-                            format!("Source model effect has no model: {}", emitter.name),
-                        );
+                        panic!("Source model effect has no model: {}", emitter.name);
                     };
                     if !visible {
                         commands.entity(particle_entity).insert(Visibility::Hidden);
@@ -904,15 +889,11 @@ fn spawn(
                         // Asynchronous model setup can outlast the interval between births.
                         if e.visuals.len() == 1
                             && e.life_ms.amplitude == 0.
-                            && e.effect_attached.is_none()
-                            && e.effect_emitted.is_none()
-                            && e.effect_on_death.is_none()
-                            && e.effect_on_impact.is_none()
+                            && !e.has_child_effects()
                             && matches!(e.spawn, Spawn::Loop { interval_ms, count }
                                 if count > 1 && interval_ms as f32 == e.life_ms.base)
                         {
-                            emitter.loop_models.retain(|(index, _)| *index != i);
-                            emitter.loop_models.push((i, particle_entity));
+                            emitter.schedules[i].loop_model = Some(particle_entity);
                         }
                     }
                 } else if !e.visuals.is_empty() {
@@ -925,11 +906,8 @@ fn spawn(
                     });
                     let Some(name) = name else {
                         panic!(
-                            "{}",
-                            format!(
-                                "Source effect type {} has no visual: {}",
-                                e.kind, emitter.name
-                            ),
+                            "Source effect type {} has no visual: {}",
+                            e.kind, emitter.name
                         );
                     };
                     if e.kind == 11 {
@@ -1005,29 +983,7 @@ fn spawn(
                             ));
                         } else {
                             assert!(
-                                matches!(
-                                    native_material.program,
-                                    NativeEffectProgram::Source { .. }
-                                ) || matches!(
-                                    native_material.program,
-                                    NativeEffectProgram::Zfeather
-                                        | NativeEffectProgram::ZfeatherDissolve
-                                        | NativeEffectProgram::SimpleFog
-                                        | NativeEffectProgram::SimpleFogDissolve
-                                        | NativeEffectProgram::Additive
-                                        | NativeEffectProgram::AdditiveFeather
-                                        | NativeEffectProgram::LocalAdditiveFeather
-                                        | NativeEffectProgram::OutdoorFeather
-                                        | NativeEffectProgram::OutdoorFogFeather
-                                        | NativeEffectProgram::SimpleFeather
-                                        | NativeEffectProgram::EyeFeather
-                                        | NativeEffectProgram::EyeAdditive
-                                        | NativeEffectProgram::SimpleAdditive
-                                        | NativeEffectProgram::EyeLocalAdditive
-                                        | NativeEffectProgram::EyeLocalFeather
-                                        | NativeEffectProgram::FogLocalFeather
-                                        | NativeEffectProgram::EyeFogFeather
-                                ),
+                                !native_material.program.cloud(),
                                 "Original sprite element requires its selected packed particle program"
                             );
                             if native_material.program.outdoor() {
@@ -1037,17 +993,14 @@ fn spawn(
                                 );
                             }
                             if e.kind == 5 {
-                                if e.trail.is_none() {
-                                    panic!(
-                                        "{}",
-                                        format!(
-                                            "Required source trail geometry missing: {}",
-                                            emitter.name
-                                        ),
-                                    );
-                                };
-                                let start = emitter.trail_points[i].unwrap_or(pose.translation);
-                                emitter.trail_points[i] = Some(pose.translation);
+                                assert!(
+                                    e.trail.is_some(),
+                                    "Required source trail geometry missing: {}",
+                                    emitter.name
+                                );
+                                let start =
+                                    emitter.schedules[i].trail_start.unwrap_or(pose.translation);
+                                emitter.schedules[i].trail_start = Some(pose.translation);
                                 particle.trail_start = Some(start);
                             }
                             // Out-of-range particles can still drive child effects.
@@ -1066,7 +1019,7 @@ fn spawn(
                                             let total = (e.life_ms.base as u32)
                                                 .div_ceil(interval_ms)
                                                 .max(1);
-                                            (((prior_count + birth_index as u32) % total) as u8, 1)
+                                            ((serial % total) as u8, 1)
                                         }
                                         _ => (0, 1),
                                     };
@@ -1142,159 +1095,25 @@ fn spawn(
         }
         emitter.previous = Some(parent);
         if final_frame {
-            emitter.retire_at = Some(0.);
+            emitter.retire_at_ms = Some(0.);
             continue;
         }
-        let finished = effect.elements.iter().enumerate().all(|(i, element)| {
-            if element.kind == 5 && i < effect.looping_count && effect.looping_life_ms > 0. {
-                return emitter.elapsed >= effect.looping_life_ms * 0.001;
-            }
-            emitter.counts[i] >= emitter.limits[i]
-                || (i < effect.looping_count
-                    && effect.looping_life_ms > 0.
-                    && emitter.next[i] > effect.looping_life_ms * 0.001)
-        });
-        if finished {
-            let retire_at = effect.non_looping_life_ms * 0.001;
-            if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
+        if emitter.finished(effect) {
+            let retire_at_ms = f64::from(effect.non_looping_life_ms);
+            if emitter.elapsed_ms >= retire_at_ms && !spawned && !has_particles(entity) {
                 commands.entity(entity).despawn();
             } else {
-                emitter.retire_at = Some(retire_at);
+                emitter.retire_at_ms = Some(retire_at_ms);
             }
         }
     }
 }
-fn schedule_element(
-    emitter: &mut Emitter,
-    effect: &SourceEffect,
-    element: &Element,
-    index: usize,
-    current: Transform,
-    delta: f32,
-    catalog: &Catalog,
-    final_frame: bool,
-    births: &mut Vec<f32>,
-) {
-    if element.kind == 5 {
-        let Some(trail) = &element.trail else {
-            return;
-        };
-        let Some(previous) = emitter.previous else {
-            births.push(emitter.elapsed);
-            emitter.counts[index] += 1;
-            return;
-        };
-        let distance = previous.translation.distance(current.translation);
-        let step = trail.split_distance * 0.0254;
-        if step <= 0. || distance <= 0. {
-            return;
-        }
-        let from = emitter.trail_distance[index];
-        let to = from + distance;
-        let mut crossing = (from / step).floor() * step + step;
-        while crossing <= to {
-            births.push(emitter.elapsed - delta + delta * (crossing - from) / distance);
-            crossing += step;
-        }
-        if final_frame && to - (crossing - step) > f32::EPSILON {
-            births.push(emitter.elapsed);
-        }
-        emitter.counts[index] += births.len() as u32;
-        emitter.trail_distance[index] = to;
-        return;
-    }
-    let gap = emitter.elapsed - emitter.next[index];
-    if gap > 0.128
-        && let Spawn::Loop { interval_ms, .. } = element.spawn
-        && interval_ms > 0
-    {
-        let life = max_element_life(element, false, catalog, gap * 1000., &mut Vec::new()) * 0.001;
-        let cutoff = emitter.elapsed - life - 0.001;
-        let step = interval_ms as f32 * 0.001;
-        let skip = ((cutoff - emitter.next[index]) / step).ceil().max(0.) as u32;
-        let skip = skip.min(emitter.limits[index] - emitter.counts[index]);
-        emitter.counts[index] += skip;
-        emitter.next[index] += skip as f32 * step;
-    }
-    while emitter.next[index] <= emitter.elapsed && emitter.counts[index] < emitter.limits[index] {
-        if index < effect.looping_count
-            && effect.looping_life_ms > 0.
-            && emitter.next[index] > effect.looping_life_ms * 0.001
-        {
-            break;
-        }
-        births.push(emitter.next[index]);
-        emitter.counts[index] += 1;
-        emitter.next[index] += match element.spawn {
-            Spawn::Loop { interval_ms, .. } => interval_ms as f32 * 0.001,
-            _ => 0.,
-        };
-        if matches!(element.spawn, Spawn::Loop { interval_ms: 0, .. }) {
-            break;
-        }
-    }
-}
-
 fn in_spawn_range(range: Range, distance_squared: f32) -> bool {
     range.amplitude == 0.
         || (range.base * range.base <= distance_squared
             && distance_squared <= (range.base + range.amplitude).powi(2))
 }
 
-fn max_element_life(
-    element: &Element,
-    include_loops: bool,
-    catalog: &Catalog,
-    cap: f32,
-    stack: &mut Vec<String>,
-) -> f32 {
-    if element.kind == 5 {
-        return cap;
-    }
-    let mut life = element.delay_ms.base
-        + element.delay_ms.amplitude
-        + element.life_ms.base
-        + element.life_ms.amplitude;
-    if include_loops && let Spawn::Loop { count, interval_ms } = element.spawn {
-        life += count.saturating_sub(1) as f32 * interval_ms as f32;
-    }
-    if life >= cap {
-        return cap;
-    }
-    let own_life = life;
-    let children = element
-        .visuals
-        .iter()
-        .flatten()
-        .filter_map(|v| v.effect.as_ref())
-        .map(|name| (name, 0.))
-        .chain(
-            [
-                &element.effect_on_impact,
-                &element.effect_on_death,
-                &element.effect_emitted,
-                &element.effect_attached,
-            ]
-            .into_iter()
-            .flatten()
-            .map(|name| (name, own_life)),
-        );
-    for (name, offset) in children {
-        if stack.contains(name) {
-            return cap;
-        }
-        stack.push(name.clone());
-        for child in &catalog.effects[name.trim_start_matches(',')].elements {
-            life = life.max(offset + max_element_life(child, true, catalog, cap, stack));
-            if life >= cap {
-                stack.pop();
-                return cap;
-            }
-        }
-        stack.pop();
-    }
-    life
-}
 fn indices(length: usize, age: f32) -> (usize, usize, f32) {
     let f = age.clamp(0., 1.) * length.saturating_sub(1) as f32;
     let a = f.floor() as usize;
@@ -1311,8 +1130,7 @@ fn cloud_range(element: &Element, catalog: &Catalog, seed: u64) -> (u32, u32) {
         23,
     )
     .clamp(1., 1024.) as u32;
-    let selection = channel(catalog, seed, 23).to_bits() & 0xffff;
-    let start = ((1025 - count) * selection) >> 16;
+    let start = random_index(catalog, seed, 23, u64::from(1025 - count));
     let distribution = if element.flags & (1 << 22) != 0 {
         1024
     } else {
@@ -1359,40 +1177,60 @@ fn visual(s: &VisualSample, r: f32, seed: u64, catalog: &Catalog) -> ([f32; 4], 
         s.base.scale + channel(catalog, seed, 22) * s.amplitude.scale,
     )
 }
-fn atlas_transform(atlas: &Atlas, start: u32, age: f32, life: f32) -> Result<Affine2, String> {
-    let entries = atlas.entry_count_and_range & 0x1ff;
-    if entries == 1 {
-        return Ok(Affine2::IDENTITY);
+impl Atlas {
+    fn entries(&self) -> u32 {
+        self.entry_count_and_range & 0x1ff
     }
-    let range = if atlas.behavior & 3 == 3 {
-        atlas.entry_count_and_range >> 9
-    } else {
-        entries
-    };
-    let advance = if atlas.behavior & 4 != 0 {
-        (age / life * range as f32) as u32
-    } else {
-        atlas.fps * (age * 1000.) as u32 / 1000
-    };
-    let mut frame = start + advance;
-    if atlas.behavior & 8 != 0 && frame >= atlas.loop_count * range {
-        frame = range - 1;
+    fn initial_frame(&self, catalog: &Catalog, seed: u64, serial: u32) -> u32 {
+        let entries = self.entries();
+        match self.behavior & 3 {
+            0 => self.index,
+            1 => random_index(catalog, seed, 16, u64::from(entries)),
+            2 => serial & entries.saturating_sub(1),
+            _ => 0,
+        }
     }
-    if atlas.behavior & 3 == 3 {
-        frame = frame + atlas.index - (frame / range) * range;
+    fn transform(&self, start: u32, age: f32, life: f32) -> Affine2 {
+        let entries = self.entries();
+        if entries <= 1 {
+            return Affine2::IDENTITY;
+        }
+        let subrange = self.behavior & 3 == 3;
+        let range = if subrange {
+            self.entry_count_and_range >> 9
+        } else {
+            entries
+        };
+        if range == 0 {
+            return Affine2::IDENTITY;
+        }
+        // Keep source millisecond quantization without overflowing a u32 product.
+        let advance = if self.behavior & 4 != 0 {
+            u64::from((age / life * range as f32) as u32)
+        } else {
+            u64::from(self.fps) * u64::from((age * 1000.) as u32) / 1000
+        };
+        let mut frame = u64::from(start) + advance;
+        if self.behavior & 8 != 0 && frame >= u64::from(self.loop_count) * u64::from(range) {
+            frame = u64::from(range - 1);
+        }
+        if subrange {
+            frame = frame % u64::from(range) + u64::from(self.index);
+        }
+        let frame = frame as u32 & (entries - 1);
+        let columns = 1u32 << self.column_bits;
+        let rows = 1u32 << self.row_bits;
+        Affine2::from_scale_angle_translation(
+            Vec2::new(1. / columns as f32, 1. / rows as f32),
+            0.,
+            Vec2::new(
+                (frame & (columns - 1)) as f32 / columns as f32,
+                (frame >> self.column_bits) as f32 / rows as f32,
+            ),
+        )
     }
-    frame &= entries - 1;
-    let columns = 1u32 << atlas.column_bits;
-    let rows = 1u32 << atlas.row_bits;
-    Ok(Affine2::from_scale_angle_translation(
-        Vec2::new(1. / columns as f32, 1. / rows as f32),
-        0.,
-        Vec2::new(
-            (frame & (columns - 1)) as f32 / columns as f32,
-            (frame >> atlas.column_bits) as f32 / rows as f32,
-        ),
-    ))
 }
+
 // Distance-based emitters (including Ray Gun rings) measure travel in the
 // contact frame. A turning deck must not keep producing rings after impact.
 fn trail_emissions(
@@ -1453,7 +1291,7 @@ fn animate(
             continue;
         };
         let e = &catalog.effects[&emitter.name].elements[p.element];
-        if e.continuous_flare() && !stopped && emitter.retire_at.is_none() {
+        if e.continuous_flare() && !stopped && emitter.retire_at_ms.is_none() {
             p.age = 0.;
         } else {
             p.age += time.delta_secs();
@@ -1717,16 +1555,11 @@ fn animate(
             }
             continue;
         }
-        let mut uv = match atlas_transform(&e.atlas, p.atlas_start, p.age, p.life) {
-            Ok(uv) => uv,
-            Err(error) => {
-                panic!("{}", error);
-            }
-        };
-        if let Some(trail) = &e.trail {
-            if trail.scroll_ms != 0. {
-                uv.translation.x -= p.age * 1000. / trail.scroll_ms;
-            }
+        let mut uv = e.atlas.transform(p.atlas_start, p.age, p.life);
+        if let Some(trail) = &e.trail
+            && trail.scroll_ms != 0.
+        {
+            uv.translation.x -= p.age * 1000. / trail.scroll_ms;
         }
         color[3] *= camera.map_or(1., |camera| {
             distance_fade(e, camera.translation.distance(pose.translation) / 0.0254)
@@ -1916,6 +1749,52 @@ mod timing_tests {
     use super::*;
 
     #[test]
+    fn every_authored_atlas_stays_inside_its_texture() {
+        let catalog = test_catalog();
+        for effect in catalog.effects.values() {
+            let mut emitter = Emitter::default();
+            emitter.initialize(effect, catalog, 0., false);
+            assert_eq!(emitter.schedules.len(), effect.elements.len());
+            for element in &effect.elements {
+                let atlas = &element.atlas;
+                let start = atlas.initial_frame(catalog, emitter.seed, u32::MAX);
+                for age in [0., 1. / 60., 0.99, 86_400.] {
+                    let uv = atlas.transform(start, age, age.max(1.));
+                    if atlas.entries() <= 1 {
+                        assert_eq!(uv, Affine2::IDENTITY);
+                    }
+                    let max = uv.transform_point2(Vec2::ONE);
+                    assert!(uv.translation.cmpge(Vec2::ZERO).all());
+                    assert!(max.cmple(Vec2::ONE).all());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn atlas_subranges_wrap_then_hold_on_the_last_frame() {
+        let mut atlas = Atlas {
+            behavior: 3,
+            column_bits: 2,
+            row_bits: 1,
+            fps: 4,
+            index: 3,
+            loop_count: 2,
+            entry_count_and_range: 8 | (2 << 9),
+        };
+        let frames = |atlas: &Atlas| {
+            [0., 0.249, 0.25, 0.50, 1., 1.5].map(|age| atlas.transform(0, age, 2.).translation)
+        };
+        let a = Vec2::new(0.75, 0.);
+        let b = Vec2::new(0., 0.5);
+        assert_eq!(frames(&atlas), [a, a, b, a, a, a]);
+        atlas.behavior |= 8;
+        assert_eq!(frames(&atlas), [a, a, b, a, b, b]);
+        atlas.entry_count_and_range = 8;
+        assert_eq!(atlas.transform(0, 0., 1.), Affine2::IDENTITY);
+    }
+
+    #[test]
     fn launcher_heat_scales_only_the_near_camera_uv_offsets() {
         let color = [80., 40., 255., 24.];
         assert_eq!(launcher_refraction(color, 25., 50.), [20., 10., 255., 24.]);
@@ -1926,34 +1805,33 @@ mod timing_tests {
 
     #[test]
     fn the_first_sample_is_now_unless_the_effect_has_history() {
-        for delta in [1. / 120., 1. / 60., 1. / 30., 0.1] {
+        for delta in [1000. / 120., 1000. / 60., 1000. / 30., 100.] {
             let mut shot = Emitter::default();
             shot.advance(delta);
-            assert_eq!(shot.elapsed, 0.);
+            assert_eq!(shot.elapsed_ms, 0.);
             shot.start_ms = Some(0);
             shot.advance(delta);
-            assert_eq!(shot.elapsed, delta);
+            assert_eq!(shot.elapsed_ms, delta);
 
             let mut map = Emitter {
-                elapsed: -0.5,
+                elapsed_ms: -500.,
                 start_ms: Some(500),
                 ..default()
             };
             map.advance(delta);
-            assert_eq!(map.elapsed, delta - 0.5);
+            assert_eq!(map.elapsed_ms, delta - 500.);
             let mut trail = Emitter {
                 previous: Some(Transform::IDENTITY),
                 ..default()
             };
             trail.advance(delta);
-            assert_eq!(trail.elapsed, delta);
+            assert_eq!(trail.elapsed_ms, delta);
         }
     }
 
     #[test]
     fn short_flashes_sample_once_when_a_frame_crosses_their_entire_lifetime() {
-        let catalog: Catalog =
-            crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+        let catalog = test_catalog();
         let flash = &catalog.effects["weapon/muzzleflashes/fx_muz_lg_gas_flash_1p"];
         for delta in [1. / 120., 1. / 60., 1. / 30., 0.1] {
             for e in &flash.elements {
@@ -1971,12 +1849,10 @@ mod timing_tests {
         let line = trail.elements.iter().find(|e| e.kind == 5).unwrap();
         let mut emitter = Emitter {
             previous: Some(Transform::IDENTITY),
-            next: vec![0.],
-            counts: vec![0],
-            trail_distance: vec![0.],
+            schedules: vec![default()],
             ..default()
         };
-        emitter.advance(0.1);
+        emitter.advance(100.);
         let mut births = Vec::new();
         schedule_element(
             &mut emitter,
@@ -1984,11 +1860,11 @@ mod timing_tests {
             line,
             0,
             Transform::from_xyz(1., 0., 0.),
-            0.1,
-            &catalog,
+            100.,
+            catalog,
             true,
             &mut births,
         );
-        assert_eq!(births, [0.1]);
+        assert_eq!(births, [100.]);
     }
 }
