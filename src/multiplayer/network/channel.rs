@@ -21,22 +21,39 @@ pub(super) const MAX_INPUT: usize = 4096;
 pub(super) const MAX_SNAPSHOT: usize = 512 * 1024;
 const HEADER: usize = 5;
 
-pub(super) type Frame = Arc<[u8]>;
+pub(super) type Frame = Arc<Vec<u8>>;
+
+#[derive(Default)]
+pub(super) struct Encoder(Frame);
+
+impl Encoder {
+    // Most sends finish immediately. Keep their allocation for the next tick,
+    // but never copy or overwrite a frame still queued on a slow connection.
+    pub fn encode(&mut self, kind: u8, value: &impl Serialize) -> io::Result<Frame> {
+        if Arc::strong_count(&self.0) > 1 {
+            self.0 = Frame::default();
+        }
+        let bytes = Arc::make_mut(&mut self.0);
+        bytes.clear();
+        bytes.resize(HEADER, kind);
+        serde_json::to_writer(&mut *bytes, value)?;
+        let length = bytes.len() - HEADER;
+        let max = if kind == SNAPSHOT {
+            MAX_SNAPSHOT
+        } else {
+            MAX_INPUT
+        };
+        if length > max {
+            self.0 = Frame::default();
+            return Err(invalid("Game packet exceeds size limit"));
+        }
+        bytes[1..HEADER].copy_from_slice(&(length as u32).to_be_bytes());
+        Ok(self.0.clone())
+    }
+}
 
 pub(super) fn encode(kind: u8, value: &impl Serialize) -> io::Result<Frame> {
-    let mut bytes = vec![kind; HEADER];
-    serde_json::to_writer(&mut bytes, value)?;
-    let length = bytes.len() - HEADER;
-    let max = if kind == SNAPSHOT {
-        MAX_SNAPSHOT
-    } else {
-        MAX_INPUT
-    };
-    if length > max {
-        return Err(invalid("Game packet exceeds size limit"));
-    }
-    bytes[1..HEADER].copy_from_slice(&(length as u32).to_be_bytes());
-    Ok(bytes.into())
+    Encoder::default().encode(kind, value)
 }
 
 fn fill(stream: &mut TcpStream, bytes: &mut [u8], offset: &mut usize) -> io::Result<bool> {
@@ -79,7 +96,9 @@ impl Channel {
         })
     }
 
-    pub fn next(&mut self, max: usize) -> io::Result<Option<(u8, Vec<u8>)>> {
+    /// Parse in place, take the payload for a deferred command, or swap it
+    /// with the previous snapshot. Only complete packets leave the channel.
+    pub fn next(&mut self, max: usize) -> io::Result<Option<(u8, &mut Vec<u8>)>> {
         if self.header_read < HEADER {
             if !fill(&mut self.stream, &mut self.header, &mut self.header_read)? {
                 return Ok(None);
@@ -96,7 +115,7 @@ impl Channel {
         self.header_read = 0;
         self.body_read = 0;
         self.last_packet = Instant::now();
-        Ok(Some((self.header[0], std::mem::take(&mut self.body))))
+        Ok(Some((self.header[0], &mut self.body)))
     }
 
     pub fn send(&mut self, frame: Frame) -> io::Result<()> {
