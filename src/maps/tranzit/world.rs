@@ -967,7 +967,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     let grenades = world.resource::<crate::equipment::EquipmentEvidence>();
     let duds = grenades.duds;
     let reactor_grade = world.resource::<ReactorGrade>().0;
-    let last_grenade = grenades.events.last().cloned();
+    let last_grenade = grenades.last.clone();
     let mines = world.resource::<crate::mines::MineEvidence>();
     let blocked = mines.blocked;
     let planted = mines.placed;

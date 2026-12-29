@@ -93,19 +93,8 @@ fn arm(mine: &mut EntityCommands, profile: &MineDefinition, unsafe_plant: bool) 
 pub struct MineEvidence {
     pub placed: u32,
     pub unsafe_plants: u32,
-    pub triggered: u32,
     pub detonated: u32,
     pub blocked: u32,
-    pub replenished: u32,
-    pub peak_owned: usize,
-    pub events: Vec<serde_json::Value>,
-}
-impl MineEvidence {
-    fn record(&mut self, event: serde_json::Value) {
-        if self.events.len() < 128 {
-            self.events.push(event)
-        }
-    }
 }
 pub fn install(app: &mut App) {
     app.init_resource::<MineEvidence>()
@@ -132,7 +121,6 @@ fn replenish(
     mut started: MessageReader<crate::rounds::RoundStarted>,
     definition: Res<GameDefinition>,
     mut players: Query<&mut MineInventory>,
-    mut evidence: ResMut<MineEvidence>,
 ) {
     for event in started.read() {
         if event.session != *session {
@@ -146,8 +134,6 @@ fn replenish(
                 .and_then(|w| w.mine.as_ref())
             {
                 inventory.count = profile.stock;
-                evidence.replenished += 1;
-                evidence.record(serde_json::json!({"event":"replenish","round":event.round,"stock":inventory.count}));
             }
         }
     }
@@ -283,8 +269,6 @@ fn place(
             inventory.remaining = profile.recovery_seconds;
             evidence.placed += 1;
             evidence.unsafe_plants += u32::from(unsafe_plant);
-            evidence.peak_owned = evidence.peak_owned.max(owned + usize::from(!unsafe_plant));
-            evidence.record(serde_json::json!({"event":"place","position":position.to_array(),"owned":owned,"unsafe":unsafe_plant,"stock":inventory.count}));
         } else if pressed
             && inventory.count > 0
             && !grenades.busy()
@@ -327,7 +311,6 @@ fn tick_fuses(
             source: None,
         });
         evidence.detonated += 1;
-        evidence.record(serde_json::json!({"event":"detonate","unsafe":mine.unsafe_plant}));
         commands.entity(entity).despawn();
     }
 }
@@ -340,7 +323,6 @@ fn detect(
         (Entity, &Vitality, &Transform, &Collider),
         (With<crate::enemies::Zombie>, Without<ColliderDisabled>),
     >,
-    mut evidence: ResMut<MineEvidence>,
 ) {
     for (entity, mine, pose, sensor) in &mines {
         let profile = &mine.profile;
@@ -388,8 +370,6 @@ fn detect(
                 .entity(entity)
                 .remove::<MineSensor>()
                 .insert(MineFuse(profile.alert_seconds));
-            evidence.triggered += 1;
-            evidence.record(serde_json::json!({"event":"trigger","target":target.to_bits(),"delay":profile.alert_seconds,"distance":delta.length()}));
             break;
         }
     }
