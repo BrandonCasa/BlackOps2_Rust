@@ -182,9 +182,7 @@ pub(super) fn animate(
             .0
             .path()
             .and_then(|p| p.path().to_str())
-            .and_then(|path| game.scene_animations.get(path))
-            .and_then(|tracks| tracks.get(&script.name))
-            .and_then(|p| p.as_deref())
+            .and_then(|path| game.scene_clip(path, &script.name).flatten())
         else {
             continue;
         };

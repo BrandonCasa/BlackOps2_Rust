@@ -10,7 +10,9 @@ use crate::{
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+
+pub type BarrierClips = Vec<Arc<BarrierActorClip>>;
 
 #[derive(Clone, Deserialize)]
 pub struct BarrierDefinition {
@@ -30,24 +32,23 @@ pub struct BarrierDefinition {
     pub repair_height: f32,
     pub repair_interval: f32,
     pub repair_points: u32,
-    pub taunt: Option<BarrierActorAction>,
-    pub reach_through: Option<BarrierActorAction>,
-    pub enter: Option<BarrierEntryDefinition>,
+    pub taunt: Option<Arc<BarrierActorAction>>,
+    pub reach_through: Option<Arc<BarrierActorAction>>,
+    pub enter: Option<Arc<BarrierEntryDefinition>>,
 }
 #[derive(Clone, Deserialize)]
 pub struct BarrierEntryDefinition {
-    pub standing: BTreeMap<String, Vec<BarrierActorClip>>,
-    pub crawler: BTreeMap<String, Vec<BarrierActorClip>>,
+    pub standing: BTreeMap<String, BarrierClips>,
+    pub crawler: BTreeMap<String, BarrierClips>,
 }
 #[derive(Clone, Deserialize)]
 pub struct BarrierActorAction {
-    pub state: String,
     pub frequency: u32,
     pub range: f32,
-    pub clips: Vec<BarrierActorClip>,
+    pub clips: BarrierClips,
 }
 impl BarrierActorAction {
-    pub(crate) fn reach_clip(&self, slot: usize, random: u32) -> Option<&BarrierActorClip> {
+    pub(crate) fn reach_clip(&self, slot: usize, random: u32) -> Option<&Arc<BarrierActorClip>> {
         if slot == 0 {
             self.clips.get(random as usize % self.clips.len().max(1))
         } else {
@@ -67,7 +68,6 @@ impl BarrierActorAction {
 pub struct BarrierActorClip {
     pub name: String,
     pub seconds: f32,
-    pub duration: f32,
     pub hits: Vec<f32>,
     pub motion: Option<crate::origins::content::AnimationRootMotion>,
 }
@@ -78,7 +78,7 @@ impl BarrierDefinition {
         slot: usize,
         crawler: bool,
         random: u32,
-    ) -> Option<&BarrierActorClip> {
+    ) -> Option<&Arc<BarrierActorClip>> {
         let entry = self.enter.as_ref()?;
         let gait = match gait {
             crate::rounds::Gait::Walk => "walk",

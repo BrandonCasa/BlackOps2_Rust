@@ -65,9 +65,7 @@ impl Scenes {
             _ => format!("{base}_anim"),
         };
         let clip = native_scene(game, model)
-            .and_then(|path| game.scene_animations.get(path))
-            .and_then(|tracks| tracks.get(&clip))
-            .and_then(Option::as_ref)
+            .and_then(|path| game.scene_clip(path, &clip).flatten())
             .map(|_| clip);
         let entity = site.spawn(commands, game, server);
         // WorldInstanceReady binds each animated mesh exactly once. Delayed

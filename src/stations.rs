@@ -236,7 +236,7 @@ fn present_pack(
         return;
     }
     let scene = source.0.path().expect("Pack-a-Punch scene");
-    let paths = &game.scene_animations[scene.path().to_str().expect("Pack-a-Punch scene path")];
+    let paths = &game.scene_models[scene.path().to_str().expect("Pack-a-Punch scene path")].clips;
     while visual.assembled != count {
         let (part, action, next) = if count > visual.assembled {
             (visual.assembled, "packapunch", visual.assembled + 1)
@@ -388,7 +388,8 @@ pub(crate) fn present_boxes(
             (_, BoxPose::Leaving) => "o_zombie_magic_box_leave",
         };
         let scene = source.0.path().expect("Mystery Box scene");
-        let paths = &game.scene_animations[scene.path().to_str().expect("Mystery Box scene path")];
+        let paths =
+            &game.scene_models[scene.path().to_str().expect("Mystery Box scene path")].clips;
         let path = paths[name]
             .as_deref()
             .expect("Mystery Box source animation");

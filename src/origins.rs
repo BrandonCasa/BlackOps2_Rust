@@ -23,10 +23,7 @@ pub struct GameDefinition {
     #[serde(skip)]
     pub(crate) stations: Option<crate::stations::StationLayout>,
     #[serde(skip)]
-    pub scene_animations:
-        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<String>>>,
-    #[serde(skip)]
-    pub scene_models: std::collections::BTreeMap<String, String>,
+    pub(crate) scene_models: std::collections::BTreeMap<String, actors::SceneModel>,
     #[serde(skip)]
     pub tank_collision: Option<avian3d::prelude::Collider>,
     #[serde(skip)]
@@ -146,14 +143,22 @@ impl Default for Tuning {
     }
 }
 
+fn try_read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("Read {}: {error}", path.display()))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("Decode {}: {error}", path.display()))
+}
+
 pub(crate) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> T {
-    let bytes =
-        std::fs::read(path).unwrap_or_else(|error| panic!("Read {}: {error}", path.display()));
-    serde_json::from_slice(&bytes)
-        .unwrap_or_else(|error| panic!("Decode {}: {error}", path.display()))
+    try_read(path).unwrap_or_else(|error| panic!("{error}"))
 }
 
 impl GameDefinition {
+    /// Some(None) is an exported bind pose with no animated channels.
+    pub(crate) fn scene_clip(&self, scene: &str, name: &str) -> Option<Option<&str>> {
+        let scene = scene.split('#').next()?;
+        Some(self.scene_models.get(scene)?.clips.get(name)?.as_deref())
+    }
+
     fn load_level(root: &Path) -> Self {
         let mut definition: Self = read(&root.join("game.json"));
         definition.map = crate::maps::MapId::at(root);
@@ -225,35 +230,6 @@ impl GameDefinition {
         actors::bind(&mut definition, root)
             .unwrap_or_else(|error| panic!("Actor bindings: {error}"));
         definition.bind_navigation(root);
-        #[derive(Deserialize)]
-        struct Scene {
-            scene: String,
-            model: String,
-            tracks: Vec<Clip>,
-        }
-        #[derive(Deserialize)]
-        struct Clip {
-            name: String,
-            animation_path: Option<String>,
-        }
-        let scenes: Vec<Scene> = read(&root.join("source-model-clips.json"));
-        definition.scene_models = scenes
-            .iter()
-            .map(|scene| (scene.scene.clone(), scene.model.clone()))
-            .collect();
-        definition.scene_animations = scenes
-            .into_iter()
-            .map(|scene| {
-                (
-                    scene.scene,
-                    scene
-                        .tracks
-                        .into_iter()
-                        .map(|clip| (clip.name, clip.animation_path))
-                        .collect(),
-                )
-            })
-            .collect();
         let mut scenes =
             std::collections::HashMap::with_capacity(definition.content.presentations.len());
         for presentation in &definition.content.presentations {
@@ -274,9 +250,9 @@ impl GameDefinition {
                 .unwrap()
                 .to_ascii_lowercase();
             if let Some(Some(path)) = definition
-                .scene_animations
+                .scene_models
                 .get(scene)
-                .and_then(|clips| clips.get(&name))
+                .and_then(|model| model.clips.get(&name))
             {
                 animation.path.clone_from(path);
             }

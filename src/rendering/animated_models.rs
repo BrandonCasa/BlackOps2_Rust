@@ -679,6 +679,7 @@ pub(crate) fn native_model_for_scene(
                 .scene_models
                 .get(path.as_ref())
                 .unwrap_or_else(|| panic!("Missing original model binding for {path}"))
+                .model
                 .as_str(),
             0,
         )

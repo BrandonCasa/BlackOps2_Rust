@@ -645,12 +645,7 @@ impl Zombie {
                 .taunt
                 .as_ref()
                 .filter(|action| action.frequency >= session.random() % 100)
-                .and_then(|action| {
-                    action
-                        .clips
-                        .get(session.random() as usize % action.clips.len())
-                        .map(|clip| (false, clip))
-                })
+                .and_then(|action| session.draw(&action.clips).map(|clip| (false, clip)))
         });
         let Some((reach, clip)) = selected else {
             return false;
@@ -830,7 +825,7 @@ struct BarrierAnimation {
     barrier: ContentId,
     reach: bool,
     enter: bool,
-    clip: crate::barriers::BarrierActorClip,
+    clip: std::sync::Arc<crate::barriers::BarrierActorClip>,
     origin: Vec3,
     rotation: Quat,
     target: Option<Entity>,
@@ -3562,4 +3557,27 @@ fn fallback_gibs_remove_only_the_selected_lower_legs() {
             assert_eq!(scale, if removed { Vec3::ZERO } else { Vec3::ONE });
         }
     }
+}
+
+#[test]
+fn empty_taunt_list_does_not_claim_a_window_action() {
+    let mut window = crate::test_support::GAME.content.barriers[0].clone();
+    window.taunt = Some(std::sync::Arc::new(crate::barriers::BarrierActorAction {
+        frequency: 100,
+        range: 0.,
+        clips: vec![],
+    }));
+    let mut zombie = Zombie::new(
+        Vec3::ZERO,
+        ContentId("enemy.zombie".into()),
+        crate::rounds::Gait::Walk,
+    );
+    let mut session = crate::gameplay::Session::default();
+    let mut expected = session.clone();
+    expected.random();
+    expected.random();
+    assert!(!zombie.barrier_behavior(&window, None, None, &Transform::IDENTITY, &mut session));
+    assert_eq!(session.seed, expected.seed);
+    assert_eq!(zombie.action, EnemyAnimation::Idle);
+    assert!(!zombie.scripted_motion());
 }

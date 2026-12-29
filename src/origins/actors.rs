@@ -11,13 +11,46 @@ pub(super) struct Scene {
     pub(super) model: String,
     pub(super) machine: String,
     pub(super) scene: String,
-    pub(super) tracks: Vec<SceneClip>,
+    #[serde(deserialize_with = "scene_paths")]
+    tracks: BTreeMap<String, Option<String>>,
 }
-#[derive(Deserialize)]
-pub(super) struct SceneClip {
-    pub(super) name: String,
-    pub(super) animation_path: Option<String>,
+
+fn scene_paths<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Option<String>>, D::Error> {
+    #[derive(Deserialize)]
+    struct Clip {
+        name: String,
+        animation_path: Option<String>,
+    }
+    let mut paths = BTreeMap::new();
+    for clip in Vec::<Clip>::deserialize(deserializer)? {
+        paths.entry(clip.name).or_insert(clip.animation_path);
+    }
+    Ok(paths)
 }
+
+impl Scene {
+    pub(super) fn path(&self, name: &str) -> Result<&String, String> {
+        self.tracks
+            .get(name)
+            .ok_or_else(|| format!("Actor {} source clip {name} was not exported", self.model))?
+            .as_ref()
+            .ok_or_else(|| {
+                format!(
+                    "Actor {} source clip {name} has no animated scene channels",
+                    self.model
+                )
+            })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SceneModel {
+    pub model: String,
+    pub clips: BTreeMap<String, Option<String>>,
+}
+
 #[derive(Deserialize)]
 pub(super) struct ClipTrack {
     pub(super) fps: f32,
@@ -36,6 +69,30 @@ struct DeltaTrack {
 }
 
 impl ClipTrack {
+    pub(super) fn duration(&self, name: &str) -> Result<f32, String> {
+        let seconds = self.frames as f32 / self.fps;
+        if !seconds.is_finite()
+            || seconds <= 0.
+            || self
+                .notetracks
+                .iter()
+                .any(|(_, frame)| !(frame / self.fps).is_finite())
+        {
+            return Err(format!("Invalid timing for actor clip {name}"));
+        }
+        Ok(seconds)
+    }
+
+    pub(super) fn notifications(&self) -> Vec<AnimationNotification> {
+        self.notetracks
+            .iter()
+            .map(|(event, frame)| AnimationNotification {
+                event: event.clone(),
+                seconds: frame / self.fps,
+            })
+            .collect()
+    }
+
     pub(super) fn motion(&self) -> Result<Option<AnimationRootMotion>, String> {
         let keys = |indices: &[f32], values: &[Vec<f32>], width: usize| {
             indices.len() == values.len()
@@ -89,8 +146,28 @@ pub(crate) struct ActorCatalog {
     pub(crate) animations: Vec<super::AnimationDefinition>,
 }
 #[derive(Deserialize)]
-struct SourceState {
-    clips: Vec<(Option<String>, String)>,
+pub(super) struct SourceState {
+    pub(super) clips: Vec<(Option<String>, String)>,
+}
+
+pub(super) struct Machine {
+    pub(super) states: BTreeMap<String, SourceState>,
+    pub(super) tracks: BTreeMap<String, ClipTrack>,
+}
+
+impl Machine {
+    fn load(root: &Path, name: &str) -> Result<Self, String> {
+        let path = root.join("actors").join(name);
+        Ok(Self {
+            tracks: super::try_read(&path.join("source-tracks.json"))?,
+            states: super::try_read(&path.join("source-states.json"))?,
+        })
+    }
+    pub(super) fn track(&self, name: &str) -> Result<&ClipTrack, String> {
+        self.tracks
+            .get(name)
+            .ok_or_else(|| format!("Actor clip {name} lacks source timing/notifies"))
+    }
 }
 
 // All Origins German and Crusader bodies use the same two rigid pieces.
@@ -168,12 +245,11 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             }),
         );
     }
-    let path = root.join("source-actor-clips.json");
-    let scenes: Vec<Scene> =
-        serde_json::from_slice(&std::fs::read(&path).map_err(|error| {
-            format!("Required actor scene bindings {}: {error}", path.display())
-        })?)
-        .map_err(|error| format!("Invalid actor scene bindings {}: {error}", path.display()))?;
+    let scenes: Vec<Scene> = super::try_read(&root.join("source-actor-clips.json"))?;
+    let basic = format!("{}_basic", game.map.zone());
+    // Actor bodies, their parts and window moves share state machines.
+    // Keep their inputs only until all bindings have been resolved.
+    let mut machines = BTreeMap::from([(basic.as_str(), Machine::load(root, &basic)?)]);
     let owned: BTreeSet<_> = game
         .content
         .enemies
@@ -209,23 +285,13 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ));
         };
 
-        let tracks_path = root.join(format!("actors/{}/source-tracks.json", source.machine));
-        let tracks: BTreeMap<String, ClipTrack> =
-            serde_json::from_slice(&std::fs::read(&tracks_path).map_err(|error| {
-                format!(
-                    "Required actor source tracks {}: {error}",
-                    tracks_path.display()
-                )
-            })?)
-            .map_err(|error| {
-                format!(
-                    "Invalid actor source tracks {}: {error}",
-                    tracks_path.display()
-                )
-            })?;
+        let machine = match machines.entry(&source.machine) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(Machine::load(root, &source.machine)?)
+            }
+        };
         presentation.scene = Some(format!("{}#Scene0", source.scene));
-        let states: BTreeMap<String, SourceState> =
-            super::read(&root.join(format!("actors/{}/source-states.json", source.machine)));
         for (state, name) in [
             (super::EnemyCombat::FreezeDeath, "zm_death_freeze"),
             (
@@ -239,21 +305,14 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ),
             (super::EnemyCombat::ElectricStun, "zm_electric_stun"),
         ] {
-            let Some(authored) = states.get(name) else {
+            let Some(authored) = machine.states.get(name) else {
                 continue;
             };
             let mut clips = Vec::new();
             for (_, clip_name) in &authored.clips {
-                let track = tracks
-                    .get(clip_name)
-                    .ok_or_else(|| format!("{model} lacks source {name} clip {clip_name}"))?;
-                let path = source
-                    .tracks
-                    .iter()
-                    .find(|clip| clip.name == *clip_name)
-                    .and_then(|clip| clip.animation_path.as_ref())
-                    .ok_or_else(|| format!("{model} lacks exported {name} clip {clip_name}"))?;
-                let duration = track.frames as f32 / track.fps;
+                let track = machine.track(clip_name)?;
+                let path = source.path(clip_name)?;
+                let duration = track.duration(clip_name)?;
                 let id = ContentId(format!("animation.{model}.{clip_name}"));
                 let seconds = track
                     .notetracks
@@ -272,14 +331,7 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                         skeleton: presentation.id.clone(),
                         seconds: duration,
                         looping: track.looped,
-                        notifications: track
-                            .notetracks
-                            .iter()
-                            .map(|(event, frame)| AnimationNotification {
-                                event: event.clone(),
-                                seconds: frame / track.fps,
-                            })
-                            .collect(),
+                        notifications: track.notifications(),
                         root_motion: track.motion()?,
                     });
                 }
@@ -310,56 +362,24 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             .filter(|animation| animation.skeleton == presentation.id)
         {
             let name = animation.id.0.rsplit('.').next().unwrap_or("");
-            let source_clip = source
-                .tracks
-                .iter()
-                .find(|clip| clip.name == name)
-                .ok_or_else(|| {
-                    format!("Actor {} source clip {name} was not exported", source.model)
-                })?;
-            let label = source_clip.animation_path.as_ref().ok_or_else(|| {
-                format!(
-                    "Actor {} source clip {name} has no animated scene channels",
-                    source.model
-                )
-            })?;
-
-            let track = tracks.get(name).ok_or_else(|| {
-                format!(
-                    "Actor {} source clip {name} lacks timing/notifies",
-                    source.model
-                )
-            })?;
-
-            let seconds = track.frames as f32 / track.fps;
-
-            let notifications = track
-                .notetracks
-                .iter()
-                .map(|(event, frame)| {
-                    let seconds = *frame / track.fps;
-
-                    AnimationNotification {
-                        seconds,
-                        event: event.clone(),
-                    }
-                })
-                .collect::<Vec<_>>();
-            animation.path = label.clone();
-            animation.seconds = seconds;
-            animation.notifications = notifications;
+            let label = source.path(name)?;
+            let track = machine.track(name)?;
+            animation.path.clone_from(label);
+            animation.seconds = track.duration(name)?;
+            animation.notifications = track.notifications();
             if game.map != crate::maps::MapId::Origins {
                 animation.root_motion = track.motion()?;
             }
         }
     }
     bind_scripted(game, root)?;
-    super::barriers::bind(game, root)
+    super::barriers::bind(game, &scenes, &basic, &machines[basic.as_str()])
 }
 
 fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
     #[derive(Deserialize)]
     struct Model {
+        scene: String,
         model: String,
         tracks: Vec<Track>,
     }
@@ -369,7 +389,7 @@ fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
         animation_path: Option<String>,
         source: Option<ClipTrack>,
     }
-    let models: Vec<Model> = super::read(&root.join("source-model-clips.json"));
+    let models: Vec<Model> = super::try_read(&root.join("source-model-clips.json"))?;
     let origins = [
         "veh_t6_dlc_zm_robot_0",
         "veh_t6_dlc_zm_robot_1",
@@ -417,12 +437,7 @@ fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
             let track = clip.source.as_ref().ok_or_else(|| format!(
                 "Scripted actor {model} clip {} lacks source timing; rerun export_animations.py", clip.name
             ))?;
-            if !track.fps.is_finite() || track.fps <= 0. || track.frames == 0 {
-                return Err(format!(
-                    "Scripted actor {model} clip {} has invalid duration",
-                    clip.name
-                ));
-            }
+            let seconds = track.duration(&clip.name)?;
             if !root.join(path.split('#').next().unwrap()).is_file() {
                 return Err(format!(
                     "Scripted actor {model} clip {} is missing: {path}",
@@ -434,15 +449,8 @@ fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
                 id: id.clone(),
                 path: path.clone(),
                 skeleton: skeleton.clone(),
-                seconds: track.frames as f32 / track.fps,
-                notifications: track
-                    .notetracks
-                    .iter()
-                    .map(|(event, frame)| AnimationNotification {
-                        event: event.clone(),
-                        seconds: frame / track.fps,
-                    })
-                    .collect(),
+                seconds,
+                notifications: track.notifications(),
                 looping: track.looped,
                 root_motion: track
                     .motion()
@@ -458,5 +466,58 @@ fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
             }
         }
     }
+    game.scene_models = models
+        .into_iter()
+        .map(|source| {
+            let clips = source
+                .tracks
+                .into_iter()
+                .map(|clip| (clip.name, clip.animation_path))
+                .collect();
+            (
+                source.scene,
+                SceneModel {
+                    model: source.model,
+                    clips,
+                },
+            )
+        })
+        .collect();
     Ok(())
+}
+
+#[test]
+fn actor_track_rejects_bad_timing_before_converting_frames_to_seconds() {
+    let mut track: ClipTrack =
+        serde_json::from_str(r#"{"frames":12,"fps":24,"notetracks":[["end",12]]}"#).unwrap();
+    assert_eq!(track.duration("test"), Ok(0.5));
+    for rate in [0., -1., f32::NAN, f32::INFINITY, f32::from_bits(1)] {
+        track.fps = rate;
+        assert!(track.duration("test").is_err());
+    }
+    track.fps = 30.;
+    track.notetracks[0].1 = f32::NAN;
+    assert!(track.duration("test").is_err());
+}
+
+#[test]
+fn scene_clip_distinguishes_missing_data_from_a_bind_only_pose() {
+    let mut game = crate::test_support::GAME.clone();
+    game.scene_models.insert(
+        "model.glb".into(),
+        SceneModel {
+            model: "model".into(),
+            clips: BTreeMap::from([
+                ("idle".into(), None),
+                ("attack".into(), Some("hit.glb#Animation0".into())),
+            ]),
+        },
+    );
+    assert_eq!(
+        game.scene_clip("model.glb#Scene0", "attack"),
+        Some(Some("hit.glb#Animation0"))
+    );
+    assert_eq!(game.scene_clip("model.glb", "idle"), Some(None));
+    assert_eq!(game.scene_clip("model.glb", "unknown"), None);
+    assert_eq!(game.scene_clip("unknown.glb", "idle"), None);
 }
