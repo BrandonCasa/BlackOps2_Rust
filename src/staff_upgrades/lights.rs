@@ -42,7 +42,6 @@ pub(crate) struct LightShow {
     pub mode: u8,
     pub on: bool,
     pub elapsed: f64,
-    pub cycles: u32,
     pub events: VecDeque<LightEvent>,
     pub sequence: u64,
     remaining: f64,
@@ -171,7 +170,6 @@ fn tick(
     while show.remaining <= 0. {
         if show.steps.is_empty() {
             show.steps = cycle(session.random() % 100 < 10);
-            show.cycles += 1;
         }
         let step = show.steps.pop_front().unwrap();
         let changed = show.mode != step.mode || show.on != step.on;

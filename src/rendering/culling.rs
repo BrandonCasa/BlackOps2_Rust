@@ -301,8 +301,8 @@ pub(crate) struct SourceVisibility {
     clipped: Vec<Vec3>,
     merged: Vec<Vec2>,
     convex: Vec<Vec2>,
-    pub(crate) tree_visits: usize,
-    pub(crate) portal_visits: usize,
+    #[cfg(test)]
+    tree_visits: usize,
 }
 
 impl SourceVisibility {
@@ -329,8 +329,10 @@ impl SourceVisibility {
         self.surfaces.fill(false);
         self.models.fill(false);
         self.cells.fill(false);
-        self.tree_visits = 0;
-        self.portal_visits = 0;
+        #[cfg(test)]
+        {
+            self.tree_visits = 0;
+        }
         self.queue.clear();
         self.portal_offsets.clear();
         let mut count = 0;
@@ -409,7 +411,10 @@ impl SourceVisibility {
     }
 
     fn tree(&mut self, world: &VisibilityWorld, cell: usize, index: usize, volume: &Volume) {
-        self.tree_visits += 1;
+        #[cfg(test)]
+        {
+            self.tree_visits += 1;
+        }
         let tree = &world.cells[cell].trees[index];
         if !volume.intersects(&tree.bounds) || self.occluded(&tree.bounds) {
             return;
@@ -459,7 +464,6 @@ impl SourceVisibility {
             if self.ancestors.contains(portal.cell) || self.occluded(&portal.bounds) {
                 continue;
             }
-            self.portal_visits += 1;
             let distance = portal.plane.truncate().dot(self.eye.unwrap()) + portal.plane.w;
             if distance > 0.125 || !volume.intersects(&portal.bounds) {
                 continue;

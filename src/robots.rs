@@ -77,7 +77,6 @@ pub struct Robots {
     eject_warning: Option<Entity>,
     pub entries: u32,
     pub evacuations: u32,
-    pub stomps: u32,
     pub triple_round: u32,
     pub triple_active: bool,
     foot_activation_delay: f32,
@@ -95,7 +94,6 @@ impl Default for Robots {
             eject_warning: None,
             entries: 0,
             evacuations: 0,
-            stomps: 0,
             triple_round: 0,
             triple_active: false,
             foot_activation_delay: 30.,
@@ -950,7 +948,6 @@ fn foot_events(
             foot.poll = 0.;
         } else if matches!(event.action, FootAction::Impact | FootAction::OpeningImpact) {
             foot.finish = 0.5;
-            robots.stomps += 1;
             stomps.write(RobotStomp(point));
             crate::native_fx::emit(
                 &mut commands,

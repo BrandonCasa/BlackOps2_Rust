@@ -188,9 +188,6 @@ pub struct Generators {
     pub activations: u32,
     pub completions: u32,
     pub defenders_admitted: u32,
-    pub defender_failures: u32,
-    pub defenders_cleared: u32,
-    pub excess_retired: u32,
     pub(crate) raid_active: bool,
     retirement_pending: bool,
     retirement_clock: Timer,
@@ -542,7 +539,6 @@ fn retire_excess(
     for (entity, mut retirement) in &mut retiring {
         if retirement.0.tick(time.delta()).is_finished() {
             commands.entity(entity).despawn();
-            generators.excess_retired += 1;
         }
     }
     if !generators.retirement_pending {
@@ -606,7 +602,6 @@ fn clear_defenders(
         (With<crate::enemies::Zombie>, With<Transform>),
     >,
 ) {
-    let mut cleared = 0;
     for (id, site) in &mut generators.sites {
         if site.state == GeneratorState::Capturing
             || !site.cleanup_clock.tick(time.delta()).is_finished()
@@ -626,12 +621,10 @@ fn clear_defenders(
                 capture_retirement_fx(&mut commands, &definition, zombie, pose);
                 let _ = health.apply(damage);
                 site.cleanup_clock = Timer::from_seconds(0.1, TimerMode::Once);
-                cleared += 1;
             }
             break;
         }
     }
-    generators.defenders_cleared += cleared;
 }
 fn defenders(
     mut commands: Commands,

@@ -127,7 +127,6 @@ pub struct Drops {
     pub(crate) selection: Option<usize>,
     pub spawned: u32,
     pub collected: u32,
-    pub expired: u32,
     round: u32,
     pub count: u32,
     threshold: f64,
@@ -142,7 +141,6 @@ impl Default for Drops {
             selection: None,
             spawned: 0,
             collected: 0,
-            expired: 0,
             round: 0,
             count: 0,
             threshold: 2500.,
@@ -291,7 +289,6 @@ fn tick_effects(
 fn tick_pickups(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    mut drops: ResMut<Drops>,
     mut pickups: Query<(Entity, &mut Pickup, &mut Transform, &mut Visibility)>,
 ) {
     let dt = time.delta_secs();
@@ -301,7 +298,6 @@ fn tick_pickups(
         if pickup.remaining <= 0. {
             crate::native_fx::emit(&mut commands, "misc/fx_zombie_powerup_off", *transform);
             commands.entity(entity).despawn();
-            drops.expired += 1;
         } else {
             let elapsed = 26.5 - pickup.remaining;
             let phase = if elapsed < 15. {

@@ -24,7 +24,6 @@ const BLOOD: [f32; 3] = [3.0988, 8.5344, 6.9088];
 #[derive(Resource, Default)]
 pub struct SideRewards {
     pub seals: [bool; 4],
-    pub magna_collected: bool,
     pub fires_out: [bool; 3],
     fire_timer: f32,
     blood_round: Option<u32>,
@@ -479,26 +478,20 @@ pub(crate) fn collect(
     mut commands: Commands,
     input: Res<crate::input::GameInput>,
     settings: Res<crate::input::ControlSettings>,
-    mut state: ResMut<SideRewards>,
     mut focus: ResMut<crate::interactions::InteractionFocus>,
     game: Res<GameDefinition>,
     rewards: Query<(Entity, &Transform), With<Reward>>,
     mut players: Query<
         (
-            Entity,
-            &Player,
-            &Transform,
             &crate::life::Vitality,
             &mut crate::weapons::WeaponInventory,
             Has<crate::perks::PerkDrinking>,
             Option<&crate::actions::HandReservation>,
         ),
-        Without<Reward>,
+        (With<Player>, With<Transform>, Without<Reward>),
     >,
 ) {
-    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
-        players.single_mut()
-    else {
+    let Ok((health, mut inventory, drinking, reservation)) = players.single_mut() else {
         return;
     };
     if health.state() != crate::life::LifeState::Standing {
@@ -517,14 +510,11 @@ pub(crate) fn collect(
         && inventory.action == crate::weapons::WeaponAction::Ready
         && inventory.active().is_some()
         && let Some(weapon) = game.content.weapon_named("weapon.mg08_upgraded_zm")
+        && (inventory.owned().any(|(_, w)| w.definition == weapon.id)
+            || inventory.receive(weapon).is_ok())
     {
-        if inventory.owned().any(|(_, w)| w.definition == weapon.id)
-            || inventory.receive(weapon).is_ok()
-        {
-            inventory.fill_received(weapon);
-            commands.entity(entity).despawn();
-            state.magna_collected = true;
-            focus.accepted += 1;
-        }
+        inventory.fill_received(weapon);
+        commands.entity(entity).despawn();
+        focus.accepted += 1;
     }
 }

@@ -72,7 +72,6 @@ pub struct Wunderfizz {
     pub phase: BottlePhase,
     pub rolls: u32,
     pub collected: u32,
-    pub expired: u32,
     pub moves: u32,
     uses: u32,
     move_after: u32,
@@ -86,7 +85,6 @@ impl Default for Wunderfizz {
             phase: BottlePhase::Idle,
             rolls: 0,
             collected: 0,
-            expired: 0,
             moves: 0,
             uses: 0,
             move_after: 4,
@@ -735,7 +733,6 @@ fn tick(
             if unavailable {
                 session.points = session.points.saturating_add(*refund);
             }
-            state.expired += 1;
             state.phase = BottlePhase::Idle;
         }
     }

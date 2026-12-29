@@ -510,7 +510,6 @@ pub struct Stations {
     pub uses: u32,
     pub purchases: u32,
     pub collections: u32,
-    pub refunds: u32,
     sites: usize,
     boxes: Vec<BoxPhase>,
     free_boxes: Vec<usize>,
@@ -528,7 +527,6 @@ impl Default for Stations {
             uses: 0,
             purchases: 0,
             collections: 0,
-            refunds: 0,
             sites: BOX_POSITIONS.len(),
             boxes: vec![BoxPhase::Idle; BOX_POSITIONS.len()],
             free_boxes: Vec::new(),
@@ -863,10 +861,7 @@ fn tick(
                         refund,
                     }
                 } else if teddy {
-                    if refund > 0 {
-                        session.points = session.points.saturating_add(refund);
-                        stations.refunds += 1;
-                    }
+                    session.points = session.points.saturating_add(refund);
                     BoxPhase::Relocating {
                         remaining: box_bear::RELOCATION,
                     }
