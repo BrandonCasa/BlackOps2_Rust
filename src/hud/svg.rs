@@ -76,10 +76,7 @@ fn render(bytes: &[u8]) -> Result<Image, Error> {
     );
     let mut data = Vec::with_capacity(width as usize * height as usize * 16 / 3);
     loop {
-        data.extend(pixels.pixels().iter().flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        }));
+        append_straight_rgba(&mut data, &pixels);
         let (w, h) = (pixels.width(), pixels.height());
         if w.min(h) <= 8 {
             break;
@@ -107,10 +104,47 @@ fn render(bytes: &[u8]) -> Result<Image, Error> {
     Ok(image)
 }
 
+// Mip generation still needs the premultiplied source. Copy RGBA once
+// and only divide at translucent pixels. Tiny-skia uses f64 and rounds
+// half up, which matters at sprite and font edges.
+#[cfg(not(feature = "renzora"))]
+fn append_straight_rgba(data: &mut Vec<u8>, pixels: &Pixmap) {
+    let start = data.len();
+    data.extend_from_slice(pixels.data());
+    for pixel in data[start..].as_chunks_mut::<4>().0 {
+        if !matches!(pixel[3], 0 | 255) {
+            let alpha = f64::from(pixel[3]) / 255.;
+            for channel in &mut pixel[..3] {
+                *channel = (f64::from(*channel) / alpha + 0.5) as u8;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{collections::BTreeSet, fs, path::Path};
+
+    #[cfg(not(feature = "renzora"))]
+    #[test]
+    fn every_premultiplied_channel_matches_the_rasterizer() {
+        use resvg::tiny_skia::PremultipliedColorU8;
+        let mut pixels = Pixmap::new(256, 256).unwrap();
+        for (index, pixel) in pixels.pixels_mut().iter_mut().enumerate() {
+            let alpha = (index / 256) as u8;
+            let value = (index as u8).min(alpha);
+            *pixel = PremultipliedColorU8::from_rgba(value, alpha - value, alpha, alpha).unwrap();
+        }
+        let mut data = vec![11, 22, 33, 44];
+        append_straight_rgba(&mut data, &pixels);
+        assert_eq!(&data[..4], [11, 22, 33, 44]);
+        assert_eq!(data.len(), 4 + pixels.data().len());
+        for (pixel, rgba) in pixels.pixels().iter().zip(data[4..].as_chunks::<4>().0) {
+            let c = pixel.demultiply();
+            assert_eq!(*rgba, [c.red(), c.green(), c.blue(), c.alpha()]);
+        }
+    }
 
     #[cfg(not(feature = "renzora"))]
     #[test]
@@ -163,7 +197,7 @@ mod tests {
             let size = image.size();
             let pixels = image.data.unwrap();
             let base = &pixels[..(size.x * size.y * 4) as usize];
-            let coverage = base.chunks_exact(4).filter(|p| p[3] > 0).count();
+            let coverage = base.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
             assert!(coverage > 0 && coverage < base.len() / 4, "{name}");
             assert!(image.texture_descriptor.mip_level_count > 1, "{name}");
         }
@@ -215,12 +249,15 @@ mod tests {
                 .sum();
             assert_eq!(data.len(), bytes as usize, "{path:?}");
             let base = &data[..(4 * w * h) as usize];
-            assert!(base.chunks_exact(4).any(|p| p[3] != 0), "empty {path:?}");
+            assert!(
+                base.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
+                "empty {path:?}"
+            );
             // The reticle stores two additive masks. All other HUD sprites
             // must let the world show through around the artwork.
             if !path.ends_with("mtl_t6_attach_rfo_reticle.svg") {
                 assert!(
-                    base.chunks_exact(4).any(|p| p[3] == 0),
+                    base.as_chunks::<4>().0.iter().any(|p| p[3] == 0),
                     "opaque background on {path:?}"
                 );
             }
@@ -236,7 +273,9 @@ mod tests {
             image
                 .data
                 .unwrap()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| p[0..3] == [255, 0, 0] && (127..=128).contains(&p[3]))
         );
     }
