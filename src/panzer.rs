@@ -14,6 +14,7 @@ use crate::{
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+mod animation;
 mod source;
 mod volumes;
 pub(crate) use volumes::FlameVolume;
@@ -166,29 +167,6 @@ impl PanzerAnimations {
         nearest
     }
 }
-const FLAME_AIM: [&str; 9] = [
-    "ai_zombie_mech_ft_aim_1",
-    "ai_zombie_mech_ft_aim_2",
-    "ai_zombie_mech_ft_aim_3",
-    "ai_zombie_mech_ft_aim_4",
-    "ai_zombie_mech_ft_aim_5",
-    "ai_zombie_mech_ft_aim_6",
-    "ai_zombie_mech_ft_aim_7",
-    "ai_zombie_mech_ft_aim_8",
-    "ai_zombie_mech_ft_aim_9",
-];
-const CLAW_AIM: [&str; 9] = [
-    "ai_zombie_mech_grapple_aim_1",
-    "ai_zombie_mech_grapple_aim_2",
-    "ai_zombie_mech_grapple_aim_3",
-    "ai_zombie_mech_grapple_aim_4",
-    "ai_zombie_mech_grapple_aim_5",
-    "ai_zombie_mech_grapple_aim_6",
-    "ai_zombie_mech_grapple_aim_7",
-    "ai_zombie_mech_grapple_aim_8",
-    "ai_zombie_mech_grapple_aim_9",
-];
-
 fn aim_index(pose: Transform, target: Vec3, right_offset: f32) -> Option<usize> {
     let local = pose.rotation.inverse() * (target - pose.translation) - Vec3::X * right_offset;
     let yaw = local.x.atan2(-local.z).to_degrees();
@@ -213,13 +191,6 @@ fn aim_index(pose: Transform, target: Vec3, right_offset: f32) -> Option<usize> 
     Some(row * 3 + column)
 }
 
-fn crossed_note(seconds: f32, start: f32, end: f32, duration: f32, looping: bool) -> bool {
-    if looping {
-        ((end - seconds) / duration).ceil().max(0.) > ((start - seconds) / duration).ceil().max(0.)
-    } else {
-        seconds >= start && seconds < end
-    }
-}
 impl Panzer {
     fn uses_flamethrower(&self) -> bool {
         matches!(
@@ -240,71 +211,6 @@ impl Panzer {
                 | PanzerPhase::Knockdown { .. }
                 | PanzerPhase::Dead(_)
         )
-    }
-    fn finishing_claw_intro(&self) -> bool {
-        self.claw_intro_seconds > 0.
-            && matches!(
-                self.phase,
-                PanzerPhase::Claw { .. }
-                    | PanzerPhase::ClawCatch { .. }
-                    | PanzerPhase::ClawReturn { .. }
-                    | PanzerPhase::Pulling(_)
-                    | PanzerPhase::ShieldBreak(_)
-            )
-    }
-    pub fn animation(&self) -> (&'static str, bool) {
-        if self.finishing_claw_intro() {
-            return ("ai_zombie_mech_grapple_intro_sprint_to_aim_5", false);
-        }
-        match self.phase {
-            PanzerPhase::Landing => ("ai_zombie_mech_intro_jump_in", false),
-            PanzerPhase::Exit { .. } => ("ai_zombie_mech_exit", false),
-            PanzerPhase::Hover { .. } => ("ai_zombie_mech_exit_hover", true),
-            PanzerPhase::Arrive { .. } => ("ai_zombie_mech_arrive", false),
-            PanzerPhase::Pursuit => ("ai_zombie_mech_run", true),
-            PanzerPhase::LiftOff => ("ai_zombie_mech_sprint_booster_liftoff", false),
-            PanzerPhase::Sprint => ("ai_zombie_mech_sprint_booster_loop", true),
-            PanzerPhase::TouchDown => ("ai_zombie_mech_sprint_booster_touchdown", false),
-            PanzerPhase::Melee => (
-                ["ai_zombie_mech_melee_a", "ai_zombie_mech_melee_b"][self.melee],
-                false,
-            ),
-            PanzerPhase::FlameWindup => ("ai_zombie_mech_ft_intro_sprint_to_aim_5", false),
-            PanzerPhase::Flame => (FLAME_AIM[self.aim], true),
-            PanzerPhase::FlameSweep => ("ai_zombie_mech_ft_sweep_up", false),
-            PanzerPhase::ClawWindup => ("ai_zombie_mech_grapple_intro_sprint_to_aim_5", false),
-            PanzerPhase::Claw { .. }
-            | PanzerPhase::ClawCatch { .. }
-            | PanzerPhase::ClawReturn { .. }
-            | PanzerPhase::Pulling(_)
-            | PanzerPhase::ShieldBreak(_) => (CLAW_AIM[self.aim], true),
-            PanzerPhase::HeldBurn => ("ai_zombie_mech_ft_burn_player", false),
-            PanzerPhase::Stunned(_) => ("ai_zombie_mech_stunned", true),
-            PanzerPhase::Pain(kind) => (
-                match kind {
-                    PainKind::Head => "ai_zombie_mech_head_pain",
-                    PainKind::Faceplate => "ai_zombie_mech_faceplate_pain",
-                    PainKind::Powercore => "ai_zombie_mech_powercore_pain",
-                },
-                false,
-            ),
-            PanzerPhase::Knockdown { kind, stage, .. } => (
-                match kind {
-                    KnockdownKind::Robot => [
-                        "ai_zombie_mech_injury_hit_by_footstep",
-                        "ai_zombie_mech_injury_down_by_footstep_loop",
-                        "ai_zombie_mech_injury_recover_from_footstep",
-                    ][stage as usize],
-                    KnockdownKind::Tank => [
-                        "ai_zombie_mech_injury_hit_by_tank",
-                        "ai_zombie_mech_injury_down_by_tank_loop",
-                        "ai_zombie_mech_injury_recover_from_tank",
-                    ][stage as usize],
-                },
-                stage == 1,
-            ),
-            PanzerPhase::Dead(_) => ("ai_zombie_mech_death", false),
-        }
     }
 }
 #[derive(Message)]
@@ -804,6 +710,7 @@ fn behavior(
             &Vitality,
             &mut Armor,
             &mut Visibility,
+            Option<&Children>,
         ),
         (
             Without<Player>,
@@ -878,7 +785,7 @@ fn behavior(
     let dt = time.delta_secs();
     waves.foot_shake_delay = (waves.foot_shake_delay - dt).max(0.);
     for event in received.read() {
-        if let Ok((entity, mut panzer, pose, _, health, armor, _)) =
+        if let Ok((entity, mut panzer, pose, _, health, armor, ..)) =
             panzers.get_mut(event.impact.target)
         {
             let explosive = matches!(event.impact.category, DamageCategory::Explosive)
@@ -938,7 +845,9 @@ fn behavior(
             }
         }
     }
-    for (entity, mut panzer, mut pose, collider, health, mut armor, mut visible) in &mut panzers {
+    for (entity, mut panzer, mut pose, collider, health, mut armor, mut visible, children) in
+        &mut panzers
+    {
         armor.ice_cooldown = (armor.ice_cooldown - dt).max(0.);
         if health.state() != LifeState::ActorAlive {
             continue;
@@ -949,9 +858,13 @@ fn behavior(
         {
             continue;
         }
-        if !rigs.iter().any(|rig| rig.ready_for(entity)) {
+        let Some(rig) = children.and_then(|parts| {
+            rigs.iter_many(parts)
+                .matched()
+                .find(|rig| rig.ready_for(entity))
+        }) else {
             continue;
-        }
+        };
         if let Ok(request) = requests.get(entity) {
             commands.entity(entity).remove::<KnockdownRequest>();
             if panzer.can_interrupt() {
@@ -976,26 +889,14 @@ fn behavior(
                 panzer.animation_elapsed = 0.;
             }
         }
-        if panzer.finishing_claw_intro() && panzer.animation_elapsed >= panzer.claw_intro_seconds {
-            panzer.claw_intro_seconds = 0.;
-            panzer.animation_elapsed = 0.;
-        }
-        let (previous, looping) = panzer.animation();
+        let frame = panzer.frame(dt, &animations, &game);
         panzer.flame_cooldown = (panzer.flame_cooldown - dt).max(0.);
         panzer.claw_cooldown = (panzer.claw_cooldown - dt).max(0.);
-        let current_clip = animations.clip(&game, previous);
-        let clip_start = panzer.animation_elapsed;
-        let clip_end = clip_start + dt;
-        for note in current_clip.notifications.iter().filter(|n| {
-            crossed_note(
-                n.seconds,
-                clip_start,
-                clip_end,
-                current_clip.seconds,
-                looping,
-            )
-        }) {
-            match note.event.as_str() {
+        let (mut melee_hit, mut launch_claw) = (false, false);
+        for event in frame.events() {
+            match event {
+                "fire" => melee_hit = true,
+                "muzzleflash" => launch_claw = true,
                 "booster_on" => panzer.boosting = true,
                 "booster_off" => panzer.boosting = false,
                 "start_ft" => {
@@ -1016,7 +917,7 @@ fn behavior(
                     } else {
                         "tag_foot_steam_RI"
                     };
-                    if let Some(socket) = rigs.iter().find_map(|rig| rig.socket(entity, tag)) {
+                    if let Some(socket) = rig.socket(entity, tag) {
                         crate::native_fx::attach(
                             &mut commands,
                             "maps/zombie_tomb/fx_tomb_mech_foot_step_steam",
@@ -1065,155 +966,13 @@ fn behavior(
                 crate::audio::SoundSource::attached(entity),
             );
         }
-        if matches!(
-            panzer.phase,
-            PanzerPhase::Exit { .. } | PanzerPhase::Hover { .. } | PanzerPhase::Arrive { .. }
+        if frame.scripted(
+            &mut panzer,
+            &mut pose,
+            &mut visible,
+            commands.entity(entity),
+            || animations.clip(&game, "ai_zombie_mech_arrive"),
         ) {
-            let clip = current_clip;
-            panzer.animation_elapsed += dt;
-            let elapsed = panzer.animation_elapsed;
-            let center = Vec3::Y * 1.2;
-            match panzer.phase {
-                PanzerPhase::Exit { origin, yaw, .. } => {
-                    let motion = clip
-                        .root_motion
-                        .as_ref()
-                        .expect("native Panzer exit root motion");
-                    pose.translation = origin
-                        + center
-                        + Quat::from_rotation_y(yaw)
-                            * Vec3::from_array(motion.translation_at(elapsed));
-                }
-                PanzerPhase::Arrive { landing } => {
-                    let motion = clip
-                        .root_motion
-                        .as_ref()
-                        .expect("native Panzer arrival root motion");
-                    pose.translation = landing
-                        + center
-                        + Quat::from_rotation_y(panzer.arrival_yaw)
-                            * Vec3::from_array(motion.translation_at(elapsed));
-                    pose.rotation = Quat::from_rotation_y(panzer.arrival_yaw);
-                }
-                _ => {}
-            }
-            let finished = elapsed
-                >= if matches!(panzer.phase, PanzerPhase::Hover { .. }) {
-                    3.1
-                } else {
-                    clip.seconds
-                };
-            if finished {
-                panzer.phase = match panzer.phase {
-                    PanzerPhase::Exit { landing, .. } => {
-                        *visible = Visibility::Hidden;
-                        commands.entity(entity).insert(ColliderDisabled);
-                        PanzerPhase::Hover { landing }
-                    }
-                    PanzerPhase::Hover { landing } => {
-                        let arrival = animations
-                            .clip(&game, "ai_zombie_mech_arrive")
-                            .root_motion
-                            .as_ref()
-                            .expect("native Panzer arrival root motion");
-                        pose.translation = landing
-                            + center
-                            + Quat::from_rotation_y(panzer.arrival_yaw)
-                                * Vec3::from_array(arrival.translation_at(0.));
-                        pose.rotation = Quat::from_rotation_y(panzer.arrival_yaw);
-                        *visible = Visibility::Inherited;
-                        PanzerPhase::Arrive { landing }
-                    }
-                    PanzerPhase::Arrive { .. } => {
-                        commands.entity(entity).remove::<ColliderDisabled>();
-                        PanzerPhase::Pursuit
-                    }
-                    _ => unreachable!(),
-                };
-                panzer.animation_elapsed = 0.;
-            }
-            continue;
-        }
-        let independent = match panzer.phase {
-            PanzerPhase::Pain(_) => {
-                if let Some(motion) = &current_clip.root_motion {
-                    pose.translation = panzer.anchor.translation
-                        + panzer.anchor.rotation
-                            * Vec3::from_array(motion.translation_at(clip_end));
-                }
-                if clip_end >= current_clip.seconds {
-                    panzer.phase = PanzerPhase::Pursuit;
-                }
-                true
-            }
-            PanzerPhase::Landing => {
-                let motion = current_clip
-                    .root_motion
-                    .as_ref()
-                    .expect("Panzer entrance source root motion");
-                pose.translation = panzer.anchor.translation
-                    + panzer.anchor.rotation * Vec3::from_array(motion.translation_at(clip_end));
-                panzer.phase = if clip_end < current_clip.seconds {
-                    PanzerPhase::Landing
-                } else {
-                    commands.entity(entity).remove::<ColliderDisabled>();
-                    panzer.boosting = false;
-                    PanzerPhase::Pursuit
-                };
-                true
-            }
-            PanzerPhase::Knockdown {
-                kind,
-                stage,
-                remaining,
-            } => {
-                if let Some(motion) = &current_clip.root_motion {
-                    pose.translation = panzer.anchor.translation
-                        + panzer.anchor.rotation
-                            * Vec3::from_array(motion.translation_at(clip_end));
-                }
-                if clip_end >= current_clip.seconds {
-                    panzer.phase = match stage {
-                        0 => PanzerPhase::Knockdown {
-                            kind,
-                            stage: 1,
-                            remaining,
-                        },
-                        1 if remaining > current_clip.seconds => PanzerPhase::Knockdown {
-                            kind,
-                            stage: 1,
-                            remaining: remaining - current_clip.seconds,
-                        },
-                        1 => PanzerPhase::Knockdown {
-                            kind,
-                            stage: 2,
-                            remaining: 0.,
-                        },
-                        _ => PanzerPhase::Pursuit,
-                    };
-                    panzer.anchor = *pose;
-                    panzer.animation_elapsed = 0.;
-                } else {
-                    panzer.animation_elapsed = clip_end;
-                }
-                continue;
-            }
-            PanzerPhase::Stunned(remaining) => {
-                panzer.phase = if remaining > dt {
-                    PanzerPhase::Stunned(remaining - dt)
-                } else {
-                    PanzerPhase::Pursuit
-                };
-                true
-            }
-            _ => false,
-        };
-        if independent {
-            panzer.animation_elapsed = if previous == panzer.animation().0 {
-                panzer.animation_elapsed + dt
-            } else {
-                0.
-            };
             continue;
         }
         let Ok((
@@ -1475,28 +1234,19 @@ fn behavior(
                         PanzerPhase::Pursuit if distance > 9.144 && !armor.powerplant_destroyed => {
                             panzer.phase = PanzerPhase::LiftOff
                         }
-                        PanzerPhase::LiftOff if clip_end >= current_clip.seconds => {
+                        PanzerPhase::LiftOff if frame.finished() => {
                             panzer.phase = PanzerPhase::Sprint
                         }
                         PanzerPhase::Sprint if distance < 6.096 => {
                             panzer.phase = PanzerPhase::TouchDown
                         }
-                        PanzerPhase::TouchDown if clip_end >= current_clip.seconds => {
+                        PanzerPhase::TouchDown if frame.finished() => {
                             panzer.phase = PanzerPhase::Pursuit
                         }
                         _ => {}
                     }
-                    let motion = current_clip
-                        .root_motion
-                        .as_ref()
-                        .expect("Panzer movement source root motion");
-                    let displacement = Vec3::from_array(if looping {
-                        motion.loop_displacement(clip_start, clip_end)
-                    } else {
-                        let a = Vec3::from_array(motion.translation_at(clip_start));
-                        (Vec3::from_array(motion.translation_at(clip_end)) - a).to_array()
-                    });
-                    let step = displacement
+                    let step = frame
+                        .displacement()
                         .xz()
                         .length()
                         .min(target.xz().distance(feet.xz()));
@@ -1536,25 +1286,19 @@ fn behavior(
                 }
             }
             PanzerPhase::Melee => {
-                if current_clip
-                    .notifications
-                    .iter()
-                    .any(|n| n.event == "fire" && n.seconds >= clip_start && n.seconds < clip_end)
-                    && distance < 2.2
-                    && visible
-                {
+                if melee_hit && distance < 2.2 && visible {
                     strike(&mut damage, entity, owner, 75, DamageCategory::Melee);
                 }
-                if clip_end >= current_clip.seconds {
+                if frame.finished() {
                     panzer.phase = PanzerPhase::Pursuit;
                 }
             }
-            PanzerPhase::FlameWindup if clip_end >= current_clip.seconds => {
+            PanzerPhase::FlameWindup if frame.finished() => {
                 panzer.phase = PanzerPhase::Flame;
             }
             PanzerPhase::FlameWindup | PanzerPhase::Flame => {}
             PanzerPhase::FlameSweep => {
-                if clip_end >= current_clip.seconds {
+                if frame.finished() {
                     panzer.firing = false;
                     if on_tank && tank_state.phase != crate::tank::TankPhase::Moving {
                         panzer.animation_elapsed = 0.;
@@ -1565,23 +1309,20 @@ fn behavior(
                 }
             }
             PanzerPhase::HeldBurn => {
-                if clip_end >= current_clip.seconds {
+                if frame.finished() {
                     release(entity, &mut panzer, &mut captured);
                 }
             }
             PanzerPhase::ClawWindup => {
-                if current_clip.notifications.iter().any(|n| {
-                    n.event == "muzzleflash" && n.seconds >= clip_start && n.seconds < clip_end
-                }) {
+                if launch_claw {
                     if captured.0.is_some() || !visible || on_tank {
                         panzer.phase = PanzerPhase::Pursuit;
                         panzer.animation_elapsed = 0.;
                         continue;
                     }
-                    panzer.claw_intro_seconds = current_clip.seconds;
-                    let tip = rigs
-                        .iter()
-                        .find_map(|rig| rig.socket(entity, "tag_claw"))
+                    panzer.claw_intro_seconds = frame.duration();
+                    let tip = rig
+                        .socket(entity, "tag_claw")
                         .and_then(|socket| sockets.get(socket).ok())
                         .expect("Ready Panzer claw socket")
                         .translation();
@@ -1700,9 +1441,8 @@ fn behavior(
                 }
             }
             PanzerPhase::ClawReturn { tip } => {
-                let home = rigs
-                    .iter()
-                    .find_map(|rig| rig.socket(entity, "tag_claw"))
+                let home = rig
+                    .socket(entity, "tag_claw")
                     .and_then(|socket| sockets.get(socket).ok())
                     .expect("Ready Panzer claw socket")
                     .translation();
@@ -1760,11 +1500,7 @@ fn behavior(
                 panzer.jump_origin = None;
             }
         }
-        panzer.animation_elapsed = if previous == panzer.animation().0 {
-            panzer.animation_elapsed + dt
-        } else {
-            0.
-        };
+        frame.finish(&mut panzer);
     }
 }
 fn deaths(
