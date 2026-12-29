@@ -27,6 +27,8 @@ pub struct GameDefinition {
     #[serde(skip)]
     pub tank_collision: Option<avian3d::prelude::Collider>,
     #[serde(skip)]
+    pub(crate) robot_paths: Option<Box<crate::robots::WarningPaths>>,
+    #[serde(skip)]
     pub(crate) leg_pieces: Option<[EnemyGibPiece; 2]>,
     pub scene: String,
     #[serde(default)]
@@ -201,15 +203,19 @@ impl GameDefinition {
         Some(self.scene_models.get(scene)?.clips.get(name)?.as_deref())
     }
 
-    fn load_level(root: &Path) -> Result<Self, String> {
+    fn load_level(root: &Path, with_visuals: bool) -> Result<Self, String> {
         let mut definition: Self = try_read(&root.join("game.json"))?;
         definition.map = crate::maps::MapId::try_at(root)?;
         match (&definition.entity_metadata, &definition.brush_hulls) {
             (Some(entities), Some(hulls)) => {
-                let entities = read_bytes(&root.join(entities))?;
+                let entities: zones::Metadata = try_read(&root.join(entities))?;
+                if with_visuals && definition.map == crate::maps::MapId::Origins {
+                    definition.robot_paths =
+                        Some(Box::new(crate::robots::warning_paths(&entities.entities)?));
+                }
                 let hulls = read_bytes(&root.join(hulls))?;
                 let collision = read_bytes(&root.join(&definition.collision_metadata))?;
-                zones::bind(&mut definition, &entities, &collision, &hulls)
+                zones::bind(&mut definition, entities, &collision, &hulls)
                     .map_err(|error| format!("Zone bindings: {error}"))?;
             }
             (None, None) => {}
@@ -227,7 +233,7 @@ impl GameDefinition {
     }
 
     pub(crate) fn load_headless_survival(root: &Path, host: bool) -> Result<Self, String> {
-        let mut definition = Self::load_level(root)?;
+        let mut definition = Self::load_level(root, false)?;
         if host {
             definition.bind_navigation(root)?;
             // Native links are gated by the actor's traversal aliases. Co-op
@@ -256,7 +262,7 @@ impl GameDefinition {
     }
 
     pub(crate) fn try_load_from_root(root: &Path) -> Result<Self, String> {
-        let mut definition = Self::load_level(root)?;
+        let mut definition = Self::load_level(root, true)?;
         if definition.map == crate::maps::MapId::Origins {
             definition.tank_collision = Some(crate::maps::MoverShapes::tank(root)?);
         } else {

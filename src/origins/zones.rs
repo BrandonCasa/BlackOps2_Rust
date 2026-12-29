@@ -26,17 +26,17 @@ struct ActivationSource {
     flags: Vec<String>,
 }
 #[derive(Deserialize)]
-struct Metadata {
-    entities: Vec<EntityRecord>,
+pub(super) struct Metadata {
+    pub(super) entities: Vec<EntityRecord>,
 }
 #[derive(Deserialize)]
-struct EntityRecord {
+pub(crate) struct EntityRecord {
     id: u32,
     #[serde(flatten)]
     fields: BTreeMap<String, serde_json::Value>,
 }
 impl EntityRecord {
-    fn text(&self, key: &str) -> Option<&str> {
+    pub(crate) fn text(&self, key: &str) -> Option<&str> {
         self.fields.get(key)?.as_str()
     }
     fn source(&self) -> BTreeMap<String, String> {
@@ -45,7 +45,7 @@ impl EntityRecord {
             .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
             .collect()
     }
-    fn vector(&self, key: &str) -> Result<Vec3, String> {
+    pub(crate) fn vector(&self, key: &str) -> Result<Vec3, String> {
         let text = self
             .text(key)
             .ok_or_else(|| format!("Source entity {} lacks {key}", self.id))?;
@@ -146,9 +146,9 @@ struct Hull {
     vertices: Vec<Vec3>,
 }
 
-pub(crate) fn bind(
+pub(super) fn bind(
     game: &mut GameDefinition,
-    metadata: &[u8],
+    metadata: Metadata,
     clip: &[u8],
     hulls: &[u8],
 ) -> Result<(), String> {
@@ -175,8 +175,6 @@ pub(crate) fn bind(
             trigger_activation_sources: Vec::new(),
         }
     };
-    let metadata: Metadata = serde_json::from_slice(metadata)
-        .map_err(|e| format!("Invalid external entity metadata: {e}"))?;
     let mut sites: Vec<_> = metadata
         .entities
         .iter()
@@ -477,9 +475,11 @@ pub(crate) fn bind(
         }
     }
     for source in &authored.trigger_activation_sources {
-        if !activations.iter().any(|activation| {
-            activation.trigger == format!("trigger.native.{}", source.source_entity_id)
-        }) {
+        let trigger = format!("trigger.native.{}", source.source_entity_id);
+        if !activations
+            .iter()
+            .any(|activation| activation.trigger == trigger)
+        {
             return Err(format!(
                 "Origins tank source trigger {} is missing",
                 source.source_entity_id

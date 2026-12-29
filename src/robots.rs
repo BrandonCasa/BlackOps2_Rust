@@ -20,6 +20,7 @@ use bevy::{
     world_serialization::{WorldInstanceReady, WorldInstanceSpawner},
 };
 mod source;
+pub(crate) use source::{WarningPaths, warning_paths};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HatchState {
     Closed,
@@ -200,7 +201,7 @@ struct RobotBody {
     warnings: [WarningFoot; 2],
 }
 struct WarningFoot {
-    path: Vec<source::Footprint>,
+    path: std::sync::Arc<[source::Footprint]>,
     cursor: usize,
     effects: Vec<Entity>,
     phase: Option<WarningPhase>,
@@ -350,24 +351,18 @@ fn setup(
     mut access: ResMut<crate::access::ZoneAccess>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
-    options: Res<crate::assets::LaunchOptions>,
 ) {
     *robots = default();
     let mut initial = pass(0., false);
     initial.intro = true;
     robots.passes[1] = Some(initial);
-    let bytes = std::fs::read(
-        options.asset_root.join(
-            game.entity_metadata
-                .as_ref()
-                .expect("Robot source entity metadata"),
-        ),
-    )
-    .expect("Read robot source entity metadata");
-    let paths = source::warning_paths(&bytes);
-    let mut paths = paths.into_iter();
-    for i in 0..3 {
-        let warnings = paths.next().unwrap().map(|path| WarningFoot {
+    let Some(paths) = game.robot_paths.as_deref() else {
+        return commands.queue(crate::assets::LoadFailure(
+            "Missing robot warning paths".into(),
+        ));
+    };
+    for (i, feet) in paths.iter().enumerate() {
+        let warnings = feet.clone().map(|path| WarningFoot {
             path,
             cursor: 0,
             effects: Vec::new(),
