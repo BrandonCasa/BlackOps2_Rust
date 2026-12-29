@@ -147,7 +147,7 @@ pub struct NativeOmniLights {
 }
 
 /// Source camera matrices use rows.
-#[derive(Component, Clone, Copy, ShaderType, ExtractComponent)]
+#[derive(Component, Clone, Copy, Default, ShaderType, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub struct NativeWorldScene {
     pub view_projection_rows: [Vec4; 4],
@@ -1819,6 +1819,7 @@ pub(crate) fn queue_native_world(
         let Some(visible) = visible.get::<NativeWorldSurface>() else {
             continue;
         };
+        let mut motion = motion.for_view(view.retained_view_entity);
         let queued = queued.entry(view.retained_view_entity).or_default();
         for (&entity, &main_entity) in visible.iter_visible() {
             let Ok((surface, object)) = surfaces.get(entity) else {
@@ -1839,7 +1840,8 @@ pub(crate) fn queue_native_world(
                 vertex_stride: geometry.vertex_stride,
             };
             let pipeline = variants.specialize(&cache, &pipeline, key);
-            motion.queue(
+            if let Some(motion) = motion.as_deref_mut() {
+                motion.queue(
                 &cache,
                 entity,
                 object,
@@ -1859,6 +1861,7 @@ pub(crate) fn queue_native_world(
                         NativeWorldFamily::Ember | NativeWorldFamily::Lava
                     ),
             );
+            }
             if surface.pass != NativeWorldPass::Opaque {
                 translucent
                     .0

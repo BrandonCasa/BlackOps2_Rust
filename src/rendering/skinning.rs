@@ -473,7 +473,7 @@ fn prepare_instances(
     cache: Res<PipelineCache>,
     pipeline: Res<SkinningPipeline>,
     models: Res<RenderAssets<PreparedAnimatedModel>>,
-    dlss: Query<(), super::dlss::WithDlss>,
+    dlss: Query<(), super::dlss::WithNativeDlss>,
     mut instances: Query<(Entity, &mut ExtractedSkin, Option<&mut PreparedSkin>)>,
 ) {
     for (entity, mut input, prepared) in &mut instances {

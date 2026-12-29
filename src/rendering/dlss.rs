@@ -31,7 +31,10 @@ pub(super) use motion::NativeMotion;
 
 pub(super) type RayReconstruction = Dlss<DlssRayReconstructionFeature>;
 pub(super) type HasDlss = (Has<Dlss>, Has<RayReconstruction>);
-pub(super) type WithDlss = Or<(With<Dlss>, With<RayReconstruction>)>;
+pub(super) type WithNativeDlss = (
+    With<NativeRenderView>,
+    Or<(With<Dlss>, With<RayReconstruction>)>,
+);
 
 // Bevy checks Vulkan extensions only. NGX also checks driver support.
 fn supports_rr_driver(vendor: u32, version: &str) -> bool {
@@ -206,37 +209,40 @@ fn jitter_native_scene(
             Option<&mut NativeFxFrame>,
             Option<&mut super::native_water::WaterScene>,
         ),
-        WithDlss,
+        WithNativeDlss,
     >,
 ) {
-    if views.is_empty() {
+    let Ok((jitter, size, view, dlss, mip_bias, mut scene, effects, water)) = views.single_mut()
+    else {
+        motion.deactivate();
+        return;
+    };
+    if size.0.min_element() == 0 {
         motion.deactivate();
         return;
     }
-    for (jitter, size, view, dlss, mip_bias, mut scene, effects, water) in &mut views {
-        scene.texture_mip_scale = mip_bias.0.exp2();
-        let unjittered = *scene;
-        let offset = jitter.offset * Vec2::new(2., -2.) / size.0.as_vec2();
-        let w = scene.view_projection_rows[3];
-        scene.view_projection_rows[0] -= w * offset.x;
-        scene.view_projection_rows[1] -= w * offset.y;
-        motion.begin(
-            view,
-            &unjittered,
-            &scene,
-            frame.0,
-            history_reset(dlss),
-            dlss.1.is_some(),
-        );
-        if let Some(mut effects) = effects {
-            effects.scene = *scene;
-            effects.viewport_size = size.0;
-        }
-        if let Some(mut water) = water {
-            water.world = *scene;
-            water.render_target_size.x = size.0.x as f32;
-            water.render_target_size.y = size.0.y as f32;
-        }
+    scene.texture_mip_scale = mip_bias.0.exp2();
+    let unjittered = *scene;
+    let offset = jitter.offset * Vec2::new(2., -2.) / size.0.as_vec2();
+    let w = scene.view_projection_rows[3];
+    scene.view_projection_rows[0] -= w * offset.x;
+    scene.view_projection_rows[1] -= w * offset.y;
+    motion.begin(
+        view,
+        &unjittered,
+        &scene,
+        frame.0,
+        history_reset(dlss),
+        dlss.1.is_some(),
+    );
+    if let Some(mut effects) = effects {
+        effects.scene = *scene;
+        effects.viewport_size = size.0;
+    }
+    if let Some(mut water) = water {
+        water.world = *scene;
+        water.render_target_size.x = size.0.x as f32;
+        water.render_target_size.y = size.0.y as f32;
     }
 }
 
@@ -399,7 +405,7 @@ fn prepare_inputs(
             Option<&HybridOutput>,
             Option<&mut DlssInputs>,
         ),
-        (With<NativeRenderView>, WithDlss),
+        WithNativeDlss,
     >,
 ) {
     for (entity, view, prepass, color, native_depth, depth, size, jitter, dlss, hybrid, previous) in
@@ -608,7 +614,7 @@ fn write_inputs(
             &mut DlssInputs,
             Option<&ViewDlssRayReconstructionTextures>,
         ),
-        WithDlss,
+        WithNativeDlss,
     >,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
@@ -674,4 +680,85 @@ fn write_inputs(
     pass.draw(0..3, 0..1);
     drop(pass);
     inputs.rendered_input = Some(output.destination.id());
+}
+
+#[test]
+fn only_the_native_view_can_drive_motion_and_weapon_projection() {
+    use bevy::{diagnostic::FrameCount, render::view::RetainedViewEntity};
+
+    let mut world = World::new();
+    world.insert_resource(FrameCount(1));
+    world.insert_resource(NativeMotion::new(default()));
+    let mut schedule = Schedule::default();
+    schedule.add_systems(jitter_native_scene);
+    let rows = |x| [Vec4::X * x, Vec4::Y, Vec4::Z, Vec4::W];
+    let mut camera = |x| {
+        let mut entity = world.spawn_empty();
+        let key = RetainedViewEntity::new(entity.id().into(), None, 0);
+        entity
+            .insert((
+                ExtractedView {
+                    retained_view_entity: key,
+                    clip_from_view: Mat4::IDENTITY,
+                    world_from_view: default(),
+                    clip_from_world: None,
+                    target_format: TextureFormat::Rgba8Unorm,
+                    viewport: UVec4::new(0, 0, 1600, 900),
+                    color_grading: default(),
+                    invert_culling: false,
+                },
+                NativeWorldScene {
+                    view_projection_rows: rows(x),
+                    ..default()
+                },
+                TemporalJitter {
+                    offset: Vec2::splat(0.25),
+                },
+                MainPassResolutionOverride(UVec2::new(800, 450)),
+                MipBias(-1.0),
+            ))
+            .id()
+    };
+    let a = camera(1.);
+    let b = camera(2.);
+    world
+        .entity_mut(a)
+        .insert(Dlss::<crate::upscale::DlssSuperResolutionFeature>::default());
+    world.entity_mut(b).insert(RayReconstruction::default());
+    let key = |id: Entity| RetainedViewEntity::new(id.into(), None, 0);
+    let projection = |world: &World, id| {
+        world
+            .get::<NativeWorldScene>(id)
+            .unwrap()
+            .view_projection_rows
+    };
+    let current = |world: &mut World, id| {
+        world
+            .resource_mut::<NativeMotion>()
+            .for_view(key(id))
+            .map(|m| m.unjittered_projection())
+    };
+    for (active, inactive, x) in [(a, b, 1.), (b, a, 2.)] {
+        world.entity_mut(inactive).remove::<NativeRenderView>();
+        world.entity_mut(active).insert(NativeRenderView);
+        let prior = projection(&world, inactive);
+        schedule.run(&mut world);
+        assert_eq!(projection(&world, inactive), prior);
+        let scene = world.get::<NativeWorldScene>(active).unwrap();
+        assert_eq!(scene.texture_mip_scale, 0.5);
+        assert_ne!(scene.view_projection_rows, rows(x));
+        assert_eq!(current(&mut world, inactive), None);
+        assert_eq!(current(&mut world, active), Some(rows(x)));
+    }
+    world
+        .entity_mut(b)
+        .insert(MainPassResolutionOverride(UVec2::ZERO));
+    schedule.run(&mut world);
+    assert_eq!(current(&mut world, b), None);
+    world
+        .entity_mut(b)
+        .remove::<RayReconstruction>()
+        .insert(MainPassResolutionOverride(UVec2::ONE));
+    schedule.run(&mut world);
+    assert_eq!(current(&mut world, b), None);
 }

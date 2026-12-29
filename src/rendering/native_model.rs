@@ -2357,6 +2357,7 @@ fn queue_models(
         uniforms
             .scene_offsets
             .insert(view.retained_view_entity, scene_offsets);
+        let mut motion = motion.for_view(view.retained_view_entity);
         let queued = queued.entry(view.retained_view_entity).or_default();
         for (&entity, &main_entity) in visible.iter_visible() {
             let Ok((surface, ModelSourceObject(source_object))) = surfaces.get(entity) else {
@@ -2519,7 +2520,8 @@ fn queue_models(
                 family: material.family,
                 depth_filtering,
             };
-            if upscale
+            if let Some(active) = motion.as_ref()
+                && upscale
                 && surface.viewmodel
                 && surface.pass != NativeWorldPass::Translucent
                 && surface.state.blend.is_none()
@@ -2530,7 +2532,7 @@ fn queue_models(
             {
                 if uniforms.weapon_scene.is_none() {
                     let world = NativeWorldScene {
-                        view_projection_rows: viewmodel_projection(motion.unjittered_projection()),
+                        view_projection_rows: viewmodel_projection(active.unjittered_projection()),
                         texture_mip_scale: 1.,
                         ..*scene
                     };
@@ -2549,7 +2551,8 @@ fn queue_models(
                 uniforms.weapon_draws.push((entity, material_pass));
             }
             let pipeline = variants.specialize(&cache, &pipeline, key);
-            motion.queue(
+            if let Some(motion) = motion.as_deref_mut() {
+                motion.queue(
                 &cache,
                 entity,
                 source_object,
@@ -2582,6 +2585,7 @@ fn queue_models(
                             | NativeModelFamily::Camo3Layer
                     ),
             );
+            }
             if surface.pass != NativeWorldPass::Opaque {
                 ordered
                     .0

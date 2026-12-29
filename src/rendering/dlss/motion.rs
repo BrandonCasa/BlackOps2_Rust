@@ -1,4 +1,4 @@
-use super::{DlssInputs, WithDlss};
+use super::{DlssInputs, WithNativeDlss};
 use crate::rendering::{
     native::{NativeWorldObject, NativeWorldScene, NativeWorldState},
     skinning::PreparedSkin,
@@ -12,7 +12,7 @@ use bevy::{
     render::{
         render_resource::{binding_types::*, *},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
-        view::ExtractedView,
+        view::{ExtractedView, RetainedViewEntity},
     },
 };
 
@@ -74,8 +74,8 @@ pub(crate) struct NativeMotion {
     histories: EntityHashMap<ObjectHistory>,
     objects: DynamicUniformBuffer<MotionObject>,
     draws: Vec<MotionDraw>,
-    group: Option<(BufferId, TextureViewId, BindGroup)>,
-    active: bool,
+    group: crate::rendering::uniform_group::Group<(BufferId, TextureViewId)>,
+    owner: Option<RetainedViewEntity>,
     rr: bool,
     reset: bool,
     frame: u32,
@@ -114,7 +114,7 @@ impl NativeMotion {
             objects: default(),
             draws: default(),
             group: None,
-            active: false,
+            owner: None,
             rr: false,
             reset: true,
             frame: 0,
@@ -125,13 +125,16 @@ impl NativeMotion {
     }
 
     pub(super) fn deactivate(&mut self) {
-        if self.active {
-            self.active = false;
+        if self.owner.take().is_some() {
             self.draws.clear();
             self.objects.clear();
             self.histories.clear();
             self.group = None;
         }
+    }
+
+    pub(crate) fn for_view(&mut self, view: RetainedViewEntity) -> Option<&mut Self> {
+        (self.owner == Some(view)).then_some(self)
     }
 
     pub(crate) fn unjittered_projection(&self) -> [Vec4; 4] {
@@ -147,7 +150,10 @@ impl NativeMotion {
         reset: bool,
         rr: bool,
     ) {
-        self.active = true;
+        if self.owner != Some(view.retained_view_entity) || self.rr != rr {
+            self.deactivate();
+            self.owner = Some(view.retained_view_entity);
+        }
         self.rr = rr;
         self.reset = reset;
         if self.frame != frame {
@@ -181,7 +187,7 @@ impl NativeMotion {
         state: NativeWorldState,
         reactive: bool,
     ) {
-        if !self.active || !state.depth_write || state.color_write.is_empty() {
+        if !state.depth_write || state.color_write.is_empty() {
             return;
         }
         let reactive = reactive && !self.rr;
@@ -318,39 +324,38 @@ pub(super) fn prepare(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
-    views: Query<&ViewPrepassTextures, WithDlss>,
+    views: Query<&ViewPrepassTextures, WithNativeDlss>,
 ) {
+    let Some(depth) = views
+        .single()
+        .ok()
+        .and_then(|prepass| prepass.depth.as_ref())
+    else {
+        motion.group = None;
+        return;
+    };
     if motion.draws.is_empty() {
         return;
     }
-    let Ok(prepass) = views.single() else {
-        return;
-    };
-    let Some(depth) = &prepass.depth else {
-        return;
-    };
-    motion.objects.write_buffer(&device, &queue);
-    let buffer = motion.objects.buffer().unwrap().id();
-    let view = depth.texture.default_view.id();
-    if matches!(&motion.group, Some((b, v, _)) if *b == buffer && *v == view) {
-        return;
-    }
-    motion.group = Some((
-        buffer,
-        view,
-        device.create_bind_group(
-            "native object motion",
-            &cache.get_bind_group_layout(&motion.layout),
-            &BindGroupEntries::sequential((
-                motion.objects.binding().unwrap(),
-                &depth.texture.default_view,
-            )),
-        ),
-    ));
+    let NativeMotion {
+        objects,
+        group,
+        layout,
+        ..
+    } = &mut *motion;
+    objects.write_buffer(&device, &queue);
+    let view = &depth.texture.default_view;
+    let key = (objects.buffer().unwrap().id(), view.id());
+    crate::rendering::uniform_group::Bindings(&device, &cache).update(
+        group,
+        layout,
+        Some(key),
+        || BindGroupEntries::sequential((objects.binding().unwrap(), view)),
+    );
 }
 
 pub(super) fn render(
-    view: ViewQuery<(&ViewPrepassTextures, &DlssInputs), WithDlss>,
+    view: ViewQuery<(&ViewPrepassTextures, &DlssInputs), WithNativeDlss>,
     motion: Res<NativeMotion>,
     skins: Query<&PreparedSkin>,
     cache: Res<PipelineCache>,
@@ -360,7 +365,7 @@ pub(super) fn render(
     if inputs.rendered_input.is_none() {
         return;
     }
-    let (Some(vectors), Some((_, _, group))) = (&prepass.motion_vectors, &motion.group) else {
+    let (Some(vectors), Some((_, group))) = (&prepass.motion_vectors, &motion.group) else {
         return;
     };
     if motion.draws.is_empty() {

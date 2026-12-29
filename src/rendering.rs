@@ -453,19 +453,13 @@ fn source_camera_constants(
         let mut scene = native::NativeWorldScene {
             view_projection_rows: rows,
             inverse_view_rows: source_inverse_view_rows(rotation),
-            fog_color: Vec4::ZERO,
-            fog_consts: Vec4::ZERO,
-            fog_consts2: Vec4::ZERO,
-            sun_fog_dir: Vec4::ZERO,
-            sun_fog_color: Vec4::ZERO,
-            sun_fog: Vec4::ZERO,
-            hdr_control0: Vec4::ZERO,
             game_time: native::shader_game_time(clock.milliseconds(&time) as f32 * 0.001),
             sun_position: sun.dir.extend(0.0),
             sun_diffuse: sun.diffuse_color,
             omni_lights: submissions.view(eye_native),
             camera_origin: eye_native,
             texture_mip_scale: 1.0,
+            ..default()
         };
         fog.write_scene(
             &world,
