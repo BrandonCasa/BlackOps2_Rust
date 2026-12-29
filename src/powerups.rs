@@ -611,7 +611,7 @@ pub(crate) struct Collector {
     grenades: &'static mut crate::equipment::GrenadeInventory,
     tactical: &'static mut crate::equipment::TacticalInventory,
     mines: &'static mut crate::mines::MineInventory,
-    perks: &'static mut crate::solo_revive::PerkInventory,
+    perks: &'static mut crate::perks::PerkInventory,
     drinking: Option<&'static crate::perks::PerkDrinking>,
 }
 

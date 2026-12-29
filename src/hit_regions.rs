@@ -5,7 +5,7 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::sync::OnceLock;
 
 #[derive(Component)]
 pub(crate) struct SkeletalReady;
@@ -688,17 +688,10 @@ pub fn penetrating<F: RayFilter>(
     }
     result
 }
-#[derive(Resource, Default)]
-pub struct HitEvidence {
-    pub pose_updates: u64,
-    pub bound_volumes: u64,
-    pub regions: BTreeSet<String>,
-    pub hits: Vec<serde_json::Value>,
-}
 pub struct HitRegionsPlugin;
 impl Plugin for HitRegionsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HitEvidence>().add_systems(
+        app.add_systems(
             PostUpdate,
             capture.after(bevy::transform::TransformSystems::Propagate),
         );
@@ -717,7 +710,6 @@ fn capture(
             )>,
         ),
     >,
-    mut evidence: ResMut<HitEvidence>,
 ) {
     for rig in &rigs {
         if rig.bindings.is_empty() {
@@ -788,10 +780,7 @@ fn capture(
                     shape: OnceLock::new(),
                     native,
                 });
-                evidence.bound_volumes += 1;
-                evidence.regions.insert(format!("{:?}", binding.region));
             }
-            evidence.pose_updates += 1;
         }
     }
 }
@@ -828,42 +817,29 @@ fn capture_tracks_late_joints_without_reordering_or_duplicating_volumes() {
             active: true,
         })
         .id();
-    app.update();
+    let check = |app: &mut App, expected: &[(&str, Vec3)]| {
+        app.update();
+        let volumes = &app.world().get::<Hitboxes>(owner).unwrap().volumes;
+        assert_eq!(volumes.len(), expected.len());
+        for (item, &(id, point)) in volumes.iter().zip(expected) {
+            assert_eq!((item.id.as_str(), item.start, item.end), (id, point, point));
+        }
+    };
+    check(&mut app, &[("second", Vec3::Y)]);
     app.world_mut()
         .entity_mut(first)
         .insert(GlobalTransform::from_translation(Vec3::X));
-    app.update();
+    check(&mut app, &[("second", Vec3::Y), ("first", Vec3::X)]);
     app.world_mut()
         .entity_mut(second)
         .insert(GlobalTransform::from_translation(Vec3::Z));
-    app.update();
-    let volumes = &app.world().get::<Hitboxes>(owner).unwrap().volumes;
-    assert_eq!(volumes.len(), 2);
-    assert_eq!(
-        (volumes[0].id.as_str(), volumes[0].start),
-        ("second", Vec3::Z)
-    );
-    assert_eq!(
-        (volumes[1].id.as_str(), volumes[1].start),
-        ("first", Vec3::X)
-    );
-    assert_eq!(app.world().resource::<HitEvidence>().pose_updates, 5);
+    check(&mut app, &[("second", Vec3::Z), ("first", Vec3::X)]);
     app.world_mut().get_mut::<HitRig>(rig).unwrap().active = false;
-    app.update();
-    assert!(
-        app.world()
-            .get::<Hitboxes>(owner)
-            .unwrap()
-            .volumes
-            .is_empty()
-    );
+    check(&mut app, &[]);
     app.world_mut().get_mut::<HitRig>(rig).unwrap().active = true;
-    app.update();
-    app.update();
-    let volumes = &app.world().get::<Hitboxes>(owner).unwrap().volumes;
-    assert_eq!(volumes.len(), 2);
-    assert_eq!(volumes[0].start, Vec3::X);
-    assert_eq!(volumes[1].start, Vec3::Z);
+    for _ in 0..2 {
+        check(&mut app, &[("first", Vec3::X), ("second", Vec3::Z)]);
+    }
 }
 
 #[test]

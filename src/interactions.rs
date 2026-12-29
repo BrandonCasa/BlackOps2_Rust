@@ -461,7 +461,7 @@ fn select_interaction(
     players: Query<(
         &Transform,
         &Collider,
-        &crate::solo_revive::PerkInventory,
+        &crate::perks::PerkInventory,
         &crate::access::TriggerClientMode,
     )>,
     access: Res<crate::access::ZoneAccess>,
@@ -609,7 +609,7 @@ pub(crate) fn interact(
         &mut crate::equipment::GrenadeInventory,
         &mut crate::mines::MineInventory,
         &mut crate::equipment::TacticalInventory,
-        &crate::solo_revive::PerkInventory,
+        &crate::perks::PerkInventory,
         Has<crate::perks::PerkDrinking>,
         Has<crate::actions::HandReservation>,
     )>,

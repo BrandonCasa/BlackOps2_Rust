@@ -7,9 +7,10 @@ use crate::{
     life::{LifeState, ReviveRestoration, SelfReviveToken, Vitality},
     movement::Mobility,
     native_fx,
+    perks::PerkInventory,
     player_health::Recovery,
     presentation::cues::CueParameters,
-    solo_revive::{PerkInventory, PlayerDowned},
+    solo_revive::PlayerDowned,
     weapons::WeaponInventory,
 };
 use avian3d::prelude::SpatialQuery;
@@ -488,14 +489,7 @@ fn recover(
             &mut mobility,
             feet,
         );
-        let maximum = game
-            .content
-            .perks
-            .iter()
-            .filter(|p| perks.owned.contains(&p.id))
-            .filter_map(|p| p.maximum_health)
-            .max()
-            .unwrap_or(game.player_health.maximum);
+        let maximum = perks.maximum_health(&game);
         health.set_human_maximum(maximum).unwrap();
         health.regenerate(maximum).unwrap();
         *recovery = Recovery::default();

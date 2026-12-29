@@ -5,7 +5,7 @@ use crate::{
     enemies::{ActorRig, body_center},
     life::{LifeState, Vitality},
     movement::MotionFeedback,
-    solo_revive::PerkInventory,
+    perks::PerkInventory,
 };
 
 #[derive(Resource, Default)]

@@ -10,8 +10,8 @@ use crate::{
     damage::{EnemyDeath, ImpactSource},
     gameplay::Zombie,
     life::{LifeState, Vitality},
+    perks::PerkInventory,
     rendering::AmplifierCharge,
-    solo_revive::PerkInventory,
 };
 use avian3d::prelude::SpatialQuery;
 use std::collections::VecDeque;

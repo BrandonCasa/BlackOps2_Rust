@@ -1,6 +1,6 @@
 use crate::{
     assets::GameDefinition, gameplay::SessionEntity, interactions::Usable, maps::MapId,
-    origins::PerkId, player::Player, solo_revive::PerkInventory,
+    origins::PerkId, perks::PerkInventory, player::Player,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;

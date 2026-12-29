@@ -701,7 +701,7 @@ fn icons(
         (
             Entity,
             &crate::weapons::WeaponInventory,
-            &crate::solo_revive::PerkInventory,
+            &crate::perks::PerkInventory,
         ),
         With<Player>,
     >,
@@ -982,7 +982,7 @@ fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
     world.spawn((
         crate::test_support::standing_player(1.8, 1.6),
         crate::weapons::WeaponInventory::default(),
-        crate::solo_revive::PerkInventory::default(),
+        crate::perks::PerkInventory::default(),
     ));
     let perks = world.spawn(PerkRow).id();
     let ammo = world.spawn(Ammo).id();

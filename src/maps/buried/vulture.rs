@@ -10,8 +10,8 @@ use crate::{
     interactions::Usable,
     life::{LifeState, Vitality},
     origins::InteractionAction,
+    perks::PerkInventory,
     powerups::{Pickup, PowerupEffects},
-    solo_revive::PerkInventory,
     stations::{Station, Stations},
 };
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};

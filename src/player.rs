@@ -17,7 +17,7 @@ use bevy::prelude::*;
     crate::movement::MotionFeedback,
     crate::actions::CameraShake,
     crate::player_health::Recovery,
-    crate::solo_revive::PerkInventory,
+    crate::perks::PerkInventory,
     crate::perk_effects::CherryState,
     crate::mines::MineInventory,
     crate::equipment::TacticalInventory,
@@ -264,7 +264,7 @@ pub(crate) fn move_player(
         &mut crate::weapons::WeaponInventory,
         &Vitality,
         Option<&crate::perks::PerkDrinking>,
-        &crate::solo_revive::PerkInventory,
+        &crate::perks::PerkInventory,
         &mut crate::movement::SprintState,
         &mut crate::movement::Mobility,
         &crate::equipment::GrenadeInventory,
@@ -562,11 +562,7 @@ pub(crate) fn move_player(
             - feet.y)
             .max(0.);
         let diving = mobility.dive.is_some();
-        let protected = definition
-            .content
-            .perks
-            .iter()
-            .any(|perk| perk.fall_protection && perks.owned.contains(&perk.id));
+        let protected = perks.effects(&definition).any(|p| p.fall_protection);
         let mut percent = crate::movement::physics::fall_percent(
             impact_height,
             diving,
@@ -663,11 +659,8 @@ pub(crate) fn move_player(
         dt,
         &m.stance,
     );
-    let (duration_scale, speed_scale) = definition
-        .content
-        .perks
-        .iter()
-        .filter(|p| perks.owned.contains(&p.id))
+    let (duration_scale, speed_scale) = perks
+        .effects(&definition)
         .filter_map(|p| p.sprint.as_ref())
         .fold((1_f32, 1_f32), |(duration, speed), p| {
             (duration.max(p.duration_scale), speed.max(p.speed_scale))

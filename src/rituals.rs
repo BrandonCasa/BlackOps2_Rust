@@ -368,7 +368,7 @@ pub(crate) fn claim(
             &Transform,
             &Vitality,
             &mut WeaponInventory,
-            &crate::solo_revive::PerkInventory,
+            &crate::perks::PerkInventory,
             &mut IronFists,
             Has<crate::perks::PerkDrinking>,
             Has<crate::actions::HandReservation>,

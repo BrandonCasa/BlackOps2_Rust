@@ -198,7 +198,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             "health": h.current(), "life": format!("{:?}", h.state()),
             "platform": support.and_then(|s| s.entity).map(Entity::to_bits),
             "shovel": digger.is_some_and(|d| d.shovel), "inventory": owned,
-            "perks":world.get::<crate::solo_revive::PerkInventory>(entity).map(|v| &v.owned),
+            "perks":world.get::<crate::perks::PerkInventory>(entity).map(|v| &v.owned),
             "weapon": inventory.active().map(|w| &w.definition.0),
         });
         (Some(player), firing)

@@ -428,7 +428,7 @@ fn animate(
             &Player,
             &Transform,
             &Vitality,
-            &mut crate::solo_revive::PerkInventory,
+            &mut crate::perks::PerkInventory,
         ),
         (Without<PerkSlotBottle>, Without<RisingPickup>),
     >,

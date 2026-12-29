@@ -543,8 +543,7 @@ fn execute(world: &mut World, action: Action) {
                 .iter()
                 .map(|perk| perk.id.clone())
                 .collect();
-            if let Some(mut inventory) = world.get_mut::<crate::solo_revive::PerkInventory>(player)
-            {
+            if let Some(mut inventory) = world.get_mut::<crate::perks::PerkInventory>(player) {
                 inventory.owned.extend(perks);
             }
         }

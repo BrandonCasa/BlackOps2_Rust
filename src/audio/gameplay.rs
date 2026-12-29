@@ -957,7 +957,7 @@ fn world(
             Entity,
             &Transform,
             &Vitality,
-            &crate::solo_revive::PerkInventory,
+            &crate::perks::PerkInventory,
             &crate::weapons::WeaponInventory,
         ),
         With<Player>,
@@ -1161,11 +1161,9 @@ fn world(
         );
     }
     state.intermission = session.intermission.is_some();
-    for perk in game
-        .content
-        .perks
-        .iter()
-        .filter(|p| perks.owned.contains(&p.id) && !state.perks.contains(&p.id))
+    for perk in perks
+        .effects(&game)
+        .filter(|p| !state.perks.contains(&p.id))
     {
         if let Some(native) = crate::perks::music(&perk.id) {
             emit(&mut commands, "evt_belch", SoundSource::attached(player));

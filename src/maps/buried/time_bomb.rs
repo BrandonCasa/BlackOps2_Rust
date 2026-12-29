@@ -14,9 +14,9 @@ use crate::{
     mines::MineInventory,
     movement::{Mobility, Stance},
     origins::{ContentId, WeaponId, ZoneId},
+    perks::PerkInventory,
     player_health::Recovery,
     rounds::{Gait, PopulationKind, SpawnZone},
-    solo_revive::PerkInventory,
     weapons::AmmoSnapshot,
 };
 use avian3d::prelude::SpatialQuery;

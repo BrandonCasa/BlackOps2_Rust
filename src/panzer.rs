@@ -967,7 +967,7 @@ fn behavior(
             &Vitality,
             &mut CapturedByPanzer,
             &mut crate::crafting::BuildableInventory,
-            &crate::solo_revive::PerkInventory,
+            &crate::perks::PerkInventory,
             &mut crate::movement::Mobility,
             &crate::movement::platforms::PlatformSupport,
         ),

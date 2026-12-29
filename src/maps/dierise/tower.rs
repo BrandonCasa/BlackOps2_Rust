@@ -9,8 +9,8 @@ use crate::{
     gameplay::Zombie,
     movement::platforms::PlatformSupport,
     native_fx,
+    perks::PerkInventory,
     projectiles::ProjectileImpact,
-    solo_revive::PerkInventory,
 };
 use avian3d::collision::collider::contact_query;
 use avian3d::prelude::{CollisionLayers, LayerMask, Sensor};

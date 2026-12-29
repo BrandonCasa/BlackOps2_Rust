@@ -379,29 +379,21 @@ pub struct DamageContact {
     pub amount: u32,
 }
 
-#[derive(Resource, Default, Serialize)]
-pub struct EnvironmentEvidence {
-    pub hits: Vec<serde_json::Value>,
-    pub contacts: u32,
-}
-
 pub struct SupportPlugin;
 impl Plugin for SupportPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<EnvironmentalHit>()
-            .init_resource::<EnvironmentEvidence>()
-            .add_systems(
-                FixedUpdate,
-                (
-                    contacts,
-                    observe_hits
-                        .after(crate::gameplay::combat)
-                        .after(crate::projectiles::flight)
-                        .after(crate::equipment::resolve_blasts),
-                )
-                    .in_set(GameStep::Combat)
-                    .run_if(in_state(GameState::Playing)),
-            );
+        app.add_message::<EnvironmentalHit>().add_systems(
+            FixedUpdate,
+            (
+                contacts,
+                observe_hits
+                    .after(crate::gameplay::combat)
+                    .after(crate::projectiles::flight)
+                    .after(crate::equipment::resolve_blasts),
+            )
+                .in_set(GameStep::Combat)
+                .run_if(in_state(GameState::Playing)),
+        );
     }
 }
 
@@ -417,7 +409,6 @@ fn contacts(
     )>,
     targets: Query<(), With<crate::life::Vitality>>,
     mut damage: ResMut<DamageQueue>,
-    mut evidence: ResMut<EnvironmentEvidence>,
 ) {
     for (owner, emitter, contact, shape, pose) in &emitters {
         if contact.session != *session {
@@ -440,7 +431,6 @@ fn contacts(
                     region: crate::weapons::HitRegion::Torso,
                     amount: contact.amount,
                 });
-                evidence.contacts += 1;
             }
         }
     }
@@ -448,10 +438,8 @@ fn contacts(
 
 pub(super) fn observe_hits(
     mut hits: MessageReader<EnvironmentalHit>,
-    owners: Query<&EnvironmentOwner>,
     mut triggers: Query<(&super::triggers::TriggerState, &mut DamageTriggerState)>,
     mut queue: ResMut<super::triggers::TriggerQueue>,
-    mut evidence: ResMut<EnvironmentEvidence>,
 ) {
     for hit in hits.read() {
         if let Ok((trigger, mut damage)) = triggers.get_mut(hit.target)
@@ -464,9 +452,5 @@ pub(super) fn observe_hits(
                 queue.push(hit.target, hit.attacker);
             }
         }
-        if evidence.hits.len() >= 128 {
-            evidence.hits.remove(0);
-        }
-        evidence.hits.push(serde_json::json!({"target":hit.target.to_bits(),"attacker":hit.attacker.to_bits(),"weapon":hit.weapon.0,"amount":hit.amount,"point":hit.point.to_array(),"owner":owners.get(hit.target).ok()}));
     }
 }

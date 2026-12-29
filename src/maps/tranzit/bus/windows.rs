@@ -10,8 +10,8 @@ use crate::{
     interactions::InteractionFocus,
     life::{LifeState, Vitality},
     origins::{AnimationDefinition, EnemyAnimation},
+    perks::PerkInventory,
     powerups::{PowerupCollected, PowerupEffects},
-    solo_revive::PerkInventory,
 };
 use std::collections::BTreeMap;
 

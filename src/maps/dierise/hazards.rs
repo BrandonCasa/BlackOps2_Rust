@@ -7,8 +7,9 @@ use crate::{
     mines::MineInventory,
     movement::Mobility,
     origins::content::DamageCategory,
+    perks::PerkInventory,
     rounds::{Population, PopulationKind, ReplacementHealth, RoundEvidence},
-    solo_revive::{PerkInventory, SoloEpisode},
+    solo_revive::SoloEpisode,
     weapons::{HitRegion, WeaponInventory},
 };
 

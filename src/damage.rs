@@ -154,8 +154,7 @@ pub(crate) fn resolve(
         MessageWriter<crate::player_health::PlayerDeath>,
         MessageWriter<crate::solo_revive::PlayerDowned>,
     ),
-    perks: Query<&crate::solo_revive::PerkInventory>,
-    mut perk_evidence: ResMut<crate::perk_effects::EffectEvidence>,
+    perks: Query<&crate::perks::PerkInventory>,
     effects: Res<crate::powerups::PowerupEffects>,
     nuked: Query<(), With<crate::powerups::NukeTarget>>,
     mut session: ResMut<crate::gameplay::Session>,
@@ -267,31 +266,20 @@ pub(crate) fn resolve(
         }
         if player
             && matches!(impact.source, ImpactSource::Fall)
-            && perks.get(impact.target).is_ok_and(|owned| {
-                definition
-                    .content
-                    .perks
-                    .iter()
-                    .any(|p| p.fall_protection && owned.owned.contains(&p.id))
-            })
+            && perks
+                .get(impact.target)
+                .is_ok_and(|owned| owned.effects(&definition).any(|p| p.fall_protection))
         {
-            perk_evidence
-                .record(serde_json::json!({"event":"fall_protected","amount":impact.amount}));
             continue;
         }
         let tank_crush = matches!(&impact.source, ImpactSource::Vehicle(id) if id == "vehicle.tank")
             && matches!(impact.category, DamageCategory::Crush);
         if player
             && matches!(impact.category, DamageCategory::Explosive)
-            && perks.get(impact.target).is_ok_and(|owned| {
-                definition
-                    .content
-                    .perks
-                    .iter()
-                    .any(|p| p.explosive_protection && owned.owned.contains(&p.id))
-            })
+            && perks
+                .get(impact.target)
+                .is_ok_and(|owned| owned.effects(&definition).any(|p| p.explosive_protection))
         {
-            perk_evidence.record(serde_json::json!({"event":"explosive_protected","target":impact.target.to_bits(),"amount":impact.amount,"source":impact.source.id()}));
             continue;
         }
         if player && matches!(impact.source, ImpactSource::Enemy(_)) {
@@ -530,7 +518,6 @@ fn impacts_after_a_lethal_hit_cannot_damage_the_corpses_helmet() {
     app.insert_resource(game)
         .init_resource::<DamageQueue>()
         .init_resource::<Session>()
-        .init_resource::<crate::perk_effects::EffectEvidence>()
         .init_resource::<crate::powerups::PowerupEffects>()
         .add_message::<DamageApplied>()
         .add_message::<crate::player_health::PlayerDamage>()

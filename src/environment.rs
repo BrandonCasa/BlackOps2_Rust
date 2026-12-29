@@ -126,7 +126,6 @@ impl Plugin for EnvironmentPlugin {
                 weather::reset.run_if(crate::maps::origins_only),
                 crate::session::reset::<parts::Parts>,
                 crate::session::reset::<digging::Digging>,
-                crate::session::reset::<support::EnvironmentEvidence>,
             )
                 .in_set(crate::session::SessionSetup::Prepare),
         );
@@ -209,7 +208,7 @@ pub(crate) fn slow(
         (
             &Transform,
             &Collider,
-            &crate::solo_revive::PerkInventory,
+            &crate::perks::PerkInventory,
             &crate::life::Vitality,
             &mut TerrainMotion,
         ),
@@ -239,12 +238,7 @@ pub(crate) fn slow(
         }
         let (target, step) = if !muddy {
             (1., 1.)
-        } else if game
-            .content
-            .perks
-            .iter()
-            .any(|p| p.sprint.is_some() && owned.owned.contains(&p.id))
-        {
+        } else if owned.effects(&game).any(|p| p.sprint.is_some()) {
             (mud.stamin_scale, mud.stamin_step)
         } else {
             (mud.scale, mud.step)

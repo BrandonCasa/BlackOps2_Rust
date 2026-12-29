@@ -11,9 +11,9 @@ use crate::{
     life::{LifeState, Vitality},
     mines::MineInventory,
     origins::{ContentId, DamageCategory, content::EnemyAnimation},
+    perks::PerkInventory,
     player::MovementScale,
     rounds::{Gait, PopulationKind},
-    solo_revive::PerkInventory,
     weapons::HitRegion,
 };
 use avian3d::prelude::SpatialQuery;

@@ -161,7 +161,7 @@ pub(crate) fn combat(
         &crate::mines::MineInventory,
         &crate::equipment::TacticalInventory,
         Option<&crate::perks::PerkDrinking>,
-        &crate::solo_revive::PerkInventory,
+        &crate::perks::PerkInventory,
         Has<crate::actions::HandReservation>,
         &crate::crafting::BuildableInventory,
         &mut crate::movement::MotionFeedback,
@@ -181,8 +181,6 @@ pub(crate) fn combat(
         crate::native_fx::shooting::ShotPlatforms,
     ),
     query: SpatialQuery,
-    mut hit_evidence: ResMut<crate::hit_regions::HitEvidence>,
-    mut firing_evidence: ResMut<crate::perks::FiringEvidence>,
     mut reloads: MessageWriter<crate::perk_effects::ReloadEvent>,
     (environmental, trigger_targets, mut denizens): (
         crate::environment::support::ShootableTargets,
@@ -216,15 +214,7 @@ pub(crate) fn combat(
     else {
         return;
     };
-    let reload_scale = definition
-        .content
-        .perks
-        .iter()
-        .filter(|p| perks.owned.contains(&p.id))
-        .filter_map(|p| p.reload_duration_scale)
-        .fold(1., f32::min);
-    inventory.set_reload_duration_scale(reload_scale);
-    inventory.firing = crate::perks::firing_modifiers(perks, &definition);
+    perks.apply_to_weapons(&definition, &mut inventory);
     let suspended = reserved
         || buildables.shield_held
         || stomp
@@ -496,9 +486,6 @@ pub(crate) fn combat(
         let range = weapon.map_or(if melee { 55. * 0.0254 } else { 8192. * 0.0254 }, |w| {
             w.mechanics.range
         });
-        if !melee && firing_evidence.shots.len() < 128 {
-            firing_evidence.shots.push(serde_json::json!({"weapon":weapon_id.0,"seconds":time.elapsed_secs_f64(),"pellets":pellets,"copies":copies,"rays":pellets*copies,"spread":spread,"ads":inventory.ads,"prone":player.prone,"crouched":player.crouched,"speed":player.velocity.xz().length(),"interval_scale":inventory.firing.interval_scale,"hip_spread_scale":inventory.firing.hip_spread_scale}));
-        }
         if !melee
             && let Some(weapon) = weapon
             && weapon.mechanics.delivery == crate::origins::content::WeaponDelivery::Projectile
@@ -724,10 +711,6 @@ pub(crate) fn combat(
                             effects.explosion_pose(hit.hit.point, -*direction),
                         );
                     }
-                }
-                if hit_evidence.hits.len() < 128 {
-                    hit_evidence.hits.push(serde_json::json!({"target":hit.target.to_bits(),"region":format!("{region:?}"),
-                        "distance":hit.hit.distance,"point":hit.hit.point.to_array(),"melee":melee}));
                 }
                 let damage = if melee {
                     damage

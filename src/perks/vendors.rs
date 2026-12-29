@@ -7,8 +7,8 @@ use crate::{
     interactions::{InteractionFocus, InteractionRejection},
     life::{LifeState, Vitality},
     origins::{ContentId, PerkId},
+    perks::PerkInventory,
     player::Player,
-    solo_revive::PerkInventory,
     weapons::{WeaponAction, WeaponInventory},
 };
 use avian3d::prelude::*;
