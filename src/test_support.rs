@@ -9,6 +9,11 @@ use std::{path::Path, sync::LazyLock};
 
 pub(crate) static GAME: LazyLock<GameDefinition> =
     LazyLock::new(|| origins::read(Path::new("gameplay/origins/game.json")));
+pub(crate) static AUDIO: LazyLock<GameDefinition> = LazyLock::new(|| {
+    let mut game = GAME.clone();
+    origins::audio::bind(&mut game, Path::new("gameplay/origins")).unwrap();
+    game
+});
 pub(crate) static ARSENAL: LazyLock<Catalog> =
     LazyLock::new(|| origins::read(Path::new("gameplay/origins/weapons.json")));
 pub(crate) static FX: LazyLock<crate::native_fx::Catalog> =

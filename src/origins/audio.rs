@@ -165,23 +165,35 @@ impl GameDefinition {
 }
 
 #[test]
-fn authored_audio_binds_all_layers_and_rejects_invalid_secondary_graphs() {
-    let mut source: SourceAudio = super::read(Path::new("gameplay/origins/audio.json"));
-    source.bind_layers().unwrap();
-    let audio = &mut source.audio;
-    for alias in audio.aliases.values() {
-        for layer in &alias.native {
-            assert_eq!(
-                layer.sound_index.map(|i| &source.sounds[i].id),
-                layer.sound.as_ref()
-            );
-        }
+fn authored_audio_binds_each_layer_to_its_own_sound() {
+    let game = &*crate::test_support::AUDIO;
+    for layer in game.audio.aliases.values().flat_map(|a| &a.native) {
+        assert_eq!(
+            layer.sound_index.map(|i| &game.content.sounds[i].id),
+            layer.sound.as_ref()
+        );
     }
+}
 
-    let mut sample = audio.aliases.values().next().unwrap().native[0].clone();
+#[test]
+fn secondary_aliases_resolve_bindings_and_case_without_unbounded_recursion() {
+    let mut source = SourceAudio {
+        audio: AudioDefinition::default(),
+        sounds: Vec::new(),
+    };
+    let audio = &mut source.audio;
+    let mut sample = crate::test_support::AUDIO
+        .audio
+        .aliases
+        .values()
+        .next()
+        .unwrap()
+        .native[0]
+        .clone();
     sample.secondary = None;
     sample.duck = None;
     sample.sound = None;
+    sample.sound_index = None;
     let chain = |next: &str| crate::audio::Alias {
         native: vec![crate::audio::NativeSound {
             secondary: Some(next.into()),
