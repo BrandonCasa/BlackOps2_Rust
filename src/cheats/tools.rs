@@ -553,10 +553,8 @@ fn spawn(
                                 )
                             })
                         {
-                            actor.insert(crate::generators::GeneratorDefender::new(
-                                site.id.clone(),
-                                None,
-                            ));
+                            actor
+                                .insert(crate::generators::GeneratorDefender::new(site.id.clone()));
                         }
                         actor.id()
                     }

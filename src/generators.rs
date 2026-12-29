@@ -13,6 +13,8 @@ use bevy::world_serialization::WorldInstanceReady;
 use std::collections::{BTreeMap, BTreeSet};
 mod crystals;
 mod effects;
+mod guards;
+pub use guards::GeneratorDefender;
 mod raids;
 pub(crate) mod rewards;
 pub use crystals::CrystalProfile;
@@ -210,23 +212,6 @@ impl Generators {
         }
     }
 
-    fn emergence_index(
-        &mut self,
-        id: &ContentId,
-        count: usize,
-        session: &mut Session,
-    ) -> Option<usize> {
-        let used = self.used_emergence.entry(id.clone()).or_default();
-        if used.len() >= count {
-            used.clear();
-        }
-        let choices = (0..count)
-            .filter(|index| !used.contains(index))
-            .collect::<Vec<_>>();
-        let index = *choices.get(session.spawn_index(choices.len())?)?;
-        used.insert(index);
-        Some(index)
-    }
     pub fn available(&self, id: &ContentId) -> bool {
         self.sites
             .get(id)
@@ -295,28 +280,6 @@ pub struct GeneratorVisual {
 }
 #[derive(Component)]
 struct GeneratorAudio(ContentId, ContentId);
-#[derive(Component)]
-struct CaptureRetirement(Timer);
-
-#[derive(Component)]
-pub struct GeneratorDefender {
-    pub generator: ContentId,
-    slot: Option<usize>,
-    attack_point: Option<usize>,
-    scan: f32,
-    acquired_player: bool,
-}
-impl GeneratorDefender {
-    pub(crate) fn new(generator: ContentId, slot: Option<usize>) -> Self {
-        Self {
-            generator,
-            slot,
-            attack_point: None,
-            scan: 0.,
-            acquired_player: false,
-        }
-    }
-}
 pub struct GeneratorPlugin;
 impl Plugin for GeneratorPlugin {
     fn build(&self, app: &mut App) {
@@ -344,7 +307,7 @@ impl Plugin for GeneratorPlugin {
         )
         .add_systems(
             FixedUpdate,
-            defender_intent
+            guards::defender_intent
                 .in_set(GameStep::EnemyIntent)
                 .before(crate::enemies::lifecycle)
                 .run_if(in_state(GameState::Playing)),
@@ -356,7 +319,11 @@ impl Plugin for GeneratorPlugin {
         )
         .add_systems(
             FixedUpdate,
-            (retire_excess, clear_defenders, defenders)
+            (
+                guards::retire_excess,
+                guards::clear_defenders,
+                guards::defenders,
+            )
                 .chain()
                 .in_set(GameStep::Zombies)
                 .after(tick)
@@ -392,337 +359,6 @@ impl Plugin for GeneratorPlugin {
                 .run_if(in_state(GameState::Playing)),
         );
     }
-}
-fn attack_slots(site: &crate::origins::GeneratorDefinition, used: &BTreeSet<usize>) -> Vec<usize> {
-    let preferred = if used.range(0..4).count() < 3 {
-        0..4
-    } else if used.range(4..8).next().is_none() {
-        4..8
-    } else if used.range(8..12).next().is_none() {
-        8..12
-    } else {
-        0..site.attack_points.len()
-    };
-    let available = |index: &usize| {
-        !used.contains(index)
-            && site
-                .attack_points
-                .get(*index)
-                .is_some_and(|p| !p.inaccessible)
-    };
-    let mut slots: Vec<_> = preferred.filter(available).collect();
-    if slots.is_empty() {
-        slots.extend((0..site.attack_points.len()).filter(available));
-    }
-    slots
-}
-
-fn defender_intent(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    definition: Res<GameDefinition>,
-    mut session: ResMut<Session>,
-    players: Query<(&Player, &Transform, &Vitality)>,
-    mut defenders: Query<
-        (
-            Entity,
-            &mut GeneratorDefender,
-            &crate::enemies::Zombie,
-            &Vitality,
-            Option<&crate::enemies::EnemyGoal>,
-        ),
-        Without<Player>,
-    >,
-) {
-    let mut claimed = BTreeMap::<ContentId, BTreeSet<usize>>::new();
-    for (_, guard, _, health, _) in &defenders {
-        if health.state() == LifeState::ActorAlive
-            && let Some(index) = guard.attack_point
-        {
-            claimed
-                .entry(guard.generator.clone())
-                .or_default()
-                .insert(index);
-        }
-    }
-    for (entity, mut guard, zombie, health, current_goal) in &mut defenders {
-        if health.state() != LifeState::ActorAlive || !zombie.completed_emerging() {
-            continue;
-        }
-        guard.scan -= time.delta_secs();
-        if guard.scan > 0. {
-            continue;
-        }
-        let Some(d) = definition.content.generator(&guard.generator) else {
-            continue;
-        };
-        let Some(p) = definition.content.placement(&d.placement) else {
-            continue;
-        };
-        let origin = Vec3::from_array(p.position);
-        guard.acquired_player |= players
-            .iter()
-            .any(|(_, _, health)| health.state() == LifeState::Standing);
-        if players.iter().any(|(player, t, v)| {
-            v.state() == LifeState::Standing
-                && (t.translation - Vec3::Y * (player.height * 0.5)).distance_squared(origin)
-                    < (700. * 0.0254_f32).powi(2)
-        }) {
-            if let Some(index) = guard.attack_point.take() {
-                claimed
-                    .entry(guard.generator.clone())
-                    .or_default()
-                    .remove(&index);
-            }
-            guard.scan = 0.5;
-            if current_goal.is_some() {
-                commands
-                    .entity(entity)
-                    .remove::<crate::enemies::EnemyGoal>();
-            }
-        } else if guard.acquired_player {
-            let used = claimed.entry(guard.generator.clone()).or_default();
-            let index = if let Some(index) = guard.attack_point {
-                index
-            } else {
-                let choices = attack_slots(d, used);
-                let Some(selection) = session.spawn_index(choices.len()) else {
-                    continue;
-                };
-                let index = choices[selection];
-                used.insert(index);
-                guard.attack_point = Some(index);
-                index
-            };
-            let Some(point) = d.attack_points.get(index) else {
-                continue;
-            };
-            let Some(enemy) = definition.content.enemy(&zombie.definition) else {
-                continue;
-            };
-            let center = crate::enemies::body_center(enemy, zombie.crawler());
-            let goal = crate::enemies::EnemyGoal {
-                position: Vec3::from_array(point.position) + center,
-                face: Vec3::from_array(point.face) + center,
-                radius: 30. * 0.0254,
-            };
-            guard.scan = 0.2 + 1.3 * (session.random() as f64 / u32::MAX as f64) as f32;
-            if current_goal.is_none_or(|current| {
-                current.position != goal.position
-                    || current.face != goal.face
-                    || current.radius != goal.radius
-            }) {
-                commands.entity(entity).insert(goal);
-            }
-        }
-    }
-}
-fn retire_excess(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut generators: ResMut<Generators>,
-    definition: Res<GameDefinition>,
-    mut session: ResMut<Session>,
-    actors: Query<
-        (
-            Entity,
-            &Vitality,
-            &crate::rounds::PopulationKind,
-            &crate::enemies::Zombie,
-            &Transform,
-        ),
-        With<crate::enemies::Zombie>,
-    >,
-    mut retiring: Query<(Entity, &mut CaptureRetirement)>,
-    mut barriers: ResMut<crate::barriers::Barriers>,
-) {
-    for (entity, mut retirement) in &mut retiring {
-        if retirement.0.tick(time.delta()).is_finished() {
-            commands.entity(entity).despawn();
-        }
-    }
-    if !generators.retirement_pending {
-        return;
-    }
-    let candidates: Vec<_> = actors
-        .iter()
-        .filter_map(|(entity, health, kind, zombie, pose)| {
-            (health.state() == LifeState::ActorAlive
-                && *kind == crate::rounds::PopulationKind::Ordinary)
-                .then_some((entity, zombie, pose))
-        })
-        .collect();
-    let cap = (definition.rounds.ordinary_cap as usize).saturating_sub(generators.reserve());
-    if candidates.len() <= cap {
-        generators.retirement_pending = false;
-        return;
-    }
-    if !generators.retirement_clock.tick(time.delta()).is_finished() {
-        return;
-    }
-    generators.retirement_clock = Timer::from_seconds(0.1, TimerMode::Once);
-    let (entity, zombie, pose) = candidates[session.random() as usize % candidates.len()];
-    capture_retirement_fx(&mut commands, &definition, zombie, pose);
-    barriers.release(entity);
-    commands.entity(entity).remove::<Vitality>().insert((
-        CaptureRetirement(Timer::from_seconds(0.1, TimerMode::Once)),
-        avian3d::prelude::ColliderDisabled,
-    ));
-}
-
-fn capture_retirement_fx(
-    commands: &mut Commands,
-    game: &GameDefinition,
-    zombie: &crate::enemies::Zombie,
-    pose: &Transform,
-) {
-    if let Some(profile) = game.content.enemy(&zombie.definition) {
-        crate::native_fx::emit(
-            commands,
-            "maps/zombie_alcatraz/fx_alcatraz_afterlife_zmb_tport",
-            Transform::from_translation(
-                pose.translation - crate::enemies::body_center(profile, false),
-            ),
-        );
-    }
-}
-
-fn clear_defenders(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    definition: Res<GameDefinition>,
-    mut generators: ResMut<Generators>,
-    mut defenders: Query<
-        (
-            &mut Vitality,
-            &GeneratorDefender,
-            &crate::enemies::Zombie,
-            &Transform,
-        ),
-        (With<crate::enemies::Zombie>, With<Transform>),
-    >,
-) {
-    for (id, site) in &mut generators.sites {
-        if site.state == GeneratorState::Capturing
-            || !site.cleanup_clock.tick(time.delta()).is_finished()
-        {
-            continue;
-        }
-        for (mut health, guard, zombie, pose) in &mut defenders {
-            if guard.slot.is_none()
-                || guard.generator != *id
-                || health.state() != LifeState::ActorAlive
-            {
-                continue;
-            }
-            if let Ok(damage) =
-                crate::life::ResolvedDamage::new(health.current().unwrap_or(1).saturating_add(100))
-            {
-                capture_retirement_fx(&mut commands, &definition, zombie, pose);
-                let _ = health.apply(damage);
-                site.cleanup_clock = Timer::from_seconds(0.1, TimerMode::Once);
-            }
-            break;
-        }
-    }
-}
-fn defenders(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    definition: Res<GameDefinition>,
-    mut generators: ResMut<Generators>,
-    mut session: ResMut<Session>,
-    actors: Query<
-        (
-            &Vitality,
-            &Transform,
-            Option<&GeneratorDefender>,
-            Has<crate::enemies::ActorCorpse>,
-        ),
-        With<crate::enemies::Zombie>,
-    >,
-) {
-    use avian3d::prelude::ColliderDisabled;
-    generators.spawn_clock -= time.delta_secs();
-    if generators.spawn_clock > 0. {
-        return;
-    }
-    generators.spawn_clock = 0.5;
-    let Some((id, _)) = generators
-        .sites
-        .iter()
-        .find(|(_, s)| s.state == GeneratorState::Capturing)
-    else {
-        return;
-    };
-    let id = id.clone();
-    let alive: Vec<_> = actors
-        .iter()
-        .filter(|(v, _, _, _)| v.state() == LifeState::ActorAlive)
-        .collect();
-    let slots: Vec<_> = alive
-        .iter()
-        .filter_map(|(_, _, g, _)| g.filter(|g| g.generator == id).and_then(|g| g.slot))
-        .collect();
-    if slots.len() >= 4
-        || actors.iter().filter(|(_, _, _, corpse)| !*corpse).count()
-            >= definition.rounds.actor_cap as usize
-    {
-        return;
-    }
-    let Some(d) = definition.content.generator(&id) else {
-        return;
-    };
-    let Some(enemy) = definition.content.enemy(&d.capture_enemy) else {
-        return;
-    };
-    let Some(slot) = (0..4).find(|s| !slots.contains(s)) else {
-        return;
-    };
-    let Some(index) = generators.emergence_index(&id, d.emergence.len(), &mut session) else {
-        return;
-    };
-    let spot = &d.emergence[index];
-    let position = Vec3::from_array(spot.position) + crate::enemies::body_center(enemy, false);
-    let shape = crate::enemies::body_shape(enemy, false);
-    let rotation = Quat::from_rotation_y(spot.yaw);
-    let health = definition.rounds.health(session.round);
-    let Ok(health) = Vitality::ordinary_actor(health, health) else {
-        return;
-    };
-    let gait_seed = session.random();
-    let gait = session
-        .difficulty
-        .gait(&definition.rounds, session.round, gait_seed);
-    let gait = if gait == crate::rounds::Gait::Walk {
-        crate::rounds::Gait::Run
-    } else {
-        gait
-    };
-    let mut zombie = crate::enemies::Zombie::new(position, enemy.id.clone(), gait)
-        .with_locomotion_seed(session.random());
-    let rise = enemy
-        .traversals
-        .get("rise")
-        .and_then(|profiles| profiles.first());
-    if let Some(rise) = rise {
-        zombie = zombie.dug_rising(rise, rotation);
-    }
-    let mut actor = commands.spawn((
-        SessionEntity,
-        zombie,
-        shape,
-        health,
-        crate::rounds::PopulationKind::GeneratorDefender,
-        GeneratorDefender::new(id, Some(slot)),
-        Transform::from_translation(position).with_rotation(rotation),
-        Visibility::Inherited,
-        Name::new("Generator defender"),
-    ));
-    if rise.is_some() {
-        actor.insert(ColliderDisabled);
-    }
-    generators.defenders_admitted += 1;
 }
 fn assemble(
     mut commands: Commands,

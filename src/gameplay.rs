@@ -90,13 +90,16 @@ impl Session {
         options.nth(self.random() as usize % count)
     }
 
-    pub fn spawn_index(&mut self, count: usize) -> Option<usize> {
-        if count == 0 {
-            return None;
-        }
-        let random = self.random();
+    pub(crate) fn choose_spawn<T>(
+        &mut self,
+        options: impl Iterator<Item = T> + Clone,
+    ) -> Option<T> {
+        let result = self.choose(options)?;
         self.spawn_cursor = self.spawn_cursor.wrapping_add(1);
-        Some((random as usize) % count)
+        Some(result)
+    }
+    pub fn spawn_index(&mut self, count: usize) -> Option<usize> {
+        self.choose_spawn(0..count)
     }
 }
 

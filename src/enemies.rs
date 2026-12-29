@@ -30,7 +30,7 @@ pub(crate) fn reset(world: &mut World) {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, PartialEq)]
 pub struct EnemyGoal {
     pub position: Vec3,
     pub face: Vec3,
