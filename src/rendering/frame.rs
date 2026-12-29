@@ -1009,12 +1009,11 @@ fn encode_scene(
         let Some(inputs) = dlss.filter(|inputs| inputs.rendered_input.is_some()) else {
             return;
         };
-        let weapon = inputs.weapon_detail.as_ref().filter(|_| {
-            // Neural Rendering can replace this texture after the upscale.
-            inputs.rendered_input == Some(target.main_texture_other_view().id())
-                && models.weapon_ready(&cache)
-                && cache.get_render_pipeline(encode.pipelines[1]).is_some()
-        });
+        // Neural Rendering can replace this texture after the upscale.
+        let weapon = (inputs.rendered_input == Some(target.main_texture_other_view().id())
+            && models.weapon_ready(&cache)
+            && cache.get_render_pipeline(encode.pipelines[1]).is_some())
+        .then_some(&inputs.weapon_detail);
         let Some(pipeline) =
             cache.get_render_pipeline(encode.pipelines[usize::from(weapon.is_some())])
         else {

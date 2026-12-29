@@ -365,10 +365,23 @@ struct ReactiveMasks {
     reactive: [CachedTexture; 2],
 }
 
+// The texture cache may recycle an HDR image when the history buffers change.
+// Include every external allocation captured by a bind group.
+#[derive(PartialEq, Eq)]
+struct Sources {
+    color: TextureViewId,
+    depth: TextureViewId,
+    before_transparency: TextureViewId,
+    guide_depth: TextureViewId,
+    hdr: Option<TextureViewId>,
+    gbuffer: Option<[TextureViewId; 2]>,
+    history: Option<[BufferId; 2]>,
+}
+
 #[derive(Component)]
 pub(crate) struct DlssInputs {
     pipeline: CachedRenderPipelineId,
-    source_ids: [Option<TextureViewId>; 7],
+    sources: Sources,
     group: [BindGroup; 2],
     uniforms: UniformBuffer<Reprojection>,
     previous_clip_from_world: Mat4,
@@ -377,7 +390,7 @@ pub(crate) struct DlssInputs {
     index: usize,
     frame: u32,
     pub(super) rendered_input: Option<TextureViewId>,
-    pub(super) weapon_detail: Option<BindGroup>,
+    pub(super) weapon_detail: BindGroup,
     jitter: Vec2,
 }
 
@@ -391,6 +404,7 @@ fn prepare_inputs(
     mut textures: ResMut<TextureCache>,
     frame: Res<bevy::diagnostic::FrameCount>,
     mut pipeline: ResMut<DlssInputPipeline>,
+    prepared: Query<Entity, With<DlssInputs>>,
     mut views: Query<
         (
             Entity,
@@ -408,23 +422,48 @@ fn prepare_inputs(
         WithNativeDlss,
     >,
 ) {
+    let mut ready = None;
     for (entity, view, prepass, color, native_depth, depth, size, jitter, dlss, hybrid, previous) in
         &mut views
     {
+        let (Some(guide_depth), Some(_), Some(before)) = (
+            &prepass.depth,
+            &prepass.motion_vectors,
+            images.get(native_depth.resolved_scene),
+        ) else {
+            continue;
+        };
+        if size.0.min_element() == 0 || size.0.cmpgt(color.size).any() {
+            continue;
+        }
         let rr = dlss.1.is_some();
-        let hdr = hybrid.map(|output| &output.hdr.default_view);
-        let traced_guides = hybrid.filter(|_| rr);
-        let guides = if rr {
-            let (Some(gbuffer), Some(guide_depth)) = (&color.gbuffer, &prepass.depth) else {
+        let gbuffer = if rr {
+            let Some(gbuffer) = &color.gbuffer else {
                 continue;
             };
-            Some((gbuffer, &guide_depth.texture))
+            Some(gbuffer)
         } else {
             None
         };
-        let Some(before) = images.get(native_depth.resolved_scene) else {
-            continue;
+        ready = Some(entity);
+        let hdr = hybrid.map(|output| &output.hdr.default_view);
+        let traced_guides = hybrid.filter(|_| rr);
+        let depth = depth
+            .attachment
+            .depth_stencil_views()
+            .depth_only_view()
+            .expect("native depth aspect");
+        let source = &color.image.default_view;
+        let sources = Sources {
+            color: source.id(),
+            depth: depth.id(),
+            before_transparency: before.texture_view.id(),
+            guide_depth: guide_depth.texture.default_view.id(),
+            hdr: hdr.map(TextureView::id),
+            gbuffer: gbuffer.map(|g| [g.normal.default_view.id(), g.albedo.default_view.id()]),
+            history: traced_guides.map(|out| out.history.each_ref().map(Buffer::id)),
         };
+        let previous = previous.filter(|p| p.sources == sources);
         let history_valid = previous.as_ref().is_some_and(|p| {
             p.rendered_input.is_some() && p.frame == frame.0.wrapping_sub(1) && p.size == size.0
         }) && !history_reset(dlss);
@@ -433,7 +472,7 @@ fn prepare_inputs(
         let mut projection = view.clip_from_view;
         jitter.jitter_projection(&mut projection, size.0.as_vec2());
         let world_from_clip = (projection * view_from_world).inverse();
-        let mut data = Reprojection {
+        let data = Reprojection {
             world_from_clip,
             clip_from_world,
             previous_clip_from_world: previous
@@ -455,25 +494,7 @@ fn prepare_inputs(
                 .extend(jitter.offset.y),
             eye: view.world_from_view.translation().extend(1.),
         };
-        let depth = depth
-            .attachment
-            .depth_stencil_views()
-            .depth_only_view()
-            .expect("native depth aspect");
-        let source = &color.image.default_view;
-        let ids = [
-            Some(source.id()),
-            Some(depth.id()),
-            Some(before.texture_view.id()),
-            hdr.map(|view| view.id()),
-            guides.map(|(gbuffer, _)| gbuffer.normal.default_view.id()),
-            guides.map(|(gbuffer, _)| gbuffer.albedo.default_view.id()),
-            prepass
-                .depth
-                .as_ref()
-                .map(|depth| depth.texture.default_view.id()),
-        ];
-        if let Some(mut previous) = previous.filter(|previous| previous.source_ids == ids) {
+        if let Some(mut previous) = previous {
             previous.uniforms.set(data);
             previous.uniforms.write_buffer(&device, &queue);
             previous.previous_clip_from_world = clip_from_world;
@@ -485,7 +506,6 @@ fn prepare_inputs(
             continue;
         }
         let (pipeline_id, layout) = pipeline.variant(&cache, &fullscreen, hdr.is_some(), rr);
-        data.render_size.z = 0.;
         let mut uniforms = UniformBuffer::from(data);
         uniforms.write_buffer(&device, &queue);
         let descriptor = TextureDescriptor {
@@ -520,7 +540,7 @@ fn prepare_inputs(
                 },
             )
         });
-        if let Some((gbuffer, depth)) = guides {
+        if let Some(gbuffer) = gbuffer {
             let mut guide = |label, format| {
                 textures.get(
                     &device,
@@ -537,7 +557,7 @@ fn prepare_inputs(
                     diffuse_albedo: gbuffer.albedo.clone(),
                     specular_albedo: guide("RR specular albedo", TextureFormat::Rgba16Float),
                     normal_roughness: lit_normals.as_ref().unwrap_or(&gbuffer.normal).clone(),
-                    depth: depth.clone(),
+                    depth: guide_depth.texture.clone(),
                     specular_motion_vectors: guide("RR specular motion", TextureFormat::Rg16Float),
                 });
         }
@@ -554,7 +574,7 @@ fn prepare_inputs(
             if let Some(hdr) = hdr {
                 entries = entries.extend_with_indices(((5, hdr),));
             }
-            if let Some((gbuffer, _)) = guides {
+            if let Some(gbuffer) = gbuffer {
                 entries = entries.extend_with_indices(((6, &gbuffer.normal.default_view),));
             }
             if let (Some(out), Some(normals)) = (traced_guides, &lit_normals) {
@@ -569,29 +589,29 @@ fn prepare_inputs(
                 &entries,
             )
         });
-        let weapon_detail = prepass.depth.as_ref().map(|guide| {
-            device.create_bind_group(
-                "Native weapon resolve",
-                &cache.get_bind_group_layout(&weapon_detail_layout()),
-                &BindGroupEntries::sequential((
-                    uniforms.binding().unwrap(),
-                    source,
-                    depth,
-                    &before.texture_view,
-                    &guide.texture.default_view,
-                    hdr.unwrap_or(&before.texture_view),
-                )),
-            )
-        });
+        let weapon_detail = device.create_bind_group(
+            "Native weapon resolve",
+            &cache.get_bind_group_layout(&weapon_detail_layout()),
+            &BindGroupEntries::sequential((
+                uniforms.binding().unwrap(),
+                source,
+                depth,
+                &before.texture_view,
+                &guide_depth.texture.default_view,
+                hdr.unwrap_or(&before.texture_view),
+            )),
+        );
         let mut camera = commands.entity(entity);
         if let Some(masks) = &masks {
-            camera.insert(DlssBiasCurrentColor(masks.bias.default_view.clone()));
+            camera
+                .remove::<ViewDlssRayReconstructionTextures>()
+                .insert(DlssBiasCurrentColor(masks.bias.default_view.clone()));
         } else {
             camera.remove::<DlssBiasCurrentColor>();
         }
         camera.insert(DlssInputs {
             pipeline: *pipeline_id,
-            source_ids: ids,
+            sources,
             group,
             uniforms,
             previous_clip_from_world: clip_from_world,
@@ -603,6 +623,17 @@ fn prepare_inputs(
             weapon_detail,
             jitter: jitter.offset,
         });
+    }
+    // There is one native game view. Disabling DLSS or losing a required
+    // attachment must also retire the last frame's evaluation inputs.
+    for entity in &prepared {
+        if Some(entity) != ready {
+            commands.entity(entity).remove::<(
+                DlssInputs,
+                DlssBiasCurrentColor,
+                ViewDlssRayReconstructionTextures,
+            )>();
+        }
     }
 }
 
