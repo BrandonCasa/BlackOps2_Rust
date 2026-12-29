@@ -228,7 +228,7 @@ fn detached_leg_binding_uses_the_rigid_models_joint_and_native_bounds() {
 }
 
 pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
-    let catalog: ActorCatalog = super::read(&root.join("enemies.json"));
+    let catalog: ActorCatalog = super::try_read(&root.join("enemies.json"))?;
     game.content.enemies = catalog.enemies;
     game.content.presentations.extend(catalog.presentations);
     game.content.animations.extend(catalog.animations);
@@ -238,12 +238,14 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         .iter()
         .any(|enemy| enemy.gibs.is_none() && matches!(enemy.family.as_str(), "german" | "crusader"))
     {
-        game.leg_pieces = Some(
-            ["c_zom_buried_g_rlegspawn", "c_zom_buried_g_llegspawn"].map(|name| {
-                let path = root.join(format!("model_export/{name}.native_model"));
-                leg_piece(name, super::read(&path))
-            }),
-        );
+        let load = |name| {
+            let path = root.join(format!("model_export/{name}.native_model"));
+            super::try_read(&path).map(|model| leg_piece(name, model))
+        };
+        game.leg_pieces = Some([
+            load("c_zom_buried_g_rlegspawn")?,
+            load("c_zom_buried_g_llegspawn")?,
+        ]);
     }
     let scenes: Vec<Scene> = super::try_read(&root.join("source-actor-clips.json"))?;
     let basic = format!("{}_basic", game.map.zone());

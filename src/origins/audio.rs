@@ -14,7 +14,7 @@ struct SourceAudio {
 }
 
 pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
-    let mut source: SourceAudio = super::read(&root.join("audio.json"));
+    let mut source: SourceAudio = super::try_read(&root.join("audio.json"))?;
     source.bind_layers()?;
     game.audio = source.audio;
     game.content.sounds = source.sounds;

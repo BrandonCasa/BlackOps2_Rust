@@ -247,23 +247,6 @@ fn model_offset() -> Transform {
     Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
 }
 
-pub(crate) fn bind_collision(game: &mut GameDefinition, root: &std::path::Path) {
-    #[derive(serde::Deserialize)]
-    struct Collision {
-        vertices: Vec<[f32; 3]>,
-        triangles: Vec<[u32; 3]>,
-    }
-    let data: Collision =
-        crate::origins::read(&root.join("model_export/veh_t6_dlc_mkiv_tank.collision.json"));
-    // Native model +X maps to body -Z.
-    let vertices = data
-        .vertices
-        .into_iter()
-        .map(|[x, y, z]| Vec3::new(-y, z, -x) * 0.0254)
-        .collect();
-    game.tank_collision = Some(Collider::trimesh(vertices, data.triangles));
-}
-
 fn setup(
     mut commands: Commands,
     mut tank: ResMut<Tank>,

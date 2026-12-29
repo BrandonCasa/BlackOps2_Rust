@@ -24,7 +24,10 @@ impl MachineModel {
     }
 }
 
-pub(crate) fn bind_machines(game: &mut GameDefinition, root: &std::path::Path) {
+pub(crate) fn bind_machines(
+    game: &mut GameDefinition,
+    root: &std::path::Path,
+) -> Result<(), String> {
     for perk in &mut game.content.perks {
         let Some(presentation) = &perk.presentation else {
             continue;
@@ -32,7 +35,7 @@ pub(crate) fn bind_machines(game: &mut GameDefinition, root: &std::path::Path) {
         let (_, name) = presentation
             .0
             .split_once('.')
-            .expect("perk presentation name");
+            .ok_or_else(|| format!("Invalid perk presentation {}", presentation.0))?;
         if perk.off_presentation.is_none() {
             perk.off_presentation = Some(match name.strip_suffix("_on") {
                 Some(off) => crate::origins::ContentId(format!("actor.{off}")),
@@ -41,11 +44,12 @@ pub(crate) fn bind_machines(game: &mut GameDefinition, root: &std::path::Path) {
         }
         perk.machine_shape = if perk.collision.is_empty() {
             let path = root.join(format!("model_export/{name}.native_model"));
-            Some(crate::origins::read::<MachineModel>(&path).collider())
+            Some(crate::origins::try_read::<MachineModel>(&path)?.collider())
         } else {
             crate::environment::brushes::compound(&perk.collision, &[])
         };
     }
+    Ok(())
 }
 
 fn light(map: MapId, perk: &PerkId) -> Option<&'static str> {

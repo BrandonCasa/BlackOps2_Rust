@@ -146,10 +146,6 @@ impl MapId {
         })
     }
 
-    pub(crate) fn at(root: &Path) -> Self {
-        Self::try_at(root).unwrap_or_else(|error| panic!("{error}"))
-    }
-
     pub(crate) fn try_at(root: &Path) -> Result<Self, String> {
         let manifest = root.join("map.json");
         // Origins predates map.json. A broken manifest is never the default.

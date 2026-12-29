@@ -180,8 +180,12 @@ fn invalid_motion_profiles_fail_before_spawning_a_player() {
     }
 }
 
+pub(crate) fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|error| format!("Read {}: {error}", path.display()))
+}
+
 pub(crate) fn try_read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("Read {}: {error}", path.display()))?;
+    let bytes = read_bytes(path)?;
     serde_json::from_slice(&bytes).map_err(|error| format!("Decode {}: {error}", path.display()))
 }
 
@@ -196,40 +200,35 @@ impl GameDefinition {
         Some(self.scene_models.get(scene)?.clips.get(name)?.as_deref())
     }
 
-    fn load_level(root: &Path) -> Self {
-        let mut definition: Self = read(&root.join("game.json"));
-        definition.map = crate::maps::MapId::at(root);
+    fn load_level(root: &Path) -> Result<Self, String> {
+        let mut definition: Self = try_read(&root.join("game.json"))?;
+        definition.map = crate::maps::MapId::try_at(root)?;
         match (&definition.entity_metadata, &definition.brush_hulls) {
             (Some(entities), Some(hulls)) => {
-                let bytes = |name: &str| {
-                    std::fs::read(root.join(name))
-                        .unwrap_or_else(|error| panic!("Read {name}: {error}"))
-                };
-                let entities = bytes(entities);
-                let hulls = bytes(hulls);
-                let collision = bytes(&definition.collision_metadata);
+                let entities = read_bytes(&root.join(entities))?;
+                let hulls = read_bytes(&root.join(hulls))?;
+                let collision = read_bytes(&root.join(&definition.collision_metadata))?;
                 zones::bind(&mut definition, &entities, &collision, &hulls)
-                    .unwrap_or_else(|error| panic!("Zone bindings: {error}"));
+                    .map_err(|error| format!("Zone bindings: {error}"))?;
             }
             (None, None) => {}
-            _ => panic!("Zone binding requires both entity_metadata and brush_hulls"),
+            _ => return Err("Zone binding requires both entity_metadata and brush_hulls".into()),
         }
-        definition
+        Ok(definition)
     }
 
-    fn bind_navigation(&mut self, root: &Path) {
+    fn bind_navigation(&mut self, root: &Path) -> Result<(), String> {
         if let Some(path) = &self.navigation_metadata {
-            let bytes = std::fs::read(root.join(path))
-                .unwrap_or_else(|error| panic!("Read {path}: {error}"));
-            navigation::bind(self, &bytes)
-                .unwrap_or_else(|error| panic!("Navigation graph: {error}"));
+            let bytes = read_bytes(&root.join(path))?;
+            navigation::bind(self, &bytes).map_err(|error| format!("Navigation graph: {error}"))?;
         }
+        Ok(())
     }
 
-    pub(crate) fn load_headless_survival(root: &Path, host: bool) -> Self {
-        let mut definition = Self::load_level(root);
+    pub(crate) fn load_headless_survival(root: &Path, host: bool) -> Result<Self, String> {
+        let mut definition = Self::load_level(root)?;
         if host {
-            definition.bind_navigation(root);
+            definition.bind_navigation(root)?;
             // Native links are gated by the actor's traversal aliases. Co-op
             // uses the same walker routes as solo, without rendering the cast.
             if definition
@@ -242,31 +241,33 @@ impl GameDefinition {
                 struct Actors {
                     enemies: Vec<EnemyDefinition>,
                 }
-                let actors: Actors = read(&root.join("enemies.json"));
+                let actors: Actors = try_read(&root.join("enemies.json"))?;
                 definition.content.enemies = actors.enemies;
             }
         }
         definition.content.weapons = weapons::survival(&definition, root)
-            .unwrap_or_else(|error| panic!("Weapon bindings: {error}"));
-        definition
+            .map_err(|error| format!("Weapon bindings: {error}"))?;
+        Ok(definition)
     }
 
     pub fn load_from_root(root: &Path) -> Self {
-        let mut definition = Self::load_level(root);
+        Self::try_load_from_root(root).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub(crate) fn try_load_from_root(root: &Path) -> Result<Self, String> {
+        let mut definition = Self::load_level(root)?;
         if definition.map == crate::maps::MapId::Origins {
-            crate::tank::bind_collision(&mut definition, root);
+            definition.tank_collision = Some(crate::maps::MoverShapes::tank(root)?);
         } else {
-            definition.stations = Some(read(&root.join("stations.json")));
-            definition.mover_shapes = crate::maps::MoverShapes::load(root);
+            definition.stations = Some(try_read(&root.join("stations.json"))?);
+            definition.mover_shapes = crate::maps::MoverShapes::load(root)?;
         }
-        crate::perks::bind_machines(&mut definition, root);
-        audio::bind(&mut definition, root)
-            .unwrap_or_else(|error| panic!("Audio bindings: {error}"));
+        crate::perks::bind_machines(&mut definition, root)?;
+        audio::bind(&mut definition, root).map_err(|error| format!("Audio bindings: {error}"))?;
         weapons::bind(&mut definition, root)
-            .unwrap_or_else(|error| panic!("Weapon bindings: {error}"));
-        actors::bind(&mut definition, root)
-            .unwrap_or_else(|error| panic!("Actor bindings: {error}"));
-        definition.bind_navigation(root);
+            .map_err(|error| format!("Weapon bindings: {error}"))?;
+        actors::bind(&mut definition, root).map_err(|error| format!("Actor bindings: {error}"))?;
+        definition.bind_navigation(root)?;
         let mut scenes =
             std::collections::HashMap::with_capacity(definition.content.presentations.len());
         for presentation in &definition.content.presentations {
@@ -294,6 +295,6 @@ impl GameDefinition {
                 animation.path.clone_from(path);
             }
         }
-        definition
+        Ok(definition)
     }
 }

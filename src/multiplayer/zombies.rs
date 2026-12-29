@@ -137,20 +137,18 @@ enum SurvivalStep {
 pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Result<(), String> {
     let map = MapId::parse(&config.map).ok_or("Unknown Zombies map")?;
     let root = map.root(&config.asset_root);
-    for path in ["game.json", "collision-bevy.glb", "source-weapons.json"] {
-        if !root.join(path).is_file() {
-            return Err(format!(
-                "Export {} before starting a match. Missing {path}",
-                map.title()
-            ));
-        }
+    if !root.join("collision-bevy.glb").is_file() {
+        return Err(format!(
+            "Export {} before starting a match. Missing collision-bevy.glb",
+            map.title()
+        ));
     }
     let client = app.world().contains_resource::<Client>();
     let game = if headless {
         GameDefinition::load_headless_survival(&root, !client)
     } else {
-        GameDefinition::load_from_root(&root)
-    };
+        GameDefinition::try_load_from_root(&root)
+    }?;
     if game.map != map {
         return Err("Zombies export and map do not agree".into());
     }
@@ -168,7 +166,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
     if headless {
         app.insert_resource(LevelReady);
     } else {
-        super::scene::survival(app, &root, &game)?;
+        super::scene::survival(app, &root, &game);
         display::install(app);
     }
     app.insert_resource(LaunchOptions { asset_root: root })

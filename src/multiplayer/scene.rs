@@ -95,7 +95,7 @@ fn load(
     );
 }
 
-pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) -> Result<(), String> {
+pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) {
     if game.map == crate::maps::MapId::Origins {
         app.init_resource::<Weather>();
     }
@@ -107,16 +107,13 @@ pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) -> Res
         game.environment.clone(),
         vec![],
     );
-    Ok(())
 }
 
 pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String> {
     let root = config.level_root();
     let zone = &config.map;
-    let read =
-        |file: &str| fs::read(root.join(file)).map_err(|err| format!("Read {zone}/{file}: {err}"));
-    let mut environment: EnvironmentDefinition = serde_json::from_slice(&read("environment.json")?)
-        .map_err(|err| format!("Invalid brush export for {zone}: {err}"))?;
+    let mut environment: EnvironmentDefinition =
+        crate::origins::try_read(&root.join("environment.json"))?;
     for brush in &mut environment.brush_entities {
         if let Some(modes) = brush.source.get("script_gameobjectname")
             && !modes.split_whitespace().any(|id| id == config.mode.id())
@@ -128,8 +125,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
             });
         }
     }
-    let mut props: Vec<Placement> = serde_json::from_slice(&read("props.json")?)
-        .map_err(|err| format!("Invalid props for {zone}: {err}"))?;
+    let mut props: Vec<Placement> = crate::origins::try_read(&root.join("props.json"))?;
     props.retain(|prop| {
         prop.modes.is_empty() || prop.modes.iter().any(|mode| mode == config.mode.id())
     });
