@@ -615,6 +615,20 @@ fn a_stripped_terrain_trigger_stays_out_until_its_shape_returns() {
             assert!(sensors.contains(child));
         })
         .unwrap();
+    app.update();
+    let mut inside = Overlap::new(
+        PhysicsDim::D3,
+        ResolvedShape::Sphere { radius: 0.5 },
+        Vec3::new(1., 0., 1.),
+    );
+    let mut batch = OverlapBatch::default();
+    batch.queries.push(inside.clone());
+    inside.include_sensors = true;
+    batch.queries.push(inside.clone());
+    inside.exclude.push(entity);
+    batch.queries.push(inside);
+    PhysicsBackends::overlap(app.world(), &mut batch);
+    assert_eq!(batch.hits, [vec![], vec![entity], vec![]]);
     app.world_mut()
         .resource_mut::<PhysicsCommands>()
         .push(PhysicsCommand::Strip { entity });

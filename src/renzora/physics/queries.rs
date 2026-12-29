@@ -8,7 +8,7 @@ use bevy::{
 use renzora_physics_api::physics::{
     Cast, CastBatch, CastHit, CastShape, OverlapBatch, PhysicsDim, ResolvedShape,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(SystemParam)]
 struct Queries<'w, 's> {
@@ -16,6 +16,18 @@ struct Queries<'w, 's> {
     sensors: Query<'w, 's, (), With<Sensor>>,
     colliders: Query<'w, 's, &'static Collider>,
     parts: Query<'w, 's, &'static HeightfieldPart>,
+}
+
+impl Queries<'_, '_> {
+    // Avian already checks the collider's layers and exclusions. Check the
+    // authored owner too when a terrain shape lives on a generated child.
+    fn owner(&self, entity: Entity, sensors: bool, filter: &SpatialQueryFilter) -> Option<Entity> {
+        if !sensors && self.sensors.contains(entity) {
+            return None;
+        }
+        let owner = owner_of(&self.parts, entity);
+        (owner == entity || !filter.excluded_entities.contains(&owner)).then_some(owner)
+    }
 }
 
 #[derive(Resource)]
@@ -42,7 +54,16 @@ struct ShapeCache<'a>(Option<(&'a ResolvedShape, Collider)>);
 
 impl<'a> ShapeCache<'a> {
     fn get(&mut self, shape: &'a ResolvedShape) -> Option<&Collider> {
-        if self.0.as_ref().is_none_or(|(prev, _)| *prev != shape) {
+        // Float-backed buffers lack Eq, so Arc::eq walks even the same
+        // allocation. Consecutive casts normally share the source geometry.
+        let matches = |previous: &ResolvedShape| match (previous, shape) {
+            (ResolvedShape::TriMesh(a), ResolvedShape::TriMesh(b)) => Arc::ptr_eq(a, b) || a == b,
+            (ResolvedShape::Heightfield(a), ResolvedShape::Heightfield(b)) => {
+                Arc::ptr_eq(a, b) || a == b
+            }
+            _ => previous == shape,
+        };
+        if self.0.as_ref().is_none_or(|(prev, _)| !matches(prev)) {
             self.0 = Some((shape, collider_for(shape)?));
         }
         self.0.as_ref().map(|(_, collider)| collider)
@@ -76,12 +97,7 @@ fn cast_one<'a>(q: &Queries, cast: &'a Cast, cache: &mut ShapeCache<'a>) -> Opti
     // Avian compares hits strictly below the limit. Renzora includes the endpoint.
     let config = ShapeCastConfig::from_max_distance(cast.max_distance.next_up());
     loop {
-        let solid = |entity| {
-            (cast.include_sensors || !q.sensors.contains(entity))
-                && !filter
-                    .excluded_entities
-                    .contains(&owner_of(&q.parts, entity))
-        };
+        let solid = |entity| q.owner(entity, cast.include_sensors, &filter).is_some();
         let (entity, distance, point, normal) = if let Some(shape) = shape {
             let hit = q.spatial.cast_shape_predicate(
                 shape,
@@ -145,11 +161,10 @@ pub(super) fn overlap(world: &World, batch: &mut OverlapBatch) {
                 query.rotation,
                 &filter,
                 |entity| {
-                    if query.include_sensors || !q.sensors.contains(entity) {
-                        let owner = owner_of(&q.parts, entity);
-                        if !filter.excluded_entities.contains(&owner) && !found.contains(&owner) {
-                            found.push(owner);
-                        }
+                    // Each collider is visited once and a terrain child
+                    // replaces its owner's collider entirely.
+                    if let Some(owner) = q.owner(entity, query.include_sensors, &filter) {
+                        found.push(owner);
                     }
                     true
                 },
