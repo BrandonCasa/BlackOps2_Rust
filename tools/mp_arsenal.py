@@ -5,6 +5,7 @@ import filecmp
 import hashlib
 import json
 from pathlib import Path
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -116,29 +117,47 @@ def fingerprint(game, batches, unlinker):
     return digest.hexdigest()
 
 
+def file_stamp(path):
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"Expected a file at {path}")
+    return [info.st_size, info.st_mtime_ns]
+
+
 def current(output, cache, digest):
-    if not cache.is_file() or not (output / "manifest.json").is_file():
+    # This report is disposable. An interrupted write or an older schema
+    # must trigger an export even when a previous manifest is still present.
+    try:
+        entries = json.loads(cache.read_bytes())
+        if not isinstance(entries, dict) or entries.get("source") != digest:
+            return False
+        files = entries.get("files")
+        if not isinstance(files, dict) or "manifest.json" not in files:
+            return False
+        for name, stamp in files.items():
+            path = Path(name)
+            if path.anchor or ".." in path.parts or file_stamp(output / path) != stamp:
+                return False
+    except (OSError, ValueError):
         return False
-    entries = json.loads(cache.read_bytes())
-    if entries["source"] != digest:
-        return False
-    return all((output / name).is_file() and (output / name).stat().st_size == size
-               for name, size in entries["files"].items())
+    return True
 
 
 def publish(stage, output):
-    # Keep the previous library usable until the complete new manifest is ready.
-    files = {}
+    # A completed export always writes the manifest last. Require it before
+    # touching the previous library, and install it after its dependencies.
     manifest = stage / "manifest.json"
+    if not manifest.is_file():
+        raise FileNotFoundError(manifest)
+    files = {}
     paths = [p for p in stage.rglob("*") if p.is_file() and p != manifest]
     for src in [*paths, manifest]:
         relative = src.relative_to(stage)
         target = output / relative
-        files[relative.as_posix()] = src.stat().st_size
-        if target.is_file() and filecmp.cmp(src, target, shallow=False):
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        src.replace(target)
+        if not target.is_file() or not filecmp.cmp(src, target, shallow=False):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            src.replace(target)
+        files[relative.as_posix()] = file_stamp(target)
     return files
 
 
