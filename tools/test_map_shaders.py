@@ -8,7 +8,10 @@ from unittest.mock import patch
 import track_map_shaders as tracking
 import dxbc_to_wesl as dxbc
 import export_fx_shaders
-from map_shaders import MapPort, materials, module, technique_name, texture_bindings, validate, vertex_fields
+from map_shaders import (
+    MapPort, materials, module, named, native_families, technique_name,
+    texture_bindings, validate, vertex_fields,
+)
 
 
 class RegisterWrites(unittest.TestCase):
@@ -345,6 +348,32 @@ class ShaderInputs(unittest.TestCase):
     def test_tiled_ambient_occlusion_uses_the_packed_yzw_reflection(self):
         self.assertEqual(self.reflection("r5.yzw", "r4.xxyz", "-r3.wwww", "r1.xxyz"),
                          ["    surface_normal = (r4.xxyz).yzw;"])
+
+
+class MaterialBindings(unittest.TestCase):
+    def test_native_techsets_stay_out_of_the_map_translator(self):
+        native = native_families()
+        for family in (
+            "mc_sw4_3d_weapon_camo_7q56e02q", "mc_sw4_3d_zm_elec_disc_w323fq8j",
+            "wpc_unlit_replace_4688792e", "mc_sw4_3d_thermal_char_17f49w63",
+            "mc_skycubemaphdr_1f117w7u",
+        ):
+            with self.subTest(family=family):
+                self.assertIn(family, native)
+
+    def test_anonymous_hash_is_valid_unless_another_slot_matches(self):
+        hashed = {"name": None, "nameHash": 2875883048}
+        self.assertIs(named([hashed], "Emissive_Amount"), hashed)
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            named([hashed, {"name": "emissive_amount"}], "Emissive_Amount")
+
+    def test_map_constants_must_fit_one_register(self):
+        material = {"constants": [{"name": "tint"}]}
+        for offset, width in [(-1, 1), (0, 0), (2, 3), (4, 1), (0, 1.5), (False, 1)]:
+            binding = {"name": "tint", "offset": offset, "width": width}
+            with self.subTest(binding=binding), self.assertRaisesRegex(ValueError, "Invalid constant"):
+                validate(material, {"textures": [], "constants": [[binding]]})
+        validate(material, {"textures": [], "constants": [[{"name": "tint", "offset": 2, "width": 2}]]})
 
 
 class ShaderCatalog(unittest.TestCase):

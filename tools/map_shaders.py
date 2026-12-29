@@ -52,7 +52,8 @@ def name_hash(name):
 
 
 def named(entries, name):
-    choices = [e for e in entries if e.get("name", "").lower() == name.lower() or e.get("nameHash") == name_hash(name)]
+    key, hashed = name.lower(), name_hash(name)
+    choices = [e for e in entries if (e.get("name") or "").lower() == key or e.get("nameHash") == hashed]
     if len(choices) != 1:
         raise ValueError(f"Expected one {name} binding, found {len(choices)}")
     return choices[0]
@@ -523,8 +524,19 @@ def validate(material, program):
     for group in program["constants"]:
         for constant in group:
             named(material["constants"], constant["name"])
-            if not 1 <= constant["width"] <= 4 - constant["offset"]:
+            offset, width = constant["offset"], constant["width"]
+            if type(offset) is not int or type(width) is not int or offset < 0 or not 1 <= width <= 4 - offset:
                 raise ValueError(f"Invalid constant {constant}")
+
+
+def native_families():
+    """Techsets selected directly by the native binder bypass map translation."""
+    files = [RENDERING / "material.rs", *(RENDERING / "material").glob("*.rs")]
+    families = {"mc_skycubemaphdr_1f117w7u"}
+    for path in files:
+        source = path.read_text(encoding="utf-8").partition("#[cfg(test)]")[0]
+        families.update(re.findall(r'"((?:mc|mlv|wpc|wc|lit)_[a-zA-Z0-9_]+)"', source))
+    return families
 
 
 def materials(assets):
@@ -546,14 +558,14 @@ def materials(assets):
     for path in sorted((assets / "model_export").rglob("*.native_model")):
         model = json.loads(path.read_bytes())
         models.update(surface["materialFile"] for lod in model["lods"] for surface in lod["surfaces"])
-    binder = (RENDERING / "material.rs").read_text(encoding="utf-8")
+    native = native_families()
     for model, files in ((False, names), (True, models)):
         for name in sorted(files):
             material = json.loads((assets / name).read_bytes())
             family = material["techniqueSet"]
             if multiplayer and material.get("cameraRegion") == "none":
                 continue
-            if family == "mc_skycubemaphdr_1f117w7u" or f'"{family}"' in binder:
+            if family in native:
                 continue
             yield family, name, model, material
 
