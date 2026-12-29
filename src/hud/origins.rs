@@ -980,16 +980,7 @@ fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
         .add_systems(Update, icons);
     let world = app.world_mut();
     world.spawn((
-        Player {
-            yaw: 0.,
-            pitch: 0.,
-            velocity: Vec3::ZERO,
-            height: 1.8,
-            grounded: true,
-            crouched: false,
-            prone: false,
-            eye_height: 1.6,
-        },
+        crate::test_support::standing_player(1.8, 1.6),
         crate::weapons::WeaponInventory::default(),
         crate::solo_revive::PerkInventory::default(),
     ));

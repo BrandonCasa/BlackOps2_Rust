@@ -498,16 +498,7 @@ fn claiming_a_reward_cannot_interrupt_a_station_animation() {
     world.resource_mut::<GameInput>().use_held = true;
     let owner = world
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 2.,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.,
-            },
+            crate::test_support::standing_player(2., 1.),
             Transform::IDENTITY,
             Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
             WeaponInventory::default(),

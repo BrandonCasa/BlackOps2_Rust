@@ -54,3 +54,17 @@ pub(crate) fn fixed_physics_app() -> App {
     app.finish();
     app
 }
+
+/// Standing pose with the caller's collision and eye heights, in metres.
+pub(crate) fn standing_player(height: f32, eye_height: f32) -> crate::player::Player {
+    crate::player::Player {
+        yaw: 0.,
+        pitch: 0.,
+        velocity: Vec3::ZERO,
+        height,
+        eye_height,
+        grounded: true,
+        crouched: false,
+        prone: false,
+    }
+}

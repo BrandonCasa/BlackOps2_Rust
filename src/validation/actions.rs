@@ -445,16 +445,7 @@ fn loadout_is_atomic_and_uses_the_playable_weapon_and_attachment() {
     world.insert_resource(game);
     let owner = world
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 1.8,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.6,
-            },
+            crate::test_support::standing_player(1.8, 1.6),
             WeaponInventory::default(),
         ))
         .id();

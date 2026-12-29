@@ -250,16 +250,7 @@ fn regeneration_respects_regular_and_critical_delay_boundaries_at_60_hz() {
         let player = app
             .world_mut()
             .spawn((
-                Player {
-                    yaw: 0.,
-                    pitch: 0.,
-                    velocity: Vec3::ZERO,
-                    height: 1.8,
-                    eye_height: 1.62,
-                    grounded: true,
-                    crouched: false,
-                    prone: false,
-                },
+                crate::test_support::standing_player(1.8, 1.62),
                 Vitality::human(
                     current,
                     100,
@@ -310,19 +301,7 @@ fn regeneration_leaves_downed_players_in_last_stand() {
     health.apply(ResolvedDamage::new(100).unwrap()).unwrap();
     let entity = app
         .world_mut()
-        .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 1.8,
-                eye_height: 1.62,
-                grounded: true,
-                crouched: false,
-                prone: false,
-            },
-            health,
-        ))
+        .spawn((crate::test_support::standing_player(1.8, 1.62), health))
         .id();
     for _ in 0..360 {
         app.update();

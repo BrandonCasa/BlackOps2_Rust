@@ -257,16 +257,7 @@ fn electric_cherry_uses_the_reloading_hands_magazine_but_blocks_both_hands() {
     let owner = app
         .world_mut()
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 1.8,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.6,
-            },
+            crate::test_support::standing_player(1.8, 1.6),
             Transform::default(),
             Vitality::human(
                 100,

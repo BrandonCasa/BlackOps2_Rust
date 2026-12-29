@@ -392,16 +392,9 @@ fn zombie_traces_skip_players_and_terminal_actors() {
             ))
             .id()
     });
-    app.world_mut().entity_mut(player).insert(Player {
-        yaw: 0.,
-        pitch: 0.,
-        velocity: Vec3::ZERO,
-        height: 1.8,
-        grounded: true,
-        crouched: false,
-        prone: false,
-        eye_height: 1.62,
-    });
+    app.world_mut()
+        .entity_mut(player)
+        .insert(crate::test_support::standing_player(1.8, 1.62));
     app.world_mut()
         .get_mut::<Vitality>(dead)
         .unwrap()

@@ -724,16 +724,7 @@ fn unlocking_every_zone_also_activates_the_village_plane_trigger() {
     world.init_resource::<Cheats>();
     world.init_resource::<physics::PhysicsGun>();
     world.insert_resource(game);
-    world.spawn(Player {
-        yaw: 0.,
-        pitch: 0.,
-        velocity: Vec3::ZERO,
-        height: 1.8,
-        grounded: true,
-        crouched: false,
-        prone: false,
-        eye_height: 1.6,
-    });
+    world.spawn(crate::test_support::standing_player(1.8, 1.6));
     execute(&mut world, Action::Zones);
     execute(&mut world, Action::Zones);
     let access = world.resource::<crate::access::ZoneAccess>();
@@ -1065,16 +1056,7 @@ mod tests {
             ("Unlimited ammo".into(), Action::Ammo),
         ]);
         let world = app.world_mut();
-        world.spawn(Player {
-            yaw: 0.,
-            pitch: 0.,
-            velocity: Vec3::ZERO,
-            height: 1.8,
-            grounded: true,
-            crouched: false,
-            prone: false,
-            eye_height: 1.6,
-        });
+        world.spawn(crate::test_support::standing_player(1.8, 1.6));
         let search = one::<Search>(world);
         let list = one::<List>(world);
         assert_eq!(world.resource::<InputFocus>().get(), Some(search));

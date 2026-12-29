@@ -1328,16 +1328,8 @@ fn robot_prone_preserves_the_normal_player_hull_and_foot_position() {
     let game = &*crate::test_support::GAME;
     let mut world = World::new();
     let owner = world.spawn_empty().id();
-    let mut player = Player {
-        yaw: 0.,
-        pitch: 0.,
-        velocity: Vec3::ZERO,
-        height: game.tuning.standing_height,
-        grounded: true,
-        crouched: false,
-        prone: false,
-        eye_height: game.tuning.eye_height,
-    };
+    let mut player =
+        crate::test_support::standing_player(game.tuning.standing_height, game.tuning.eye_height);
     let mut pose = Transform::from_xyz(0., player.height * 0.5, 0.);
     world.entity_mut(owner).insert((
         Position(pose.translation),

@@ -1081,16 +1081,7 @@ mod selection_tests {
             .add_systems(Update, begin_search);
         app.finish();
         app.world_mut().spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 2.,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.,
-            },
+            crate::test_support::standing_player(2., 1.),
             Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
             Collider::cuboid(0.5, 2., 0.5),
             Transform::IDENTITY,

@@ -659,16 +659,7 @@ fn portals_wait_for_other_player_movement_locks_to_end() {
     let origin = Vec3::from_array(source::ENTRANCES[0]);
     let player = world
         .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 1.8,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.6,
-            },
+            crate::test_support::standing_player(1.8, 1.6),
             Transform::from_translation(origin),
             Vitality::human(
                 100,
