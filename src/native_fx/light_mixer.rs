@@ -1,4 +1,5 @@
 use super::lighting::Source;
+use crate::gameplay::random::NativeRandom;
 use crate::{
     maps::{BuriedVision, MapId, Power},
     session::SessionClock,
@@ -57,18 +58,8 @@ struct Mixer {
 pub(super) struct Lights {
     lights: Vec<Light>,
     states: Vec<Mixer>,
-    random: Random,
+    random: NativeRandom,
     time: i32,
-}
-
-#[derive(Default)]
-struct Random(u32);
-
-impl Random {
-    fn draw(&mut self, interval: Vec2) -> f32 {
-        self.0 = self.0.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
-        interval.x + ((self.0 >> 17) as f32 / 32768.) * (interval.y - interval.x)
-    }
 }
 
 impl Side {
@@ -135,7 +126,9 @@ impl Side {
         }
     }
 
-    fn value(&self, state: &mut Pulse, random: &mut Random, now: i32) -> Vec3 {
+    fn value(&self, state: &mut Pulse, random: &mut NativeRandom, now: i32) -> Vec3 {
+        let mut draw =
+            |interval: Vec2| interval.x + random.high() as f32 / 32768. * (interval.y - interval.x);
         let mut value = self.intensity;
         match self.mode {
             Mode::Solid => {}
@@ -147,9 +140,9 @@ impl Side {
                     } else {
                         state.next
                     };
-                    state.next = random.draw(self.range);
+                    state.next = draw(self.range);
                     state.start = now;
-                    state.end = now + ((random.draw(self.delay) * 1000.) as i32).max(1);
+                    state.end = now + ((draw(self.delay) * 1000.) as i32).max(1);
                 }
                 let t = (now - state.start) as f32 / (state.end - state.start) as f32;
                 value = state.previous + (state.next - state.previous) * t;
@@ -157,23 +150,23 @@ impl Side {
             Mode::Burst => {
                 if now >= state.end {
                     if state.burst == 0 {
-                        state.burst = random.draw(Vec2::new(1., 10.)) as i32;
+                        state.burst = draw(Vec2::new(1., 10.)) as i32;
                         state.next = self.intensity;
                     }
                     if state.burst > 0 {
                         state.next = if state.next > self.intensity * 0.5 {
-                            random.draw(self.range)
+                            draw(self.range)
                         } else {
                             self.intensity
                         };
-                        state.end = now + ((random.draw(self.delay) * 1000.) as i32).max(1);
+                        state.end = now + ((draw(self.delay) * 1000.) as i32).max(1);
                         state.burst -= 1;
                         if state.burst == 0 {
                             state.burst = -1;
                         }
                     } else {
                         state.next = self.intensity;
-                        state.end = now + ((random.draw(self.wait) * 1000.) as i32).max(1);
+                        state.end = now + ((draw(self.wait) * 1000.) as i32).max(1);
                         state.burst = 0;
                     }
                 }

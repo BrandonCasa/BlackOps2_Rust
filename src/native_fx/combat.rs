@@ -153,7 +153,7 @@ fn update(
                     },
                 ));
                 effects.fire = Some([torso, head, sound]);
-                let rate = 0.01 + 0.005 * (session.random() as f32 / u32::MAX as f32);
+                let rate = 0.01 + 0.005 * session.fraction();
                 effects.appearance = Some((Appearance::Burn(rate), 0.));
             }
         } else if wounds.burning <= 0. && effects.fire.is_some() {

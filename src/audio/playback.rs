@@ -370,7 +370,7 @@ pub(super) fn play(
             continue;
         }
         if native.probability != 0
-            && mixer.random() as f32 * 3.0517578e-05 > native.probability as f32 * 0.003921569
+            && mixer.random.crt() as f32 * 3.0517578e-05 > native.probability as f32 * 0.003921569
         {
             request.finish(&mut commands, &mut events, PlaybackStatus::Rejected);
             continue;
@@ -405,13 +405,13 @@ pub(super) fn play(
         let fraction = if native.randomize & 1 != 0 {
             mixer.entity_fraction(key | 0x80000000)
         } else {
-            mixer.random() as f32 * 3.0517578e-05
+            mixer.random.crt() as f32 * 3.0517578e-05
         };
         let volume = sound.volume + (native.volume_max - sound.volume) * fraction;
         let fraction = if native.randomize & 2 != 0 {
             mixer.entity_fraction(key & 0x7fffffff)
         } else {
-            mixer.random() as f32 * 3.0517578e-05
+            mixer.random.crt() as f32 * 3.0517578e-05
         };
         let speed = sound.pitch[0] + (sound.pitch[1] - sound.pitch[0]) * fraction;
         let playing = PlayingSound {

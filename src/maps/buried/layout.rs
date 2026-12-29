@@ -473,9 +473,7 @@ fn wobble(
             shelf.to = if shelf.reset {
                 shelf.reference
             } else {
-                let mut delta = |width: f32| {
-                    ((session.random() as f32 / u32::MAX as f32 - 0.5) * width).to_radians()
-                };
+                let mut delta = |width: f32| ((session.fraction() - 0.5) * width).to_radians();
                 let pitch = delta(5.);
                 let yaw = delta(1.);
                 let roll = delta(1.);

@@ -300,9 +300,7 @@ fn collect(
                     && !def.id.0.starts_with("weapon.equip_")
                     && let Some(mut stock) = inventory.ammo_snapshot(def)
                 {
-                    let add =
-                        (def.reserve as f32 * 0.025 * (session.random() as f32 / u32::MAX as f32))
-                            as u32;
+                    let add = (def.reserve as f32 * 0.025 * session.fraction()) as u32;
                     let amount = add.max(1).min(def.reserve.saturating_sub(stock.reserve));
                     stock.reserve += amount;
                     aid.ammo += amount;

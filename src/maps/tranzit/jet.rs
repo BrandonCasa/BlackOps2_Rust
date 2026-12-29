@@ -244,8 +244,8 @@ fn engine(
             false
         });
         for part in removed {
-            let radians = (session.random() as f32 / u32::MAX as f32) * std::f32::consts::TAU;
-            let height = 0.25 + 0.5 * session.random() as f32 / u32::MAX as f32;
+            let radians = session.fraction() * std::f32::consts::TAU;
+            let height = 0.25 + 0.5 * session.fraction();
             let velocity = inches(radians.sin(), radians.cos(), height) * 250.;
             let rest = part.spawn_pose(&game).unwrap_or(*pose);
             let e = assembly::spawn_part(

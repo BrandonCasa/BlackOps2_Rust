@@ -333,7 +333,7 @@ fn additional(
         }
         let weapon = &game.content.weapons[sequence.weapon_index];
         let index = sequence.shots.next().expect("pending fire shot");
-        let yaw = (session.random() as f32 / u32::MAX as f32 * 30. - 15.).to_radians();
+        let yaw = (session.fraction() * 30. - 15.).to_radians();
         let rotation = Quat::from_rotation_y(yaw)
             * feedback.aim_rotation(player)
             * Quat::from_rotation_x((-5. * index as f32).to_radians());

@@ -532,7 +532,7 @@ fn machine_presentation(
                     "maps/zombie_tomb/fx_tomb_dieselmagic_identify",
                     Transform::from_translation(pose.translation),
                 );
-                visual.location_clock += 3. + session.random() as f32 / u32::MAX as f32;
+                visual.location_clock += 3. + session.fraction();
             }
         }
         if cycling && visual.roll != state.rolls {

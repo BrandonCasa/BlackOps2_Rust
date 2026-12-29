@@ -616,7 +616,7 @@ fn lava(
             commands.entity(enemy).insert(Burning {
                 left: 12.,
                 tick: 1.,
-                damage_in: Some(1.25 * session.random() as f32 / u32::MAX as f32),
+                damage_in: Some(1.25 * session.fraction()),
                 spine,
                 source,
                 flames,
@@ -913,7 +913,7 @@ fn signals(
     for (point, until) in &mut state.wires {
         *until -= dt;
         if *until <= 0. {
-            *until = 3. + 7. * (session.random() as f32 / u32::MAX as f32);
+            *until = 3. + 7. * session.fraction();
             native_fx::emit(
                 &mut commands,
                 "maps/zombie/fx_zmb_tranzit_spark_blue_lg_os",

@@ -1,3 +1,4 @@
+use crate::gameplay::random::NativeRandom;
 use crate::rendering::native_effect::{
     NativeCloudObject, NativeEffectGeometry, NativeEffectProgram, NativeEffectVertexLayout,
     NativeOutdoorMap,
@@ -15,16 +16,12 @@ pub(super) struct State {
 }
 
 pub(super) fn geometry(assets: &mut Assets<NativeEffectGeometry>) -> Geometry {
-    fn crt(state: &mut u32) -> f32 {
-        *state = state.wrapping_mul(214013).wrapping_add(2531011);
-        ((*state >> 16) & 32767) as f32
-    }
-    fn gaussian(state: &mut u32) -> (f32, f32) {
+    fn gaussian(state: &mut NativeRandom) -> (f32, f32) {
         loop {
-            let x = crt(state) * 3.0517578e-5 * 2. - 1.;
-            let y = crt(state) * 3.0517578e-5 * 2. - 1.;
+            let x = state.crt() as f32 * 3.0517578e-5 * 2. - 1.;
+            let y = state.crt() as f32 * 3.0517578e-5 * 2. - 1.;
             let square = x * x + y * y;
-            if square <= 1. {
+            if square > 0. && square <= 1. {
                 let factor = (square.ln() * -2. / square).sqrt();
                 return (x * factor, y * factor);
             }
@@ -34,8 +31,7 @@ pub(super) fn geometry(assets: &mut Assets<NativeEffectGeometry>) -> Geometry {
         (value.clamp(-1., 1.) * 32767.) as i16
     }
 
-    // The native CRT starts with holdrand = 1.
-    let mut random = 1;
+    let mut random = NativeRandom::default();
     let mut permutation = 0x1ffu16;
     let mut point_index = 0usize;
     let mut uniform = [[0i16; 3]; 1024];
@@ -46,9 +42,9 @@ pub(super) fn geometry(assets: &mut Assets<NativeEffectGeometry>) -> Geometry {
             for k in 0..16 {
                 permutation = (0u16.wrapping_sub(permutation & 1) & 0x240) ^ (permutation >> 1);
                 uniform[point_index] = [
-                    quantize((crt(&mut random) * 3.051851e-5 + i as f32) * 0.25 - 1.),
-                    quantize((crt(&mut random) * 3.051851e-5 + j as f32) * 0.25 - 1.),
-                    quantize((crt(&mut random) * 3.051851e-5 + k as f32) * 0.125 - 1.),
+                    quantize((random.crt() as f32 * 3.051851e-5 + i as f32) * 0.25 - 1.),
+                    quantize((random.crt() as f32 * 3.051851e-5 + j as f32) * 0.25 - 1.),
+                    quantize((random.crt() as f32 * 3.051851e-5 + k as f32) * 0.125 - 1.),
                 ];
                 let (x, y) = gaussian(&mut random);
                 let (z, _) = gaussian(&mut random);

@@ -777,7 +777,7 @@ fn actors(
                 }
                 clock.talking = Some(voice);
             }
-            clock.vocal = 1. + session.random() as f32 / u32::MAX as f32 * 3.;
+            clock.vocal = 1. + session.fraction() * 3.;
         }
     }
 }

@@ -73,7 +73,7 @@ fn reset(mut weather: ResMut<Weather>, mut listener: ResMut<Listener>) {
 
 fn delay(element: &Element, mixer: &mut Mixer) -> f32 {
     let [min, max] = element.delay;
-    min + (max - min) * mixer.random() as f32 / 32768.
+    min + (max - min) * mixer.random.crt() as f32 / 32768.
 }
 
 fn listen(
@@ -139,10 +139,10 @@ fn listen(
     };
     if room != &weather.ambient_room {
         let previous = audio.ambient.get(&weather.ambient_room);
-        if previous.and_then(|old| old.tone.as_ref()) != package.tone.as_ref() {
-            if let (Some(old), Some(sound)) = (previous, listener.tone.take()) {
-                fade_out(&mut commands, sound, old.fades[1]);
-            }
+        if previous.and_then(|old| old.tone.as_ref()) != package.tone.as_ref()
+            && let (Some(old), Some(sound)) = (previous, listener.tone.take())
+        {
+            fade_out(&mut commands, sound, old.fades[1]);
         }
         if listener.snapshot.map(|(id, _)| id) != package.snapshot {
             if let Some((_, old)) = listener.snapshot.take() {
@@ -177,8 +177,8 @@ fn listen(
         let [min, max] = element.distance;
         let range = ((max - min) / crate::assets::SOURCE_UNIT_METERS).round() as u32;
         let distance =
-            min + (mixer.random() % range.max(1)) as f32 * crate::assets::SOURCE_UNIT_METERS;
-        let angle = (mixer.random() % 359) as f32;
+            min + (mixer.random.crt() % range.max(1)) as f32 * crate::assets::SOURCE_UNIT_METERS;
+        let angle = (mixer.random.crt() % 359) as f32;
         let forward = pose.rotation * Vec3::NEG_Z;
         let offset = Quat::from_rotation_y(angle.to_radians()) * forward * distance;
         emit(

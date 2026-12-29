@@ -788,7 +788,7 @@ fn detonate(
         if wave.targets.is_none() {
             for (target, _, health) in &enemies {
                 if panzers.contains(target) && health.state() == LifeState::ActorAlive {
-                    let delay = 0.1 + (session.random() as f32 / u32::MAX as f32) * 0.6;
+                    let delay = 0.1 + session.fraction() * 0.6;
                     crate::panzer::queue_nuke(&mut commands, target, wave.owner, delay);
                 }
             }
@@ -820,7 +820,7 @@ fn detonate(
                 .as_ref()
                 .is_some_and(|targets| !targets.is_empty())
             {
-                wave.remaining = 0.1 + (session.random() as f32 / u32::MAX as f32) * 0.6;
+                wave.remaining = 0.1 + session.fraction() * 0.6;
                 continue;
             }
         }
@@ -844,7 +844,7 @@ fn detonate(
                 .as_ref()
                 .is_some_and(|targets| !targets.is_empty())
             {
-                wave.remaining = 0.1 + (session.random() as f32 / u32::MAX as f32) * 0.6;
+                wave.remaining = 0.1 + session.fraction() * 0.6;
                 continue;
             }
         }

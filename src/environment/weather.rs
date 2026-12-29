@@ -142,11 +142,7 @@ impl Weather {
     }
 
     fn random(&mut self) -> u32 {
-        self.client_seed = self
-            .client_seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1);
-        (self.client_seed >> 32) as u32
+        crate::gameplay::random::next(&mut self.client_seed)
     }
 }
 impl Default for Weather {

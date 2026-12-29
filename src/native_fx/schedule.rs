@@ -12,9 +12,7 @@ impl Emitter {
     ) {
         let start = now_ms - self.elapsed_ms.min(0.);
         let start_ms = *self.start_ms.get_or_insert(start as u32);
-        self.seed = u64::from(
-            (((start_ms.wrapping_mul(0x343fd).wrapping_add(0x269ec3)) >> 17) * 479) >> 15,
-        );
+        self.seed = u64::from((crate::gameplay::random::NativeRandom(start_ms).high() * 479) >> 15);
         let start = self.previous.map(|pose| pose.translation);
         self.schedules.reserve_exact(effect.elements.len());
         for e in &effect.elements {

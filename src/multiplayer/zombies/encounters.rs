@@ -106,7 +106,7 @@ pub(super) fn rounds(
         return;
     }
     let filter = actor_solids([]);
-    let desired = 7. + 7. * (session.random() as f32 / u32::MAX as f32);
+    let desired = 7. + 7. * session.fraction();
     let candidates = game
         .content
         .navigation_nodes

@@ -683,7 +683,7 @@ fn drone_fire(
             .min_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance));
         if let Some(hit) = target {
             if drone.burst <= 0. {
-                drone.burst = 1.5 + (session.random() as f32 / u32::MAX as f32) * 1.5;
+                drone.burst = 1.5 + session.fraction() * 1.5;
             }
             drone.burst -= dt;
             if drone.cooldown <= 0. {
@@ -705,7 +705,7 @@ fn drone_fire(
                 );
             }
             if drone.burst <= 0. {
-                drone.pause = 0.5 + (session.random() as f32 / u32::MAX as f32) * 0.5;
+                drone.pause = 0.5 + session.fraction() * 0.5;
             }
         } else {
             drone.burst = 0.;

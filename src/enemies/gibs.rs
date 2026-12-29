@@ -15,11 +15,7 @@ pub(super) struct GibCounter {
 }
 impl GibCounter {
     pub(super) fn random(&mut self) -> f32 {
-        self.random = self
-            .random
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1);
-        (self.random >> 32) as u32 as f32 / u32::MAX as f32
+        crate::gameplay::random::next(&mut self.random) as f32 / u32::MAX as f32
     }
 }
 #[derive(Component, Default)]

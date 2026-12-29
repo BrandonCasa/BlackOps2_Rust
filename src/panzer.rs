@@ -792,7 +792,7 @@ fn schedule(
         } else {
             waves.pending = 1;
             waves.wave_count += 1;
-            waves.timer = 10. + session.random() as f32 / u32::MAX as f32 * 5.;
+            waves.timer = 10. + session.fraction() * 5.;
         }
     }
     if waves.pending == 0 {
@@ -1198,7 +1198,7 @@ fn behavior(
         }
         panzer.vocal_timer -= dt;
         if panzer.vocal_timer <= 0. {
-            panzer.vocal_timer = 3. + session.random() as f32 / u32::MAX as f32 * 3.;
+            panzer.vocal_timer = 3. + session.fraction() * 3.;
             crate::audio::emit(
                 &mut commands,
                 "zmb_ai_mechz_vox_ambient",

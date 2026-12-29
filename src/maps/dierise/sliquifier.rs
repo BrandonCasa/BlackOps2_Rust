@@ -262,7 +262,7 @@ fn propagate(
             {
                 continue;
             }
-            wait += motion::wait(0.75 + 0.75 * (session.random() as f32 / u32::MAX as f32));
+            wait += motion::wait(0.75 + 0.75 * session.fraction());
             marked.push(Marked {
                 target: entity,
                 owner: b.owner,

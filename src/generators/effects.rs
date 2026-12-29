@@ -209,7 +209,7 @@ fn holes(
             .is_some_and(|site| site.state == GeneratorState::Capturing);
         if !active && hole.closing.is_none() {
             hole.closing = Some(0.);
-            hole.delay = 0.5 + session.random() as f32 / u32::MAX as f32 * 1.5;
+            hole.delay = 0.5 + session.fraction() * 1.5;
         }
         if let Some(previous) = hole.closing {
             let elapsed = previous + time.delta_secs();

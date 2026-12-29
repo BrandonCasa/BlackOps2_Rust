@@ -1,5 +1,6 @@
 pub(crate) mod clock;
 mod combat;
+pub(crate) mod random;
 use crate::GameState;
 use bevy::prelude::*;
 pub(crate) use combat::combat;
@@ -68,8 +69,10 @@ impl Session {
         self.score = self.score.saturating_add(points);
     }
     pub fn random(&mut self) -> u32 {
-        self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        (self.seed >> 32) as u32
+        random::next(&mut self.seed)
+    }
+    pub(crate) fn fraction(&mut self) -> f32 {
+        self.random() as f32 / u32::MAX as f32
     }
     /// Consume one random draw even if a requested source list is empty.
     /// Failed spawn attempts must leave the next draw at the same position.

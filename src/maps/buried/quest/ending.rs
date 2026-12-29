@@ -226,7 +226,7 @@ pub(super) fn rewards(
     let Some(side) = state.pressed else { return };
     state.elapsed += dt;
     state.quake -= dt;
-    let mut random = || session.random() as f32 / u32::MAX as f32;
+    let mut random = || session.fraction();
     if side == Side::Richtofen && state.quake <= 0. && state.elapsed < 9. {
         if state.quake.abs() <= dt + 0.00001 && state.elapsed <= dt + 0.00001 {
             audio::emit(

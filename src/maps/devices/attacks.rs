@@ -78,7 +78,7 @@ pub(super) fn operate(
                     d.burst -= dt;
                     if d.burst <= 0. {
                         stop_burst(&mut commands, id, &mut d, origin);
-                        d.cooldown = motion::wait(0.2 + random(&mut session) * 0.5);
+                        d.cooldown = motion::wait(0.2 + session.fraction() * 0.5);
                         continue;
                     }
                 }
@@ -86,7 +86,7 @@ pub(super) fn operate(
                     continue;
                 }
                 if d.anim != Phase::Firing {
-                    d.burst = motion::wait(0.5 + random(&mut session) * 4.);
+                    d.burst = motion::wait(0.5 + session.fraction() * 4.);
                     d.anim = Phase::Firing;
                     d.play(&mut commands, "wpn_zmb_turret_fire_loop_npc", id);
                 }
@@ -303,10 +303,6 @@ pub(super) fn operate(
             _ => {}
         }
     }
-}
-
-fn random(session: &mut Session) -> f32 {
-    session.random() as f32 / u32::MAX as f32
 }
 
 fn stop_burst(commands: &mut Commands, id: Entity, d: &mut Device, origin: Vec3) {

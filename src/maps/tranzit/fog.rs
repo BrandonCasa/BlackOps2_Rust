@@ -998,11 +998,7 @@ fn denizens(
                         Rumble::explosion(
                             &mut commands,
                             body.translation,
-                            [
-                                0.4 + 0.1 * session.random() as f32 / u32::MAX as f32,
-                                0.25,
-                                250. * INCH,
-                            ],
+                            [0.4 + 0.1 * session.fraction(), 0.25, 250. * INCH],
                         );
                         audio::emit(
                             &mut commands,

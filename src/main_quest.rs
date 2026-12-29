@@ -475,7 +475,7 @@ fn progress(
                 );
                 state.encounter_spawned += 1;
             }
-            state.spawn_timer = 0.5 + session.random() as f32 / u32::MAX as f32 * 0.5;
+            state.spawn_timer = 0.5 + session.fraction() * 0.5;
         }
     }
     if state.encounter_killed >= 8 {

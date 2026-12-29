@@ -87,9 +87,6 @@ fn run(commands: &mut Commands, path: Vec<Vec3>, side: Side, prize: bool) {
         Transform::IDENTITY,
     );
 }
-fn random(session: &mut Session) -> f32 {
-    session.random() as f32 / u32::MAX as f32
-}
 
 pub(super) fn show(
     mut commands: Commands,
@@ -129,14 +126,14 @@ pub(super) fn show(
             "maps/zombie/fx_zmb_tranzit_sq_lightning_orb",
             Transform::from_translation(top - Vec3::Y * 768. * INCH),
         );
-        show.orb = 1. + random(&mut session);
+        show.orb = 1. + session.fraction();
         show.lightning += 1;
     }
     show.delay -= dt;
     if show.delay <= 0. && !show.poles.is_empty() {
         run(&mut commands, show.poles[show.next].clone(), side, false);
         show.runners += 1;
-        show.delay = 0.5 + random(&mut session) * 0.5;
+        show.delay = 0.5 + session.fraction() * 0.5;
         show.next += 1;
         if show.next >= show.poles.len() {
             show.next = 0;
@@ -157,7 +154,7 @@ pub(super) fn show(
                 side,
                 false,
             );
-            *left = 6. + 2. * random(&mut session) + (session.random() % 4) as f32;
+            *left = 6. + 2. * session.fraction() + (session.random() % 4) as f32;
             launched += 1;
         }
     }

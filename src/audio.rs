@@ -419,22 +419,13 @@ pub struct SurfaceSound(pub String);
 #[derive(Resource, Default)]
 pub(crate) struct Mixer {
     clock: f32,
-    native_random: Option<u32>,
+    random: crate::gameplay::random::NativeRandom,
     native_previous: BTreeMap<String, usize>,
     native_played: BTreeSet<(String, usize)>,
     native_frame: u64,
     entity_random: Vec<Option<(u32, f32)>>,
 }
 impl Mixer {
-    fn random(&mut self) -> u32 {
-        let next = self
-            .native_random
-            .unwrap_or(1)
-            .wrapping_mul(0x343fd)
-            .wrapping_add(0x269ec3);
-        self.native_random = Some(next);
-        next >> 16 & 32767
-    }
     fn entity_fraction(&mut self, key: u32) -> f32 {
         if self.entity_random.is_empty() {
             self.entity_random.resize(136, None);
@@ -510,7 +501,7 @@ impl Mixer {
                 choice %= available.len();
             } else {
                 for _ in 0..100 {
-                    choice = self.random() as usize % available.len();
+                    choice = self.random.crt() as usize % available.len();
                     if available.len() <= 2 || self.native_previous.get(name) != Some(&choice) {
                         break;
                     }

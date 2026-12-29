@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::gameplay::random::NativeRandom;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -238,7 +239,7 @@ pub struct Barriers {
     // Audio and camera shake share a source RNG. Keep authored window order
     // independent of the order in which Bevy stores the trigger entities.
     feedback_order: Vec<(usize, Entity)>,
-    audio_random: Option<u32>,
+    audio_random: NativeRandom,
     quakes: RepairQuakes,
     round: u32,
     use_poll: f32,
@@ -514,15 +515,6 @@ impl BoardAudioPlayback {
     }
 }
 
-fn native_random(seed: &mut Option<u32>) -> u32 {
-    let next = seed
-        .unwrap_or(1)
-        .wrapping_mul(0x343fd)
-        .wrapping_add(0x269ec3);
-    *seed = Some(next);
-    next >> 16 & 32767
-}
-
 #[derive(Clone, Copy)]
 struct RepairQuake {
     start: i32,
@@ -648,8 +640,7 @@ fn repair_quake_camera(
         );
     } else if barriers.quakes.idle_time != Some(now) {
         barriers.quakes.phase =
-            (native_random(&mut barriers.audio_random) as f32 * 0.000030517578 * 2. - 1.)
-                * std::f32::consts::PI;
+            (barriers.audio_random.crt() as f32 * 0.000030517578 * 2. - 1.) * std::f32::consts::PI;
         barriers.quakes.idle_time = Some(now);
     }
 }
@@ -923,7 +914,7 @@ fn audio(
         {
             let cues =
                 playback.advance(state, &d.audio, &d.boards[index].audio, now as u64, || {
-                    native_random(&mut barriers.audio_random)
+                    barriers.audio_random.crt()
                 });
             for alias in [cues.hover, cues.sequence].into_iter().flatten() {
                 crate::audio::emit(
@@ -936,9 +927,9 @@ fn audio(
                 if phase == 0
                     && let Some(definition) = &d.repair_quake
                 {
-                    let range = |range: [f32; 2], random: &mut Option<u32>| {
+                    let range = |range: [f32; 2], random: &mut NativeRandom| {
                         range[0] as f64
-                            + native_random(random) as f64
+                            + random.crt() as f64
                                 * (range[1] as f64 - range[0] as f64)
                                 * 3.051851e-05_f32 as f64
                     };
