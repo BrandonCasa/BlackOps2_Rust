@@ -250,11 +250,7 @@ pub(crate) fn finish(
         }
         let maximum = definition.player_health.maximum;
         health
-            .complete_self_revive(
-                entity,
-                episode.token,
-                ReviveRestoration::new(maximum, maximum).expect("Source player maximum is valid"),
-            )
+            .complete_self_revive(entity, episode.token, ReviveRestoration::full(maximum))
             .expect("Revival belongs to the current downed episode");
         let weapon = definition
             .content

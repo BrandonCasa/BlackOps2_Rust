@@ -6,7 +6,10 @@ use crate::{
     hit_regions::Hitboxes,
     life::{DamageOutcome, LifeState, ResolvedDamage, ReviveRestoration, Vitality},
     movement::{Mobility, SprintState},
-    multiplayer::combat::{MovementModifiers, step_player},
+    multiplayer::{
+        combat::{MovementModifiers, step_player},
+        network::MAX_ZOMBIES_PLAYERS,
+    },
     origins::{ContentId, InteractionAction, WeaponDelivery},
     player_health::Recovery,
     weapons::{self, WeaponEmission, WeaponIntent},
@@ -188,7 +191,7 @@ pub(super) fn interact(
         return;
     }
     let content = &game.content;
-    let mut downed = [None; 4];
+    let mut downed = [None; MAX_ZOMBIES_PLAYERS as usize];
     for (s, life, _, pose) in &players {
         if life.state() == LifeState::Downed {
             downed[s.id as usize] = Some(pose.translation);
@@ -405,7 +408,7 @@ pub(super) fn revive(
     if players.is_empty() || survival.over {
         return;
     }
-    let mut helpers = [None; 4];
+    let mut helpers = [None; MAX_ZOMBIES_PLAYERS as usize];
     let mut standing = false;
     for (entity, s, input, pose, life, _) in &players {
         if life.state() == LifeState::Standing {
@@ -435,29 +438,27 @@ pub(super) fn revive(
             .min_by_key(|p| p.unwrap().0)
             .and_then(Option::take)
             .map(|v| v.0);
-        if let Some(token) = s.attempt
+        if let Some(token) = life.teammate_revive()
             && Some(token.reviver()) != helper
         {
-            let _ = life.cancel_revive(entity, token);
-            s.attempt = None;
+            life.cancel_revive(entity, token)
+                .expect("Active teammate attempt");
             s.revive = 0.;
         }
         if let Some(reviver) = helper {
-            if s.attempt.is_none() {
-                s.attempt = life.begin_revive(entity, reviver, episode).ok();
-            }
+            let token = life.teammate_revive().unwrap_or_else(|| {
+                life.begin_revive(entity, reviver, episode)
+                    .expect("Standing teammate assisting a downed survivor")
+            });
             s.revive += time.delta_secs();
-            if s.revive + 1e-5 >= REVIVE_SECONDS
-                && let Some(token) = s.attempt.take()
-            {
-                let maximum = life.maximum();
-                let restore = ReviveRestoration::new(maximum, maximum).unwrap();
-                if life.complete_revive(entity, token, restore).is_ok() {
-                    *recovery = Recovery::default();
-                    recovery.immunity = 1.;
-                    s.revive = 0.;
-                    s.downed = 0.;
-                }
+            if s.revive + 1e-5 >= REVIVE_SECONDS {
+                let restore = ReviveRestoration::full(life.maximum());
+                life.complete_revive(entity, token, restore)
+                    .expect("Active teammate attempt");
+                *recovery = Recovery::default();
+                recovery.immunity = 1.;
+                s.revive = 0.;
+                s.downed = 0.;
             }
         } else {
             s.downed += time.delta_secs();

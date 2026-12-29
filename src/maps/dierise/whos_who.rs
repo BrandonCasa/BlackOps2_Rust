@@ -362,11 +362,7 @@ fn respawn(
         native_fx::whos_who(&mut commands, feet, true);
         let maximum = game.player_health.maximum;
         health
-            .complete_self_revive(
-                entity,
-                transition.token,
-                ReviveRestoration::new(maximum, maximum).unwrap(),
-            )
+            .complete_self_revive(entity, transition.token, ReviveRestoration::full(maximum))
             .expect("Who's Who began this down");
         *recovery = Recovery::default();
         recovery.immunity = 1.;

@@ -16,7 +16,7 @@ use crate::{
     GameState,
     assets::{GameDefinition, LaunchOptions},
     gameplay::Session,
-    life::{PlayerLethalPolicy, ReviveToken, Vitality},
+    life::{PlayerLethalPolicy, Vitality},
     maps::MapId,
     movement::{Mobility, SprintState},
     navigation::Navigation,
@@ -41,7 +41,6 @@ pub(super) struct Survivor {
     points: u32,
     downed: f32,
     revive: f32,
-    attempt: Option<ReviveToken>,
     previous: Control,
 }
 
@@ -66,7 +65,6 @@ impl Survivor {
             kills: 0,
             downed: 0.,
             revive: 0.,
-            attempt: None,
             previous: default(),
         }
     }

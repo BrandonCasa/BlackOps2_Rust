@@ -313,3 +313,45 @@ fn one_shell_can_hit_a_walker_four_times_but_only_kill_it_once() {
         }
     }
 }
+
+#[test]
+fn changing_helpers_resets_progress_and_bleedout_resumes_when_released() {
+    use crate::life::{LifeState, ResolvedDamage};
+    let game = game();
+    let mut world = World::new();
+    let [target, first, second] = [0, 1, crate::multiplayer::network::MAX_ZOMBIES_PLAYERS - 1]
+        .map(|id| world.spawn(Survivor::spawn(id, id.to_string(), &game)).id());
+    world
+        .get_mut::<Vitality>(target)
+        .unwrap()
+        .apply(ResolvedDamage::new(game.player_health.maximum).unwrap())
+        .unwrap();
+    world.insert_resource(game);
+    world.init_resource::<Survival>();
+    let mut clock = Time::<Fixed>::default();
+    clock.advance_by(std::time::Duration::from_secs(1));
+    world.insert_resource(clock);
+    let mut tick = Schedule::default();
+    tick.add_systems(survivors::revive);
+    world.get_mut::<Input>(first).unwrap().0.interact = true;
+    tick.run(&mut world);
+    tick.run(&mut world);
+    assert_eq!(world.get::<Survivor>(target).unwrap().revive, 2.);
+    world.get_mut::<Input>(first).unwrap().0.interact = false;
+    world.get_mut::<Input>(second).unwrap().0.interact = true;
+    tick.run(&mut world);
+    assert_eq!(world.get::<Survivor>(target).unwrap().revive, 1.);
+    world.get_mut::<Input>(second).unwrap().0.interact = false;
+    tick.run(&mut world);
+    let survivor = world.get::<Survivor>(target).unwrap();
+    assert_eq!((survivor.revive, survivor.downed), (0., 1.));
+    world.get_mut::<Input>(first).unwrap().0.interact = true;
+    for _ in 0..3 {
+        tick.run(&mut world);
+    }
+    let life = world.get::<Vitality>(target).unwrap();
+    assert_eq!(life.state(), LifeState::Standing);
+    assert_eq!(life.current(), Some(life.maximum()));
+    assert!(life.teammate_revive().is_none());
+    assert_eq!(world.get::<Recovery>(target).unwrap().immunity, 1.);
+}

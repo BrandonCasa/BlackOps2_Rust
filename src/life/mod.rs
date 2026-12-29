@@ -92,7 +92,6 @@ pub struct Vitality {
     episode: u64,
     attempt: u64,
     active_revive: Option<ReviveToken>,
-    active_self_revive: Option<SelfReviveToken>,
     actor_subtraction: Option<ActorSubtraction>,
 }
 
@@ -103,22 +102,15 @@ impl Vitality {
         route: DamageRoute,
         state: LifeState,
     ) -> Result<Self, LifeStateError> {
-        let maximum = NonZeroU32::new(maximum).ok_or(LifeStateError::ZeroMaximum)?;
-        if maximum.get() > MAX_POSITIVE_NATIVE_INTEGER || current > MAX_POSITIVE_NATIVE_INTEGER {
-            return Err(LifeStateError::HealthOutOfRange);
-        }
-        if current == 0 || current > maximum.get() {
-            return Err(LifeStateError::InvalidCurrent);
-        }
+        let health = ReviveRestoration::new(current, maximum)?;
         Ok(Self {
-            current,
-            maximum,
+            current: health.current.get(),
+            maximum: health.maximum,
             state,
             route,
             episode: 0,
             attempt: 0,
             active_revive: None,
-            active_self_revive: None,
             actor_subtraction: None,
         })
     }
@@ -202,61 +194,48 @@ impl Vitality {
             return Ok(DamageOutcome::Ignored { state: self.state });
         }
         let before = self.current;
+        let amount = damage.amount();
         match self.route {
             DamageRoute::OrdinaryActor => {
-                let signed_before =
-                    i32::try_from(before).map_err(|_| LifeStateError::HealthOutOfRange)?;
-                let signed_amount =
-                    i32::try_from(damage.amount()).map_err(|_| LifeStateError::DamageOutOfRange)?;
-                let after = signed_before
-                    .checked_sub(signed_amount)
-                    .ok_or(LifeStateError::HealthOutOfRange)?;
+                // Both operands are positive native integers by construction.
+                // Keep signed overkill for death and dismemberment.
                 let subtraction = ActorSubtraction {
                     before,
-                    amount: damage.amount(),
-                    after,
+                    amount,
+                    after: before as i32 - amount as i32,
                 };
                 self.actor_subtraction = Some(subtraction);
-                if after > 0 {
-                    self.current = before - damage.amount();
-                    Ok(DamageOutcome::Hurt {
-                        before,
-                        after: self.current,
-                    })
-                } else {
+                if amount >= before {
                     self.state = LifeState::ActorDead;
-                    Ok(DamageOutcome::ActorDied { subtraction })
+                    return Ok(DamageOutcome::ActorDied { subtraction });
                 }
             }
             DamageRoute::Human {
                 policy,
                 downed_health,
-            } => {
-                if damage.amount() < before {
-                    self.current = before - damage.amount();
-                    return Ok(DamageOutcome::Hurt {
-                        before,
-                        after: self.current,
-                    });
-                }
+            } if amount >= before => {
                 if policy == PlayerLethalPolicy::SoloOrLastEligiblePlayer {
-                    self.state = LifeState::HumanTerminal;
-                    return Ok(DamageOutcome::HumanDied { before });
+                    return self.kill_human();
                 }
-                let episode = self
+                self.episode = self
                     .episode
                     .checked_add(1)
                     .ok_or(LifeStateError::CounterExhausted)?;
                 self.current = downed_health.get();
                 self.state = LifeState::Downed;
-                self.episode = episode;
-                Ok(DamageOutcome::Downed {
+                return Ok(DamageOutcome::Downed {
                     before,
                     after: self.current,
-                    episode: DownedEpisode(episode),
-                })
+                    episode: DownedEpisode(self.episode),
+                });
             }
+            DamageRoute::Human { .. } => {}
         }
+        self.current -= amount;
+        Ok(DamageOutcome::Hurt {
+            before,
+            after: self.current,
+        })
     }
 
     pub(crate) fn kill_human(&mut self) -> Result<DamageOutcome, LifeStateError> {
@@ -269,7 +248,6 @@ impl Vitality {
         let before = self.current;
         self.state = LifeState::HumanTerminal;
         self.active_revive = None;
-        self.active_self_revive = None;
         Ok(DamageOutcome::HumanDied { before })
     }
 
@@ -327,12 +305,12 @@ impl Vitality {
         ) {
             return Err(LifeStateError::UnsupportedPlayerPolicy);
         }
-        if self.active_revive.is_some() {
+        // Only another player's assistance can pause bleedout.
+        if self.teammate_revive().is_some() {
             return Ok(ExpiryOutcome::Deferred(expiry));
         }
         self.state = LifeState::HumanTerminal;
         self.active_revive = None;
-        self.active_self_revive = None;
         Ok(ExpiryOutcome::Terminated {
             current: self.current,
             maximum: self.maximum.get(),
@@ -358,20 +336,31 @@ impl Vitality {
         reviver: Entity,
         episode: DownedEpisode,
     ) -> Result<ReviveToken, LifeStateError> {
+        self.begin_attempt(target, Some(reviver), episode)
+    }
+
+    pub(crate) fn teammate_revive(&self) -> Option<ReviveToken> {
+        self.active_revive.filter(|t| t.target != t.reviver)
+    }
+
+    fn begin_attempt(
+        &mut self,
+        target: Entity,
+        helper: Option<Entity>,
+        episode: DownedEpisode,
+    ) -> Result<ReviveToken, LifeStateError> {
         self.check_episode(episode)?;
-        if !matches!(
-            self.route,
-            DamageRoute::Human {
-                policy: PlayerLethalPolicy::DownWithEligibleTeammate,
-                ..
-            }
-        ) {
+        let expected = match helper {
+            Some(_) => PlayerLethalPolicy::DownWithEligibleTeammate,
+            None => PlayerLethalPolicy::SoloSelfRevive,
+        };
+        if !matches!(self.route, DamageRoute::Human {policy,..} if policy == expected) {
             return Err(LifeStateError::UnsupportedPlayerPolicy);
         }
-        if target == reviver {
+        if helper == Some(target) {
             return Err(LifeStateError::InvalidReviver);
         }
-        if self.active_revive.is_some() || self.active_self_revive.is_some() {
+        if self.active_revive.is_some() {
             return Err(LifeStateError::AttemptAlreadyActive);
         }
         let attempt = self
@@ -380,7 +369,7 @@ impl Vitality {
             .ok_or(LifeStateError::CounterExhausted)?;
         let token = ReviveToken {
             target,
-            reviver,
+            reviver: helper.unwrap_or(target),
             episode,
             attempt,
         };
@@ -394,6 +383,17 @@ impl Vitality {
             return Err(LifeStateError::WrongTarget);
         }
         self.check_episode(token.episode)?;
+        if token.reviver == target
+            && !matches!(
+                self.route,
+                DamageRoute::Human {
+                    policy: PlayerLethalPolicy::SoloSelfRevive,
+                    ..
+                }
+            )
+        {
+            return Err(LifeStateError::UnsupportedPlayerPolicy);
+        }
         if self.active_revive != Some(token) {
             return Err(LifeStateError::StaleAttempt);
         }
@@ -488,6 +488,10 @@ pub struct ReviveRestoration {
 }
 
 impl ReviveRestoration {
+    pub(crate) fn full(maximum: u32) -> Self {
+        Self::new(maximum, maximum).expect("Validated player maximum")
+    }
+
     pub fn new(current: u32, maximum: u32) -> Result<Self, LifeStateError> {
         let maximum = NonZeroU32::new(maximum).ok_or(LifeStateError::ZeroMaximum)?;
         if maximum.get() > MAX_POSITIVE_NATIVE_INTEGER || current > MAX_POSITIVE_NATIVE_INTEGER {
@@ -527,4 +531,111 @@ pub enum DamageOutcome {
     Ignored {
         state: LifeState,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_active_teammate_can_pause_bleedout_and_complete_a_revive() {
+        let mut world = World::new();
+        let [target, first, second] = [(); 3].map(|_| world.spawn_empty().id());
+        let mut life =
+            Vitality::human(100, 100, 10, PlayerLethalPolicy::DownWithEligibleTeammate).unwrap();
+        let lethal = ResolvedDamage::new(100).unwrap();
+        life.apply(lethal).unwrap();
+        let expiry = life.downed_expiry(target).unwrap();
+        let episode = expiry.episode();
+        assert_eq!(
+            life.begin_revive(target, target, episode),
+            Err(LifeStateError::InvalidReviver)
+        );
+        let old = life.begin_revive(target, first, episode).unwrap();
+        assert_eq!(
+            life.begin_revive(target, second, episode),
+            Err(LifeStateError::AttemptAlreadyActive)
+        );
+        assert_eq!(
+            life.expire_downed(target, expiry),
+            Ok(ExpiryOutcome::Deferred(expiry))
+        );
+        life.cancel_revive(target, old).unwrap();
+        let new = life.begin_revive(target, second, episode).unwrap();
+        let restore = ReviveRestoration::new(50, 100).unwrap();
+        assert_eq!(
+            life.complete_revive(target, old, restore),
+            Err(LifeStateError::StaleAttempt)
+        );
+        assert_eq!(
+            life.cancel_revive(second, new),
+            Err(LifeStateError::WrongTarget)
+        );
+        assert_eq!(
+            life.complete_revive(target, new, ReviveRestoration::full(5)),
+            Err(LifeStateError::InvalidDownedHealth)
+        );
+        life.complete_revive(target, new, restore).unwrap();
+        assert_eq!(life.regenerate(100), Ok(50));
+        life.apply(lethal).unwrap();
+        assert_eq!(
+            life.expire_downed(target, expiry),
+            Err(LifeStateError::StaleEpisode)
+        );
+        assert_eq!(
+            life.complete_revive(target, new, restore),
+            Err(LifeStateError::StaleEpisode)
+        );
+    }
+
+    #[test]
+    fn solo_attempt_cannot_defer_bleedout_or_restore_a_terminal_player() {
+        let target = Entity::PLACEHOLDER;
+        let mut life = Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloSelfRevive).unwrap();
+        life.apply(ResolvedDamage::new(100).unwrap()).unwrap();
+        let expiry = life.downed_expiry(target).unwrap();
+        let token = life.begin_self_revive(target, expiry.episode()).unwrap();
+        assert_eq!(
+            life.expire_downed(target, expiry),
+            Ok(ExpiryOutcome::Terminated {
+                current: 1,
+                maximum: 100
+            })
+        );
+        assert_eq!(
+            life.expire_downed(target, expiry),
+            Ok(ExpiryOutcome::Ignored)
+        );
+        assert_eq!(
+            life.complete_self_revive(target, token, ReviveRestoration::full(100)),
+            Err(LifeStateError::NotDowned)
+        );
+        assert_eq!(life.state(), LifeState::HumanTerminal);
+    }
+
+    #[test]
+    fn actor_subtraction_preserves_signed_overkill_at_native_limits() {
+        let max = i32::MAX as u32;
+        assert_eq!(
+            ResolvedDamage::new(max + 1),
+            Err(LifeStateError::DamageOutOfRange)
+        );
+        assert_eq!(
+            Vitality::ordinary_actor(1, max + 1),
+            Err(LifeStateError::HealthOutOfRange)
+        );
+        let mut actor = Vitality::ordinary_actor(max, max).unwrap();
+        actor.apply(ResolvedDamage::new(max - 1).unwrap()).unwrap();
+        assert_eq!(actor.current(), Some(1));
+        actor.apply(ResolvedDamage::new(max).unwrap()).unwrap();
+        assert_eq!(
+            actor.actor_subtraction(),
+            Some(ActorSubtraction {
+                before: 1,
+                amount: max,
+                after: 1 - i32::MAX
+            })
+        );
+        assert_eq!(actor.current(), None);
+    }
 }
