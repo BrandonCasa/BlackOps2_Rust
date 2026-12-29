@@ -191,108 +191,38 @@ impl super::triggers::TriggerState {
     }
 }
 
-/// Clip a resolved actor trace against level geometry. Actor hitboxes have
-/// already supplied the distance limit, so the movement hull cannot shorten
-/// a clear shot past a shoulder or between an actor's legs.
-pub fn clip_shot(
-    spatial: &SpatialQuery,
-    attacker: Entity,
-    origin: Vec3,
-    direction: Dir3,
-    range: f32,
-    actor: impl Fn(Entity) -> bool,
-) -> f32 {
-    spatial
-        .cast_ray_predicate(
-            origin,
-            direction,
-            range,
-            true,
-            &super::solids([attacker]),
-            &|target| !actor(target),
-        )
-        .map_or(range, |hit| hit.distance.min(range))
-}
-
-#[test]
-fn shot_passes_a_missed_movement_hull_but_stops_at_a_hitbox_or_wall() {
-    use bevy::ecs::system::RunSystemOnce;
-    let mut app = crate::test_support::fixed_physics_app();
-    let shooter = app.world_mut().spawn_empty().id();
-    let hull = app
-        .world_mut()
-        .spawn((
-            RigidBody::Static,
-            Collider::capsule(0.4, 1.),
-            Transform::from_xyz(2., 0., 0.),
-        ))
-        .id();
-    app.world_mut().spawn((
-        RigidBody::Static,
-        Collider::cuboid(0.5, 3., 3.),
-        Transform::from_xyz(5., 0., 0.),
-    ));
-    app.update();
-    app.update();
-    app.world_mut()
-        .run_system_once(move |query: SpatialQuery| {
-            let ray = |hit, ignore_hull| {
-                clip_shot(&query, shooter, Vec3::ZERO, Dir3::X, hit, |e| {
-                    ignore_hull && e == hull
-                })
-            };
-            // A switch at three metres is reachable only through the gap.
-            assert!((ray(8., false) - 1.6).abs() < 0.001);
-            assert!((ray(8., true) - 4.75).abs() < 0.001);
-            assert!((ray(1.85, true) - 1.85).abs() < 0.001);
-        })
-        .unwrap();
-}
-
-pub fn trace_damage(
+/// Clip only traces that have no confirmed world distance yet. Return
+/// contacts in trigger order so a second bullet can replay the same hits.
+pub(crate) fn trigger_hits(
     targets: &DamageTriggerTargets,
     spatial: Option<&SpatialQuery>,
-    hits: &mut MessageWriter<EnvironmentalHit>,
     attacker: Entity,
-    weapon: &crate::origins::WeaponId,
-    category: crate::origins::DamageCategory,
-    native_mod: Option<u8>,
-    amount: u32,
     origin: Vec3,
     direction: Dir3,
     range: f32,
-) {
-    // Legacy traces without a confirmed world distance still need the cast.
+) -> impl Iterator<Item = (Entity, Vec3)> {
     let range = spatial
+        .filter(|_| !targets.is_empty())
         .and_then(|query| {
             query.cast_ray(origin, direction, range, true, &super::solids([attacker]))
         })
         .map_or(range, |hit| hit.distance.min(range));
-    for (target, shape, pose, state, _) in targets {
-        if !state.enabled || state.contents & 0x400000 == 0 {
-            continue;
-        }
-        let transform = pose;
-        if let Some((distance, _)) = shape.cast_ray(
-            transform.translation,
-            transform.rotation,
-            origin,
-            *direction,
-            range,
-            true,
-        ) {
-            hits.write(EnvironmentalHit {
-                target,
-                attacker,
-                weapon: weapon.clone(),
-                category,
-                native_mod,
-                amount,
-                point: origin + *direction * distance,
-                direction: *direction,
-            });
-        }
-    }
+    targets
+        .iter()
+        .filter_map(move |(target, shape, pose, state, _)| {
+            if !state.enabled || state.contents & 0x400000 == 0 {
+                return None;
+            }
+            let (distance, _) = shape.cast_ray(
+                pose.translation,
+                pose.rotation,
+                origin,
+                *direction,
+                range,
+                true,
+            )?;
+            Some((target, origin + *direction * distance))
+        })
 }
 
 pub enum UseAim {

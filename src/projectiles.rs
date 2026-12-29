@@ -641,19 +641,17 @@ pub(crate) fn flight(
         }
         let wind_blast = matches!(projectile.flight, Flight::WindCone { .. });
         if !wind_blast && !projectile.detonate {
-            crate::environment::support::trace_damage(
+            for (target, point) in crate::environment::support::trigger_hits(
                 &trigger_targets,
                 (game.map == crate::maps::MapId::Origins).then_some(&query),
-                &mut environment_hits,
                 projectile.owner,
-                &weapon.id,
-                weapon.category,
-                crate::environment::support::weapon_damage_mod(Some(weapon), false),
-                weapon.damage,
                 pose.translation,
                 direction,
                 distance.min(impact_distance),
-            );
+            ) {
+                environment_hits
+                    .write(projectile.environment_hit(weapon, target, point, direction));
+            }
         }
         if !projectile.detonate && !impact_distance.is_finite() && projectile.remaining > 0. {
             pose.translation += delta;

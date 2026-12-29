@@ -344,6 +344,23 @@ pub type RayTargets<'w, 's, F = Without<Player>> = Query<
     ),
     F,
 >;
+fn actor_hits<F: RayFilter>(
+    targets: &RayTargets<F>,
+    shooter: Entity,
+    origin: Vec3,
+    direction: Dir3,
+    range: f32,
+) -> impl Iterator<Item = ActorHit> {
+    targets
+        .iter()
+        .filter(move |(target, health, _, _)| *target != shooter && health.state() == F::ALIVE)
+        .filter_map(move |(target, _, transform, hitboxes)| {
+            hitboxes
+                .cast(transform, origin, direction, range)
+                .map(|hit| ActorHit { target, hit })
+        })
+}
+
 pub fn cast<F: RayFilter>(
     targets: &RayTargets<F>,
     world: &SpatialQuery,
@@ -352,14 +369,7 @@ pub fn cast<F: RayFilter>(
     direction: Dir3,
     range: f32,
 ) -> Option<ActorHit> {
-    let hit = targets
-        .iter()
-        .filter(|(target, health, _, _)| *target != shooter && health.state() == F::ALIVE)
-        .filter_map(|(target, _, transform, hitboxes)| {
-            hitboxes
-                .cast(transform, origin, direction, range)
-                .map(|hit| ActorHit { target, hit })
-        })
+    let hit = actor_hits(targets, shooter, origin, direction, range)
         .min_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance))?;
     let blocker = world.cast_ray_predicate(
         origin,
@@ -530,6 +540,9 @@ pub struct BulletImpact {
     pub exit: bool,
 }
 pub struct BulletTrace {
+    /// First actor or wall, including surfaces that suppress impact effects.
+    /// Ragdolls and triggers use this even when a bullet travels farther.
+    pub first_contact: f32,
     pub hits: Vec<(ActorHit, f32)>,
     pub impacts: Vec<BulletImpact>,
     pub distance: f32,
@@ -544,17 +557,11 @@ pub fn penetrating<F: RayFilter>(
     range: f32,
     depths: Option<&[f32; 32]>,
 ) -> BulletTrace {
-    let mut actors: Vec<_> = targets
-        .iter()
-        .filter(|(target, health, _, _)| *target != shooter && health.state() == F::ALIVE)
-        .filter_map(|(target, _, pose, boxes)| {
-            boxes
-                .cast(pose, origin, direction, range)
-                .map(|hit| ActorHit { target, hit })
-        })
-        .collect();
+    let mut actors: Vec<_> = actor_hits(targets, shooter, origin, direction, range).collect();
     actors.sort_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance));
+    let filter = crate::environment::solids([shooter]);
     let mut result = BulletTrace {
+        first_contact: actors.first().map_or(range, |actor| actor.hit.distance),
         hits: Vec::new(),
         impacts: Vec::new(),
         distance: range,
@@ -570,19 +577,18 @@ pub fn penetrating<F: RayFilter>(
                 direction,
                 limit - distance,
                 true,
-                &crate::environment::solids([shooter]),
+                &filter,
                 &|entity| !targets.contains(entity),
             ) else {
                 break;
             };
             let entry = distance + blocker.distance;
-            let surface = surfaces
-                .get(blocker.entity)
-                .map_or(0, |(_, _, flags)| ((flags.0 >> 20) & 0x3f) as u8);
+            let wall = surfaces.get(blocker.entity).ok();
+            let flags = wall.map_or(0, |(_, _, flags)| flags.0);
+            let surface = ((flags >> 20) & 0x3f) as u8;
+            let no_impact = flags & 0x100 != 0;
+            result.first_contact = result.first_contact.min(entry);
             result.distance = entry;
-            let no_impact = surfaces
-                .get(blocker.entity)
-                .is_ok_and(|(_, _, flags)| flags.0 & 0x100 != 0);
             if !no_impact {
                 result.impacts.push(BulletImpact {
                     point: origin + *direction * entry,
@@ -593,20 +599,16 @@ pub fn penetrating<F: RayFilter>(
                     exit: false,
                 });
             }
-            let Some(depths) = depths else {
+            let (Some(depths), Some((shape, pose, _))) = (depths, wall) else {
                 return result;
             };
             if penetrations >= 5 {
                 return result;
             }
-            let Ok((shape, pose, flags)) = surfaces.get(blocker.entity) else {
-                return result;
-            };
-            let surface = ((flags.0 >> 20) & 0x3f) as usize;
             let depth = if surface == 20 {
                 100. * 0.0254
             } else {
-                depths.get(surface).copied().unwrap_or(0.)
+                depths.get(usize::from(surface)).copied().unwrap_or(0.)
             };
             if depth <= 0. {
                 return result;
@@ -616,13 +618,17 @@ pub fn penetrating<F: RayFilter>(
                 return result;
             }
             let step = 0.135 * 0.0254 / incidence;
+            let remaining = range - entry - step;
+            if remaining <= 0. {
+                return result;
+            }
             let pose = pose.compute_transform();
             let Some((exit, normal)) = shape.cast_ray(
                 pose.translation,
                 pose.rotation,
                 origin + *direction * (entry + step),
                 *direction,
-                range - entry - step,
+                remaining,
                 false,
             ) else {
                 return result;
@@ -636,7 +642,7 @@ pub fn penetrating<F: RayFilter>(
                 result.impacts.push(BulletImpact {
                     point: origin + *direction * (entry + thickness),
                     normal,
-                    surface: surface as u8,
+                    surface,
                     target: blocker.entity,
                     region: HitRegion::None,
                     exit: true,
@@ -886,4 +892,66 @@ fn a_removed_or_collapsed_joint_cannot_leave_a_stale_hitbox() {
             expected
         );
     }
+}
+
+#[test]
+fn shot_passes_a_missed_movement_hull_but_stops_at_a_hitbox_or_wall() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = crate::test_support::fixed_physics_app();
+    let shooter = app.world_mut().spawn_empty().id();
+    let hull = app
+        .world_mut()
+        .spawn((
+            RigidBody::Static,
+            Collider::capsule(0.4, 1.),
+            Transform::from_xyz(2., 0., 0.),
+        ))
+        .id();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(0.5, 3., 3.),
+        Transform::from_xyz(5., 0., 0.),
+        crate::movement::physics::SurfaceFlags(0x100 | 6 << 20),
+    ));
+    app.update();
+    app.update();
+    let ray = |app: &mut App, range: f32, through: bool| {
+        app.world_mut()
+            .run_system_once(
+                move |targets: RayTargets, surfaces: PenetrationSurfaces, query: SpatialQuery| {
+                    penetrating(
+                        &targets,
+                        &surfaces,
+                        &query,
+                        shooter,
+                        Vec3::ZERO,
+                        Dir3::X,
+                        range,
+                        through.then_some(&[1.; 32]),
+                    )
+                },
+            )
+            .unwrap()
+    };
+    let blocked = ray(&mut app, 8., false);
+    assert!((blocked.first_contact - 1.6).abs() < 0.001);
+    // The movement hull now belongs to an actor whose joints miss the ray.
+    app.world_mut().entity_mut(hull).insert((
+        Vitality::ordinary_actor(100, 100).unwrap(),
+        Hitboxes::default(),
+    ));
+    let clear = ray(&mut app, 8., true);
+    assert!((clear.first_contact - 4.75).abs() < 0.001);
+    assert_eq!(clear.distance, 8.);
+    assert!(clear.impacts.is_empty());
+    // A range ending just inside the wall cannot reach its exit surface.
+    let short = ray(&mut app, 4.751, true);
+    assert!((short.distance - 4.75).abs() < 0.001);
+    assert_eq!(ray(&mut app, 1.85, true).first_contact, 1.85);
+    app.world_mut()
+        .entity_mut(hull)
+        .insert(Hitboxes::humanoid(1.8, 0.35));
+    let actor = ray(&mut app, 8., true);
+    assert_eq!(actor.hits[0].0.target, hull);
+    assert_eq!(actor.first_contact, actor.hits[0].0.hit.distance);
 }

@@ -55,6 +55,33 @@ impl TriggerDefinition {
                 .is_some_and(|flags| flags & 0x80 != 0)
             && !self.audio_sensor()
     }
+    /// Map triggers must stay on the trigger layer. A default-layer
+    /// collider would stop the bullet before it reached later targets.
+    pub(crate) fn spawn<'a>(&self, commands: &'a mut Commands) -> Option<EntityCommands<'a>> {
+        if self.removed_at_spawn() {
+            return None;
+        }
+        let mut entity = commands.spawn((
+            MapTrigger(self.id.clone()),
+            crate::gameplay::SessionEntity,
+            self.collider()?,
+            Sensor,
+            CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
+            self.transform(),
+            TriggerState::from_definition(self),
+        ));
+        if self
+            .source
+            .get("classname")
+            .is_some_and(|class| class == "trigger_damage")
+        {
+            entity.insert(super::support::DamageTriggerState::from_source(
+                &self.source,
+            ));
+        }
+        Some(entity)
+    }
+
     pub fn collider(&self) -> Option<Collider> {
         match &self.shape {
             TriggerShape::Brush {
@@ -198,20 +225,8 @@ pub(super) fn spawn(
         {
             continue;
         }
-        if trigger.removed_at_spawn() {
-            continue;
-        }
-        if let Some(shape) = trigger.collider() {
-            let mut entity = commands.spawn((
-                MapTrigger(trigger.id.clone()),
-                crate::gameplay::SessionEntity,
-                shape,
-                Sensor,
-                CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
-                trigger.transform(),
-                TriggerState::from_definition(trigger),
-                Name::new(trigger.id.clone()),
-            ));
+        if let Some(mut entity) = trigger.spawn(&mut commands) {
+            entity.insert(Name::new(trigger.id.clone()));
             if let Some(owner) = game
                 .environment
                 .ownership
@@ -222,15 +237,6 @@ pub(super) fn spawn(
                 if owner.shootable {
                     entity.insert(super::support::ShootableEnvironment);
                 }
-            }
-            if trigger
-                .source
-                .get("classname")
-                .is_some_and(|class| class == "trigger_damage")
-            {
-                entity.insert(super::support::DamageTriggerState::from_source(
-                    &trigger.source,
-                ));
             }
             if let Some(boundary) = super::hazards::boundary(trigger) {
                 entity.insert(boundary);
@@ -431,29 +437,8 @@ pub fn spawn_owned(
     owner: Entity,
     category: super::support::EnvironmentOwner,
 ) -> Option<Entity> {
-    if definition.removed_at_spawn() {
-        return None;
-    }
-    let mut entity = commands.spawn((
-        MapTrigger(definition.id.clone()),
-        OwnedTrigger(owner),
-        crate::gameplay::SessionEntity,
-        definition.collider()?,
-        Sensor,
-        CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
-        definition.transform(),
-        TriggerState::from_definition(definition),
-        category,
-    ));
-    if definition
-        .source
-        .get("classname")
-        .is_some_and(|class| class == "trigger_damage")
-    {
-        entity.insert(super::support::DamageTriggerState::from_source(
-            &definition.source,
-        ));
-    }
+    let mut entity = definition.spawn(commands)?;
+    entity.insert((OwnedTrigger(owner), category));
     Some(entity.id())
 }
 
