@@ -23,12 +23,23 @@ pub const WEAPONS: [&str; 4] = [
     "weapon.staff_air_zm",
     "weapon.staff_lightning_zm",
 ];
+pub(crate) const UPGRADED: [&str; 4] = [
+    "weapon.staff_fire_upgraded_zm",
+    "weapon.staff_water_upgraded_zm",
+    "weapon.staff_air_upgraded_zm",
+    "weapon.staff_lightning_upgraded_zm",
+];
 pub(crate) const RECIPES: [&str; 4] = [
     "elemental_staff_fire",
     "elemental_staff_water",
     "elemental_staff_air",
     "elemental_staff_lightning",
 ];
+
+/// Portal, scoreboard and fist pickup order is Fire, Wind, Lightning, Ice.
+/// Each entry indexes the upgrade stations (Fire, Ice, Wind, Lightning).
+pub(crate) const CHAMBER_ORDER: [usize; 4] = [0, 2, 3, 1];
+
 fn reveal_glow(index: usize) -> String {
     let family = ["fire", "ice", "air", "elec"][index];
     format!("maps/zombie_tomb/fx_tomb_elem_reveal_{family}_glow")
@@ -134,12 +145,7 @@ impl StaffUpgrades {
 
     pub(crate) fn weapon(&self, index: usize) -> &'static str {
         if self.charged[index] {
-            [
-                "weapon.staff_fire_upgraded_zm",
-                "weapon.staff_water_upgraded_zm",
-                "weapon.staff_air_upgraded_zm",
-                "weapon.staff_lightning_upgraded_zm",
-            ][index]
+            UPGRADED[index]
         } else {
             WEAPONS[index]
         }

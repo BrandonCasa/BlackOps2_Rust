@@ -311,15 +311,10 @@ fn fists(
             {
                 continue;
             }
-            let element = [
-                (crate::quests::Element::Fire, "fire"),
-                (crate::quests::Element::Wind, "air"),
-                (crate::quests::Element::Lightning, "lightning"),
-                (crate::quests::Element::Ice, "water"),
-            ]
-            .into_iter()
-            .find(|(_, family)| inventory.owns_staff(&format!("weapon.staff_{family}_upgraded_zm")))
-            .map(|(e, _)| e);
+            let element = crate::staff_upgrades::CHAMBER_ORDER
+                .into_iter()
+                .find(|&i| inventory.owns_staff(crate::staff_upgrades::UPGRADED[i]))
+                .map(|i| crate::staff_upgrades::ELEMENTS[i]);
             commands.entity(entity).despawn();
             commands.entity(owner).insert((
                 FistUpgrade {

@@ -256,14 +256,9 @@ fn observe(
     }
     if let Some(weapon) = weapons.active()
         && health.state() == crate::life::LifeState::Standing
-        && let Some(index) = [
-            "weapon.staff_water_upgraded_zm",
-            "weapon.staff_lightning_upgraded_zm",
-            "weapon.staff_fire_upgraded_zm",
-            "weapon.staff_air_upgraded_zm",
-        ]
-        .iter()
-        .position(|id| *id == weapon.definition.0)
+        && let Some(index) = crate::staff_upgrades::UPGRADED
+            .iter()
+            .position(|id| *id == weapon.definition.0)
     {
         state.progress.staffs[index] = true;
     }
@@ -273,15 +268,7 @@ fn observe(
     if generators.active_count() == 6 && raids.shutdowns == 0 {
         earn(&mut state, "ZM_DLC4_ALL_YOUR_BASE", "All Your Base");
     }
-    if [
-        "elemental_staff_fire",
-        "elemental_staff_water",
-        "elemental_staff_air",
-        "elemental_staff_lightning",
-    ]
-    .iter()
-    .all(|id| crafting.crafted.contains(*id))
-    {
+    if crafting.all_staffs_crafted() {
         earn(
             &mut state,
             "ZM_DLC4_PLAYING_WITH_POWER",

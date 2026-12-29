@@ -27,6 +27,13 @@ pub struct Parts {
     pub pieces: BTreeMap<String, PartState>,
 }
 impl Parts {
+    pub(crate) fn collected(&self, id: &str) -> bool {
+        matches!(
+            self.pieces.get(id),
+            Some(PartState::Owned { .. } | PartState::Consumed)
+        )
+    }
+
     pub fn reveal(&mut self, id: &str, entity: Entity) -> bool {
         if self.pieces.contains_key(id) {
             return false;

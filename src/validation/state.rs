@@ -360,7 +360,15 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             |b| json!({"owned":b.owned,"equipped":b.equipped}),
         );
     if let Some(crafting) = world.get_resource::<crate::crafting::Crafting>() {
-        result["crafting"] = json!({"crafted":crafting.crafted,"consumed":crafting.consumed,
+        let consumed: Vec<_> = world
+            .get_resource::<crate::environment::parts::Parts>()
+            .into_iter()
+            .flat_map(|parts| &parts.pieces)
+            .filter_map(|(id, state)| {
+                matches!(state, crate::environment::parts::PartState::Consumed).then_some(id)
+            })
+            .collect();
+        result["crafting"] = json!({"crafted":crafting.crafted,"consumed":consumed,
             "records":crafting.records,"gramophone":crafting.gramophone});
     }
     if let (Some(p), Some(u)) = (

@@ -7,6 +7,7 @@ use crate::{
     interactions::{InteractionFocus, InteractionRejection},
     life::{LifeState, Vitality},
     player::Player,
+    staff_upgrades::{CHAMBER_ORDER, RECIPES},
     weapons::WeaponInventory,
 };
 use avian3d::prelude::*;
@@ -106,10 +107,9 @@ fn broken_riot_shield_remains_visible_to_the_device_cleanup_system() {
 #[derive(Resource, Default)]
 pub struct Crafting {
     pub crafted: BTreeSet<String>,
-    pub consumed: BTreeSet<String>,
     pub records: BTreeSet<String>,
     pub gramophone: bool,
-    benches: BTreeMap<usize, String>,
+    benches: BTreeMap<usize, &'static str>,
     bench_positions: Vec<Vec3>,
     selected: BTreeMap<usize, &'static str>,
     active: Option<Entity>,
@@ -120,10 +120,10 @@ pub struct Crafting {
 #[derive(Component)]
 pub(crate) enum CraftTarget {
     Part(String),
-    Bench(usize, String),
+    Bench(usize, &'static str),
 }
-const SHIELD: &str = "tomb_shield_zm";
-const DRONE: &str = "equip_dieseldrone_zm";
+pub(crate) const SHIELD: &str = "tomb_shield_zm";
+pub(crate) const DRONE: &str = "equip_dieseldrone_zm";
 fn recipe_name(recipe: &str) -> &'static str {
     match recipe {
         SHIELD => "Zombie Shield",
@@ -157,29 +157,30 @@ pub(crate) fn part_name(id: &str) -> &'static str {
         _ => "part",
     }
 }
-fn part_id(name: &str) -> String {
-    if let Some(family) = name.strip_suffix("_gem") {
-        return format!("part.{family}.gem");
-    }
-    if let Some((family, piece)) = name.rsplit_once('_') {
-        return format!("part.{family}.{piece}");
-    }
-    format!("part.{name}")
+pub(crate) fn staff_piece(index: usize, piece: usize) -> &'static str {
+    source::STAFFS[index][piece].0
 }
-fn requirements(recipe: &str) -> impl Iterator<Item = String> + '_ {
-    let pieces: &[&str] = if recipe == SHIELD {
-        &["top", "door", "bracket"]
-    } else if recipe == DRONE {
-        &["body", "brain", "engine"]
-    } else {
-        &["upper_staff", "middle_staff", "lower_staff", "gem"]
+
+pub(crate) fn gem(index: usize) -> &'static str {
+    staff_piece(index, 3)
+}
+
+pub(crate) fn requirements(recipe: &str) -> impl ExactSizeIterator<Item = &'static str> {
+    let pieces: &[source::PartModel] = match recipe {
+        SHIELD => &source::SHIELD,
+        DRONE => &source::DRONE,
+        _ => RECIPES
+            .iter()
+            .position(|&id| id == recipe)
+            .map_or(&[][..], |i| &source::STAFFS[i]),
     };
-    pieces
-        .iter()
-        .map(move |piece| format!("part.{recipe}.{piece}"))
+    pieces.iter().map(|&(id, _)| id)
 }
+
 fn available(recipe: &str, parts: &Parts) -> bool {
-    requirements(recipe).all(|id| matches!(parts.pieces.get(&id), Some(PartState::Owned { .. })))
+    let mut required = requirements(recipe);
+    required.len() > 0
+        && required.all(|id| matches!(parts.pieces.get(id), Some(PartState::Owned { .. })))
 }
 
 #[cfg(feature = "dev-tools")]
@@ -191,15 +192,15 @@ pub(crate) fn start_at(
     mut equipment: Query<&mut BuildableInventory>,
     game: Res<GameDefinition>,
 ) {
-    let mut set = |id: String, state| {
-        if let Some(PartState::Available { entity }) = parts.pieces.insert(id, state) {
+    let mut set = |id: &str, state| {
+        if let Some(PartState::Available { entity }) = parts.pieces.insert(id.into(), state) {
             commands.entity(Entity::from_bits(entity)).try_despawn();
         }
     };
-    for (name, _) in source::PART_SITES {
-        if let Some(record) = name.strip_prefix("gramophone_vinyl_") {
+    for &(name, _) in source::PART_SITES {
+        if let Some(record) = name.strip_prefix("part.gramophone_vinyl.") {
             set(
-                part_id(name),
+                name,
                 PartState::Owned {
                     player: player.to_bits(),
                 },
@@ -210,10 +211,9 @@ pub(crate) fn start_at(
         }
     }
     crafting.gramophone = !in_chamber;
-    for recipe in crate::staff_upgrades::RECIPES.into_iter().chain([DRONE]) {
+    for recipe in RECIPES.into_iter().chain([DRONE]) {
         for id in requirements(recipe) {
-            set(id.clone(), PartState::Consumed);
-            crafting.consumed.insert(id);
+            set(id, PartState::Consumed);
         }
         crafting.crafted.insert(recipe.into());
     }
@@ -223,7 +223,7 @@ pub(crate) fn start_at(
         .iter()
         .position(|bench| bench.equipname == "open_table")
         .expect("Maxis Drone workbench");
-    crafting.benches.insert(table, DRONE.into());
+    crafting.benches.insert(table, DRONE);
     let mut inventory = equipment.get_mut(player).expect("player buildables");
     inventory.owned.insert(DRONE.into());
     inventory.equipped = Some(DRONE.into());
@@ -264,29 +264,30 @@ fn setup(
     game: Res<GameDefinition>,
 ) {
     *crafting = Crafting::default();
-    for (name, sites) in source::PART_SITES {
+    for &(id, sites) in source::PART_SITES {
         let position = Vec3::from_array(sites[session.random() as usize % sites.len()]);
-        let id = part_id(name);
         let entity = commands
             .spawn((
-                CraftTarget::Part(id.clone()),
+                CraftTarget::Part(id.into()),
                 SessionEntity,
                 Transform::from_translation(position),
                 Visibility::Inherited,
             ))
             .id();
-        parts.reveal(&id, entity);
+        parts.reveal(id, entity);
     }
     for (index, bench) in game.environment.crafting_benches.iter().enumerate() {
         let position = Vec3::from_array(bench.position);
         crafting.bench_positions.push(position);
-        if !matches!(bench.equipname.as_str(), "open_table" | SHIELD | DRONE)
-            && !crate::staff_upgrades::RECIPES.contains(&bench.equipname.as_str())
-        {
+        let Some(name) = ["open_table", SHIELD, DRONE]
+            .into_iter()
+            .chain(RECIPES)
+            .find(|&name| name == bench.equipname)
+        else {
             continue;
-        }
+        };
         commands.spawn((
-            CraftTarget::Bench(index, bench.equipname.clone()),
+            CraftTarget::Bench(index, name),
             SessionEntity,
             Transform::from_translation(position),
         ));
@@ -320,7 +321,7 @@ fn bind_parts(
         let CraftTarget::Part(id) = target else {
             continue;
         };
-        let Some((_, model)) = source::PART_MODELS.iter().find(|(key, _)| *key == id) else {
+        let Some(model) = source::model(id) else {
             continue;
         };
         let Some(scene) = crate::assets::native_scene(&game, model) else {
@@ -336,7 +337,13 @@ fn bind_parts(
     }
 }
 impl Crafting {
-    fn recipe<'a>(&'a self, index: usize, name: &'a str, parts: &Parts) -> Option<&'a str> {
+    pub(crate) fn all_staffs_crafted(&self) -> bool {
+        RECIPES
+            .into_iter()
+            .all(|staff| self.crafted.contains(staff))
+    }
+
+    fn recipe(&self, index: usize, name: &'static str, parts: &Parts) -> Option<&'static str> {
         if name != "open_table" {
             return Some(name);
         }
@@ -365,7 +372,9 @@ fn open_table_prefers_a_complete_recipe_until_the_player_selects_another() {
     let table = "open_table";
     assert_eq!(crafting.recipe(2, table, &parts), Some(SHIELD));
     for id in requirements(DRONE) {
-        parts.pieces.insert(id, PartState::Owned { player: 0 });
+        parts
+            .pieces
+            .insert(id.into(), PartState::Owned { player: 0 });
     }
     assert_eq!(crafting.recipe(2, table, &parts), Some(DRONE));
     crafting.selected.insert(2, SHIELD);
@@ -375,7 +384,7 @@ fn open_table_prefers_a_complete_recipe_until_the_player_selects_another() {
     assert_eq!(crafting.recipe(2, table, &parts), Some(DRONE));
     crafting.crafted.insert(DRONE.into());
     assert_eq!(crafting.recipe(2, table, &parts), None);
-    crafting.benches.insert(2, SHIELD.into());
+    crafting.benches.insert(2, SHIELD);
     assert_eq!(crafting.recipe(2, table, &parts), Some(SHIELD));
 }
 
@@ -407,19 +416,13 @@ fn select_interaction(
                 ) {
                     continue;
                 }
-                if id.ends_with(".gem") {
-                    let index = if id.contains("_fire.") {
-                        0
-                    } else if id.contains("_air.") {
-                        1
-                    } else if id.contains("_lightning.") {
-                        2
-                    } else {
-                        3
-                    };
-                    if !portals.crystals_ready[index] {
-                        continue;
-                    }
+                if id.ends_with(".gem")
+                    && !CHAMBER_ORDER
+                        .iter()
+                        .zip(portals.crystals_ready)
+                        .any(|(&index, ready)| ready && id == gem(index))
+                {
+                    continue;
                 }
                 false
             }
@@ -427,7 +430,7 @@ fn select_interaction(
                 let Some(recipe) = crafting.recipe(*index, name, &parts) else {
                     continue;
                 };
-                if let Some(i) = crate::staff_upgrades::RECIPES.iter().position(|r| *r == recipe)
+                if let Some(i) = RECIPES.iter().position(|r| *r == recipe)
                     && (upgrades.inserted[i]
                         || quest.placed.contains(&crate::staff_upgrades::ELEMENTS[i])
                         || inventory.owns_staff(upgrades.weapon(i)))
@@ -476,7 +479,7 @@ pub(crate) fn interact(
     mut parts: ResMut<Parts>,
     mut focus: ResMut<InteractionFocus>,
 ) {
-    if !input.use_held {
+    if !input.use_held && (crafting.latched || crafting.progress > 0.) {
         crafting.latched = false;
         crafting.progress = 0.;
     }
@@ -499,8 +502,10 @@ pub(crate) fn interact(
         .get(owner)
         .is_ok_and(|reservation| reservation.action == crate::actions::HandAction::Crafting);
     let Some((entity, target, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
-        crafting.progress = 0.;
-        crafting.active = None;
+        if crafting.active.is_some() {
+            crafting.progress = 0.;
+            crafting.active = None;
+        }
         if building {
             commands
                 .entity(owner)
@@ -566,7 +571,7 @@ pub(crate) fn interact(
             let Some(recipe) = crafting.recipe(*index, name, &parts) else {
                 return;
             };
-            let can_cycle = name == "open_table"
+            let can_cycle = *name == "open_table"
                 && !crafting.crafted.contains(SHIELD)
                 && !crafting.crafted.contains(DRONE);
             let recipe = if can_cycle && input.buildable {
@@ -574,13 +579,13 @@ pub(crate) fn interact(
                 let next = if recipe == SHIELD { DRONE } else { SHIELD };
                 crafting.selected.insert(*index, next);
                 crafting.progress = 0.;
-                next.to_owned()
+                next
             } else {
-                recipe.to_owned()
+                recipe
             };
-            let crafted = crafting.crafted.contains(&recipe);
-            let label = recipe_name(&recipe);
-            let ready = crafted || available(&recipe, &parts);
+            let crafted = crafting.crafted.contains(recipe);
+            let label = recipe_name(recipe);
+            let ready = crafted || available(recipe, &parts);
             focus.prompt = if crafted {
                 format!("Press {key} to take the {label}")
             } else if ready {
@@ -593,26 +598,22 @@ pub(crate) fn interact(
                 focus.prompt.push_str(&format!("  [{cycle}] Switch recipe"));
             }
             focus.hold_seconds = if crafted { 0. } else { bench.use_seconds };
-            if !input.use_held || crafting.latched || busy {
-                crafting.progress = 0.;
+            let pressed = input.use_held && !crafting.latched && !busy;
+            if !pressed || !ready {
+                if crafting.progress != 0. {
+                    crafting.progress = 0.;
+                }
                 if building {
                     commands
                         .entity(owner)
                         .remove::<crate::actions::HandReservation>();
                 }
+                if pressed {
+                    focus.rejection = Some(InteractionRejection::Unavailable);
+                }
                 return;
             }
             if !crafted {
-                if !ready {
-                    if building {
-                        commands
-                            .entity(owner)
-                            .remove::<crate::actions::HandReservation>();
-                        crafting.progress = 0.;
-                    }
-                    focus.rejection = Some(InteractionRejection::Unavailable);
-                    return;
-                }
                 if crafting.progress == 0. {
                     inventory.cancel_action();
                     grenades.cancel();
@@ -631,16 +632,15 @@ pub(crate) fn interact(
                 if crafting.progress < bench.use_seconds {
                     return;
                 }
-                for id in requirements(&recipe) {
-                    parts.pieces.insert(id.clone(), PartState::Consumed);
-                    crafting.consumed.insert(id);
+                for id in requirements(recipe) {
+                    parts.pieces.insert(id.into(), PartState::Consumed);
                 }
                 crate::audio::emit(
                     &mut commands,
                     "zmb_buildable_complete",
                     crate::audio::SoundSource::attached(owner),
                 );
-                crafting.crafted.insert(recipe.clone());
+                crafting.crafted.insert(recipe.into());
                 if recipe == DRONE {
                     commands.write_message(crate::audio::NarrativeEvent::DroneBuilt(
                         crate::audio::SoundSource::World(Vec3::from_array(bench.position)),
@@ -648,7 +648,7 @@ pub(crate) fn interact(
                 } else if recipe == SHIELD {
                     crate::audio::voice(&mut commands, "build_zs_final", owner);
                 }
-                crafting.benches.insert(*index, recipe.clone());
+                crafting.benches.insert(*index, recipe);
                 crafting.progress = 0.;
                 commands
                     .entity(owner)
@@ -666,13 +666,13 @@ pub(crate) fn interact(
                     focus.rejection = Some(InteractionRejection::Unavailable);
                     return;
                 }
-                if equipment.owned.contains(&recipe) {
+                if equipment.owned.contains(recipe) {
                     focus.rejection = Some(InteractionRejection::Duplicate);
                     return;
                 }
-                equipment.owned.insert(recipe.clone());
+                equipment.owned.insert(recipe.into());
                 if equipment.equipped.is_none() {
-                    equipment.equipped = Some(recipe.clone());
+                    equipment.equipped = Some(recipe.into());
                 }
                 if recipe == SHIELD {
                     if let Some(previous) = equipment.deployed_shield.take() {
@@ -691,10 +691,7 @@ pub(crate) fn interact(
                     owner,
                 );
             } else {
-                let Some(element) = crate::staff_upgrades::RECIPES
-                    .iter()
-                    .position(|family| *family == recipe)
-                else {
+                let Some(element) = RECIPES.iter().position(|family| *family == recipe) else {
                     return;
                 };
                 let id = upgrades.weapon(element);
@@ -719,7 +716,7 @@ impl Crafting {
     pub fn drone_home(&self) -> Option<Vec3> {
         self.benches
             .iter()
-            .find(|(_, recipe)| recipe.as_str() == DRONE)
+            .find(|(_, recipe)| **recipe == DRONE)
             .and_then(|(index, _)| self.bench_positions.get(*index))
             .copied()
     }
@@ -756,18 +753,17 @@ fn recover_crystals(
         if health.state() != LifeState::HumanTerminal {
             continue;
         }
-        for (name, positions) in source::PART_SITES
+        for &(id, positions) in source::PART_SITES
             .iter()
-            .filter(|(name, _)| name.ends_with("_gem"))
+            .filter(|(name, _)| name.ends_with(".gem"))
         {
-            let id = part_id(name);
-            if matches!(parts.pieces.get(&id), Some(PartState::Owned { player }) if *player == owner.to_bits())
+            if matches!(parts.pieces.get(id), Some(PartState::Owned { player }) if *player == owner.to_bits())
             {
-                parts.pieces.remove(&id);
+                parts.pieces.remove(id);
                 reveal_part(
                     &mut commands,
                     &mut parts,
-                    &id,
+                    id,
                     Vec3::from_array(positions[0]),
                 );
             }
@@ -790,7 +786,58 @@ fn craft_audio(
                 crate::audio::SoundSource::attached(owner),
             ));
         }
-    } else if let Some(sound) = crafting.sound.take() {
+    } else if let Some(sound) = crafting.sound {
+        crafting.sound = None;
         commands.entity(sound).try_despawn();
+    }
+}
+
+#[test]
+fn each_recipe_requires_its_own_complete_set_of_parts() {
+    let mut all = BTreeSet::new();
+    for recipe in RECIPES.into_iter().chain([DRONE, SHIELD]) {
+        let mut parts = Parts::default();
+        let ids: Vec<_> = requirements(recipe).collect();
+        assert_eq!(ids.len(), if RECIPES.contains(&recipe) { 4 } else { 3 });
+        for &id in &ids {
+            assert!(all.insert(id), "shared part {id}");
+            assert!(source::model(id).is_some());
+            assert!(!available(recipe, &parts));
+            parts
+                .pieces
+                .insert(id.into(), PartState::Owned { player: 1 });
+        }
+        assert!(available(recipe, &parts));
+        for &id in &ids {
+            parts.pieces.insert(id.into(), PartState::Consumed);
+            assert!(parts.collected(id));
+            assert!(!available(recipe, &parts));
+            parts
+                .pieces
+                .insert(id.into(), PartState::Owned { player: 1 });
+        }
+    }
+    assert!(!available("unknown", &Parts::default()));
+    for &(id, positions) in source::PART_SITES {
+        assert!(!positions.is_empty() && source::model(id).is_some(), "{id}");
+    }
+}
+
+#[test]
+fn portal_crystals_match_staff_recipes_and_upgraded_weapons() {
+    let mut upgrades = crate::staff_upgrades::StaffUpgrades::default();
+    for (index, family) in CHAMBER_ORDER
+        .into_iter()
+        .zip(["fire", "air", "lightning", "water"])
+    {
+        assert_eq!(gem(index), format!("part.elemental_staff_{family}.gem"));
+        assert!(requirements(RECIPES[index]).any(|piece| piece == gem(index)));
+        assert!(source::PART_SITES.iter().any(|&(id, _)| id == gem(index)));
+        for (charged, suffix) in [(false, ""), (true, "_upgraded")] {
+            upgrades.charged[index] = charged;
+            let id = upgrades.weapon(index);
+            assert_eq!(id, format!("weapon.staff_{family}{suffix}_zm"));
+            crate::test_support::weapon(id);
+        }
     }
 }

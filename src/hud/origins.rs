@@ -48,8 +48,6 @@ struct Equipment {
 #[derive(Component)]
 struct Charge(u32);
 #[derive(Component)]
-pub(super) struct GeneratorSector(pub usize);
-#[derive(Component)]
 struct PromptProgress;
 #[derive(Component)]
 struct RobotFade;

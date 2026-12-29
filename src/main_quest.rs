@@ -296,9 +296,7 @@ fn progress(
     }
     if quest.stage == QuestStage::UpgradeStaffs {
         quest.update_prerequisites(
-            crate::staff_upgrades::RECIPES
-                .into_iter()
-                .all(|staff| crafting.crafted.contains(staff)),
+            crafting.all_staffs_crafted(),
             generators.active_count() == 6,
         );
     }
@@ -643,7 +641,7 @@ fn select_interaction(
     {
         let height = match target {
             Target::Staff { index, .. } => {
-                let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
+                let id = crate::staff_upgrades::UPGRADED[*index];
                 if !inventory.active().is_some_and(|w| w.definition.0 == id) {
                     continue;
                 }
@@ -711,7 +709,7 @@ pub(crate) fn interact(
     }
     match target {
         Target::Staff { index, .. } => {
-            let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
+            let id = crate::staff_upgrades::UPGRADED[*index];
             if !inventory.active().is_some_and(|w| w.definition.0 == id) {
                 return;
             }

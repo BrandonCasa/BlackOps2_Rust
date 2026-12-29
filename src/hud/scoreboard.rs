@@ -1,25 +1,43 @@
 use super::{
     native::{self, Canvas, NativeText, rect},
-    origins::{Field, GeneratorSector, ScoreboardRoot, text},
+    origins::{Field, ScoreboardRoot, text},
 };
-use crate::{GameState, assets::GameDefinition, player::Player};
-use bevy::prelude::*;
+use crate::{
+    GameState,
+    assets::GameDefinition,
+    crafting::{gem, staff_piece},
+    environment::parts::PartState,
+    player::Player,
+    staff_upgrades::{CHAMBER_ORDER, RECIPES},
+};
+use bevy::{ecs::change_detection::Tick, prelude::*};
 
 #[derive(Component)]
-struct InventoryIcon {
-    key: String,
+enum InventoryIcon {
+    Item(&'static str),
+    Gem([Handle<Image>; 4]),
+    Piece {
+        element: usize,
+        piece: usize,
+    },
+    Quest {
+        index: usize,
+        blank: Handle<Image>,
+        crystal: Handle<Image>,
+        staff: Handle<Image>,
+    },
+    Element(usize),
+    Generator(usize),
+    Eyes,
 }
-#[derive(Component)]
-struct QuestIcon(usize);
-#[derive(Component)]
-struct QuestElement(usize);
-#[derive(Component)]
-struct WheelEyes;
-#[derive(Component)]
-struct StaffPiece {
-    element: usize,
-    piece: usize,
-}
+
+const CRYSTALS: [&str; 4] = [
+    "zom_hud_craftable_element_fire",
+    "zom_hud_craftable_element_wind",
+    "zom_hud_craftable_element_lightning",
+    "zom_hud_craftable_element_water",
+];
+
 #[derive(Component)]
 struct StaffGlow(usize);
 #[derive(Component)]
@@ -29,6 +47,7 @@ struct PreviewState {
     items: std::collections::BTreeSet<String>,
     remaining: [f32; 4],
     owner: Option<Entity>,
+    observed: Option<(Tick, Tick)>,
 }
 
 pub(super) fn install(app: &mut App) {
@@ -58,28 +77,142 @@ fn slot(
     parent: &mut ChildSpawnerCommands,
     game: &GameDefinition,
     server: &AssetServer,
-    key: &str,
+    key: &'static str,
     name: &str,
     x: f32,
     y: f32,
-    width: f32,
 ) {
     parent
         .spawn((
             Node {
                 border: UiRect::all(px(1.)),
-                ..rect(x, y, width, 48.)
+                ..rect(x, y, 48., 48.)
             },
             BorderColor::all(Color::linear_rgba(1., 1., 1., 0.1)),
             BackgroundColor(Color::linear_rgba(0., 0., 0., 0.3)),
         ))
         .with_children(|parent| {
             parent.spawn((
-                InventoryIcon { key: key.into() },
+                if key == "gem" {
+                    InventoryIcon::Gem(
+                        CRYSTALS.map(|asset| native::image(game, server, asset).image),
+                    )
+                } else {
+                    InventoryIcon::Item(key)
+                },
                 native::image(game, server, name),
-                rect(0., 0., width, 48.),
+                rect(0., 0., 48., 48.),
             ));
         });
+}
+
+fn music_slots(
+    parent: &mut ChildSpawnerCommands,
+    game: &GameDefinition,
+    server: &AssetServer,
+    x: f32,
+    y: f32,
+) {
+    for (index, (id, image)) in [
+        ("gramophone", "zom_hud_craftable_gramophone"),
+        ("master", "zom_hud_craftable_record"),
+        ("gem", CRYSTALS[0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        slot(parent, game, server, id, image, x + index as f32 * 53., y);
+    }
+}
+
+fn equipment_slots(
+    parent: &mut ChildSpawnerCommands,
+    game: &GameDefinition,
+    server: &AssetServer,
+    x: f32,
+    y: f32,
+    drone: bool,
+) {
+    let (recipe, images) = if drone {
+        (
+            crate::crafting::DRONE,
+            [
+                "zom_hud_craftable_zquad_body",
+                "zom_hud_craftable_zquad_brain",
+                "zom_hud_craftable_zquad_engine",
+            ],
+        )
+    } else {
+        (
+            crate::crafting::SHIELD,
+            [
+                "zom_hud_craftable_zshield_tomb_vizor",
+                "zom_hud_craftable_zshield_tomb_body",
+                "zom_hud_craftable_zshield_tomb_feet",
+            ],
+        )
+    };
+    for (index, (id, image)) in crate::crafting::requirements(recipe)
+        .zip(images)
+        .enumerate()
+    {
+        slot(parent, game, server, id, image, x + index as f32 * 53., y);
+    }
+}
+
+fn staff_slots(
+    parent: &mut ChildSpawnerCommands,
+    game: &GameDefinition,
+    server: &AssetServer,
+    left: f32,
+    y: f32,
+    scoreboard: bool,
+) {
+    let blank = native::image(game, server, "zom_hud_craftable_record_blank");
+    let staff = native::image(game, server, "zom_hud_craftable_staff").image;
+    for (index, name) in CRYSTALS.into_iter().enumerate() {
+        let x = left + index as f32 * 53.;
+        if scoreboard {
+            parent.spawn((
+                rect(x, y, 48., 48.),
+                BackgroundColor(Color::linear_rgba(0., 0., 0., 0.3)),
+            ));
+        }
+        let crystal = native::image(game, server, name);
+        parent.spawn((
+            InventoryIcon::Quest {
+                index,
+                blank: blank.image.clone(),
+                crystal: crystal.image.clone(),
+                staff: staff.clone(),
+            },
+            blank.clone(),
+            rect(x + 1., y + 7., 34., 34.),
+        ));
+        parent.spawn((
+            InventoryIcon::Element(index),
+            crystal,
+            rect(x + 23., y + 2., 20., 20.),
+        ));
+        for piece in 0..3 {
+            parent.spawn((
+                InventoryIcon::Piece {
+                    element: index,
+                    piece,
+                },
+                rect(x + 34., y + 4. + piece as f32 * 14.1, 11., 12.1),
+                native::image(game, server, "zm_hud_icon_staff_pieces"),
+            ));
+        }
+        if scoreboard {
+            parent.spawn((
+                StaffGlow(index),
+                native::image(game, server, "zom_hud_craftable_staff_glow"),
+                rect(x + 4., y + 7., 34., 34.),
+                Visibility::Hidden,
+            ));
+        }
+    }
 }
 
 fn setup(
@@ -162,113 +295,10 @@ fn setup(
                             rect(583.75, 42., 154., 20.),
                             false,
                         );
-                        slot(
-                            parent,
-                            &game,
-                            &server,
-                            "gramophone",
-                            "zom_hud_craftable_gramophone",
-                            4.,
-                            89.,
-                            48.,
-                        );
-                        slot(
-                            parent,
-                            &game,
-                            &server,
-                            "master",
-                            "zom_hud_craftable_record",
-                            57.,
-                            89.,
-                            48.,
-                        );
-                        slot(
-                            parent,
-                            &game,
-                            &server,
-                            "gem",
-                            "zom_hud_craftable_element_fire",
-                            110.,
-                            89.,
-                            48.,
-                        );
-                        for (index, _element) in ["fire", "air", "lightning", "water"]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            let x = 181.25 + index as f32 * 53.;
-                            parent.spawn((
-                                rect(x, 89., 48., 48.),
-                                BackgroundColor(Color::linear_rgba(0., 0., 0., 0.3)),
-                            ));
-                            parent.spawn((
-                                QuestIcon(index),
-                                native::image(&game, &server, "zom_hud_craftable_record_blank"),
-                                rect(x + 1., 96., 34., 34.),
-                            ));
-                            parent.spawn((
-                                QuestElement(index),
-                                native::image(
-                                    &game,
-                                    &server,
-                                    &format!(
-                                        "zom_hud_craftable_element_{}",
-                                        ["fire", "wind", "lightning", "water"][index]
-                                    ),
-                                ),
-                                rect(x + 23., 91., 20., 20.),
-                            ));
-                            for piece in 0..3 {
-                                parent.spawn((
-                                    StaffPiece {
-                                        element: index,
-                                        piece,
-                                    },
-                                    rect(x + 34., 93. + piece as f32 * 14.1, 11., 12.1),
-                                    native::image(&game, &server, "zm_hud_icon_staff_pieces"),
-                                ));
-                            }
-                            parent.spawn((
-                                StaffGlow(index),
-                                native::image(&game, &server, "zom_hud_craftable_staff_glow"),
-                                rect(x + 4., 96., 34., 34.),
-                                Visibility::Hidden,
-                            ));
-                        }
-                        for (piece, name, x) in [
-                            (
-                                "part.equip_dieseldrone_zm.body",
-                                "zom_hud_craftable_zquad_body",
-                                411.,
-                            ),
-                            (
-                                "part.equip_dieseldrone_zm.brain",
-                                "zom_hud_craftable_zquad_brain",
-                                464.,
-                            ),
-                            (
-                                "part.equip_dieseldrone_zm.engine",
-                                "zom_hud_craftable_zquad_engine",
-                                517.,
-                            ),
-                            (
-                                "part.tomb_shield_zm.top",
-                                "zom_hud_craftable_zshield_tomb_vizor",
-                                583.,
-                            ),
-                            (
-                                "part.tomb_shield_zm.door",
-                                "zom_hud_craftable_zshield_tomb_body",
-                                636.,
-                            ),
-                            (
-                                "part.tomb_shield_zm.bracket",
-                                "zom_hud_craftable_zshield_tomb_feet",
-                                689.,
-                            ),
-                        ] {
-                            slot(parent, &game, &server, piece, name, x, 89., 48.);
-                        }
+                        music_slots(parent, &game, &server, 4., 89.);
+                        staff_slots(parent, &game, &server, 181.25, 89., true);
+                        equipment_slots(parent, &game, &server, 411., 89., true);
+                        equipment_slots(parent, &game, &server, 583., 89., false);
                         parent
                             .spawn(rect(756., 42., 95., 95.))
                             .with_children(|meter| {
@@ -278,7 +308,7 @@ fn setup(
                                 ));
                                 for index in 0..6 {
                                     meter.spawn((
-                                        GeneratorSector(index),
+                                        InventoryIcon::Generator(index),
                                         native::image(&game, &server, "zm_capture_meter_wedge"),
                                         rect(0., 0., 94., 94.),
                                         UiTransform::from_rotation(Rot2::degrees(
@@ -291,7 +321,7 @@ fn setup(
                                     rect(0., 0., 94., 94.),
                                 ));
                                 meter.spawn((
-                                    WheelEyes,
+                                    InventoryIcon::Eyes,
                                     native::image(&game, &server, "zm_capture_meter_eyes"),
                                     rect(35.625, 35.625, 23.75, 23.75),
                                 ));
@@ -388,18 +418,9 @@ fn update(
         Res<crate::generators::Generators>,
     ),
     game: Option<Res<GameDefinition>>,
-    server: Res<AssetServer>,
     mut roots: Query<&mut Visibility, (With<ScoreboardRoot>, Without<StaffGlow>)>,
     mut labels: Query<(&Field, &mut NativeText)>,
-    mut images: Query<(
-        &mut ImageNode,
-        Option<&InventoryIcon>,
-        Option<&GeneratorSector>,
-        Option<&StaffPiece>,
-        Option<&QuestIcon>,
-        Option<&QuestElement>,
-        Option<&WheelEyes>,
-    )>,
+    mut images: Query<(&mut ImageNode, &InventoryIcon)>,
     mut glows: Query<(&StaffGlow, &mut Visibility), Without<ScoreboardRoot>>,
 ) {
     let show = **state == GameState::GameOver || **state == GameState::Playing && input.scoreboard;
@@ -454,163 +475,102 @@ fn update(
         [0.4, 0.18, 0.57],
         [0., 0.71, 1.],
     ];
-    for (mut image, icon, sector, piece, quest, element, eyes) in &mut images {
-        if let Some(icon) = icon {
-            let acquired = match icon.key.as_str() {
-                "gramophone" => crafting.gramophone,
-                "master" => crafting.records.contains("master"),
-                key if key.starts_with("record.") => crafting.records.contains(match &key[7..] {
-                    "water" => "ice",
-                    "lightning" => "elec",
-                    element => element,
-                }),
-                key => {
-                    crafting.consumed.contains(key)
-                        || matches!(
-                            parts.pieces.get(key),
-                            Some(
-                                crate::environment::parts::PartState::Owned { .. }
-                                    | crate::environment::parts::PartState::Consumed
-                            )
-                        )
-                }
-            };
-            let rgb = match icon.key.as_str() {
-                "record.fire" => [1., 0.25, 0.15],
-                "record.water" => [0.25, 0.65, 1.],
-                "record.air" => [1., 0.8, 0.2],
-                "record.lightning" => [0.75, 0.3, 1.],
-                _ => [1.; 3],
-            };
-            image.color =
-                Color::linear_rgba(rgb[0], rgb[1], rgb[2], if acquired { 1. } else { 0.2 });
-            if icon.key == "gem" {
-                image.color.set_alpha(0.);
-                for element in ["fire", "air", "lightning", "water"] {
-                    if matches!(
-                        parts
-                            .pieces
-                            .get(&format!("part.elemental_staff_{element}.gem")),
-                        Some(crate::environment::parts::PartState::Owned { .. })
-                    ) {
-                        let name = if element == "air" { "wind" } else { element };
-                        image.image = native::image(
-                            &game,
-                            &server,
-                            &format!("zom_hud_craftable_element_{name}"),
-                        )
-                        .image;
-                        image.color = Color::WHITE;
-                        break;
+
+    let built = CHAMBER_ORDER.map(|index| crafting.crafted.contains(RECIPES[index]));
+    for (mut image, icon) in &mut images {
+        let alpha = |owned| if owned { 1. } else { 0.2 };
+        let tint = |[r, g, b]: [f32; 3], a| Color::linear_rgba(r, g, b, a);
+        let color = match *icon {
+            InventoryIcon::Item(key) => {
+                let acquired = match key {
+                    "gramophone" => crafting.gramophone,
+                    "master" => crafting.records.contains("master"),
+                    _ => parts.collected(key),
+                };
+                tint([1.; 3], alpha(acquired))
+            }
+            InventoryIcon::Gem(ref crystals) => {
+                if let Some(index) = CHAMBER_ORDER
+                    .into_iter()
+                    .position(|i| matches!(parts.pieces.get(gem(i)), Some(PartState::Owned { .. })))
+                {
+                    if image.image != crystals[index] {
+                        image.image = crystals[index].clone();
                     }
+                    Color::WHITE
+                } else {
+                    tint([1.; 3], 0.)
                 }
             }
-        } else if let Some(piece) = piece {
-            let element = ["fire", "air", "lightning", "water"][piece.element];
-            let part = ["upper_staff", "middle_staff", "lower_staff"][piece.piece];
-            let key = format!("part.elemental_staff_{element}.{part}");
-            let collected = crafting.consumed.contains(&key)
-                || matches!(
-                    parts.pieces.get(&key),
-                    Some(
-                        crate::environment::parts::PartState::Owned { .. }
-                            | crate::environment::parts::PartState::Consumed
-                    )
-                );
-            let rgb = colors[piece.element];
-            image.color = Color::linear_rgba(
-                rgb[0],
-                rgb[1],
-                rgb[2],
-                if crafting
-                    .crafted
-                    .contains(&format!("elemental_staff_{element}"))
-                {
-                    0.
-                } else if collected {
-                    1.
-                } else {
-                    0.2
-                },
-            );
-        } else if let Some(quest) = quest {
-            let element = ["fire", "air", "lightning", "water"][quest.0];
-            let record = crafting.records.contains(match element {
-                "water" => "ice",
-                "lightning" => "elec",
-                other => other,
-            });
-            let gem = format!("part.elemental_staff_{element}.gem");
-            let owned = crafting.consumed.contains(&gem)
-                || matches!(
-                    parts.pieces.get(&gem),
-                    Some(
-                        crate::environment::parts::PartState::Owned { .. }
-                            | crate::environment::parts::PartState::Consumed
-                    )
-                );
-            let built = crafting
-                .crafted
-                .contains(&format!("elemental_staff_{element}"));
-            let name = if built {
-                "zom_hud_craftable_staff".into()
-            } else if owned {
-                format!(
-                    "zom_hud_craftable_element_{}",
-                    if element == "air" { "wind" } else { element }
+            InventoryIcon::Piece { element, piece } => {
+                let key = staff_piece(CHAMBER_ORDER[element], piece);
+                tint(
+                    colors[element],
+                    if built[element] {
+                        0.
+                    } else {
+                        alpha(parts.collected(key))
+                    },
                 )
-            } else {
-                "zom_hud_craftable_record_blank".into()
-            };
-            image.image = native::image(&game, &server, &name).image;
-            let rgb = if built || owned {
-                [1.; 3]
-            } else {
-                colors[quest.0]
-            };
-            image.color = Color::linear_rgba(
-                rgb[0],
-                rgb[1],
-                rgb[2],
-                if record || owned || built { 1. } else { 0.2 },
-            );
-        } else if let Some(element) = element {
-            image.color.set_alpha(
-                if crafting.crafted.contains(&format!(
-                    "elemental_staff_{}",
-                    ["fire", "air", "lightning", "water"][element.0]
-                )) {
-                    1.
+            }
+            InventoryIcon::Quest {
+                index,
+                ref blank,
+                ref crystal,
+                ref staff,
+            } => {
+                let owned = parts.collected(gem(CHAMBER_ORDER[index]));
+                let record = crafting
+                    .records
+                    .contains(["fire", "air", "elec", "ice"][index]);
+                let icon = if built[index] {
+                    staff
+                } else if owned {
+                    crystal
                 } else {
-                    0.
-                },
-            );
-        } else if let Some(sector) = sector {
-            let active = game
-                .content
-                .generators
-                .iter()
-                .find(|g| g.number as usize == sector.0 + 1)
-                .is_some_and(|g| generators.powered(&g.id));
-            image.color = if active {
-                Color::linear_rgba(0., 0.5, 1., 0.3)
-            } else {
-                Color::linear_rgba(0., 0., 0., 0.25)
-            };
-        } else if eyes.is_some() {
-            image.color.set_alpha(if generators.active_count() == 6 {
+                    blank
+                };
+                if image.image != *icon {
+                    image.image = icon.clone();
+                }
+                if built[index] || owned {
+                    Color::WHITE
+                } else {
+                    tint(colors[index], alpha(record))
+                }
+            }
+            InventoryIcon::Element(index) => {
+                image.color.with_alpha(if built[index] { 1. } else { 0. })
+            }
+            InventoryIcon::Generator(index) => {
+                if game
+                    .content
+                    .generators
+                    .iter()
+                    .find(|g| g.number as usize == index + 1)
+                    .is_some_and(|g| generators.powered(&g.id))
+                {
+                    Color::linear_rgba(0., 0.5, 1., 0.3)
+                } else {
+                    Color::linear_rgba(0., 0., 0., 0.25)
+                }
+            }
+            InventoryIcon::Eyes => image.color.with_alpha(if generators.active_count() == 6 {
                 1.
             } else {
                 0.
-            });
+            }),
+        };
+        if image.color != color {
+            image.color = color;
         }
     }
     for (glow, mut visible) in &mut glows {
-        *visible = if upgrades.charged[[0, 2, 3, 1][glow.0]] {
+        visible.set_if_neq(if upgrades.charged[CHAMBER_ORDER[glow.0]] {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
 }
 
@@ -636,48 +596,53 @@ fn preview(
     let (Some(game), Ok(owner), Ok(camera)) = (game, players.single(), cameras.single()) else {
         return;
     };
-    let mut items = crafting.records.clone();
-    if crafting.gramophone {
-        items.insert("gramophone".into());
+    let mut groups = [false; 4];
+    // A missing player or UI camera can skip a frame. Compare with the
+    // inventory last shown to this owner so a pickup during that gap survives.
+    let revisions = (crafting.last_changed(), parts.last_changed());
+    if cache.owner != Some(owner) || cache.observed != Some(revisions) {
+        cache.observed = Some(revisions);
+        let mut items = crafting.records.clone();
+        if crafting.gramophone {
+            items.insert("gramophone".into());
+        }
+        items.extend(
+            parts
+                .pieces
+                .iter()
+                .filter(|(id, part)| {
+                    !id.starts_with("part.gramophone_vinyl.")
+                        && matches!(part, PartState::Owned { .. })
+                })
+                .map(|(id, _)| id.clone()),
+        );
+        items.extend(crafting.crafted.iter().cloned());
+        if cache.owner != Some(owner) {
+            cache.owner = Some(owner);
+            cache.remaining.fill(0.);
+        } else {
+            for id in items.difference(&cache.items) {
+                let group = if id == "gramophone" || id == "master" {
+                    0
+                } else if id.contains("dieseldrone") {
+                    2
+                } else if id.contains("shield") {
+                    3
+                } else {
+                    1
+                };
+                groups[group] = true;
+            }
+        }
+        cache.items = items;
     }
-    items.extend(
-        parts
-            .pieces
-            .iter()
-            .filter(|(id, part)| {
-                !id.starts_with("part.gramophone_vinyl.")
-                    && matches!(part, crate::environment::parts::PartState::Owned { .. })
-            })
-            .map(|(id, _)| id.clone()),
-    );
-    items.extend(crafting.crafted.iter().cloned());
-    if cache.owner != Some(owner) {
-        *cache = PreviewState {
-            owner: Some(owner),
-            items: items.clone(),
-            ..default()
-        };
-    }
-    let added: Vec<_> = items.difference(&cache.items).cloned().collect();
-    cache.items = items;
     for left in &mut cache.remaining {
         *left = (*left - time.delta_secs()).max(0.);
     }
-    let groups: std::collections::BTreeSet<_> = added
-        .iter()
-        .map(|id| {
-            if id == "gramophone" || id == "master" {
-                0
-            } else if id.contains("dieseldrone") {
-                2
-            } else if id.contains("shield") {
-                3
-            } else {
-                1
-            }
-        })
-        .collect();
-    for group in groups {
+    for (group, added) in groups.into_iter().enumerate() {
+        if !added {
+            continue;
+        }
         for (root, preview, _, _) in &roots {
             if preview.0 == group {
                 commands.entity(root).despawn();
@@ -733,97 +698,11 @@ fn preview(
                             false,
                         );
                         if musical {
-                            slot(
-                                parent,
-                                &game,
-                                &server,
-                                "gramophone",
-                                "zom_hud_craftable_gramophone",
-                                0.,
-                                25.,
-                                48.,
-                            );
-                            slot(
-                                parent,
-                                &game,
-                                &server,
-                                "master",
-                                "zom_hud_craftable_record",
-                                53.,
-                                25.,
-                                48.,
-                            );
-                            slot(
-                                parent,
-                                &game,
-                                &server,
-                                "gem",
-                                "zom_hud_craftable_element_fire",
-                                106.,
-                                25.,
-                                48.,
-                            );
+                            music_slots(parent, &game, &server, 0., 25.);
                         } else if drone || shield {
-                            let (recipe, names, pieces) = if drone {
-                                (
-                                    "equip_dieseldrone_zm",
-                                    ["zquad_body", "zquad_brain", "zquad_engine"],
-                                    ["body", "brain", "engine"],
-                                )
-                            } else {
-                                (
-                                    "tomb_shield_zm",
-                                    [
-                                        "zshield_tomb_vizor",
-                                        "zshield_tomb_body",
-                                        "zshield_tomb_feet",
-                                    ],
-                                    ["top", "door", "bracket"],
-                                )
-                            };
-                            for index in 0..3 {
-                                slot(
-                                    parent,
-                                    &game,
-                                    &server,
-                                    &format!("part.{recipe}.{}", pieces[index]),
-                                    &format!("zom_hud_craftable_{}", names[index]),
-                                    index as f32 * 53.,
-                                    25.,
-                                    48.,
-                                );
-                            }
+                            equipment_slots(parent, &game, &server, 0., 25., drone);
                         } else {
-                            for (element, _name) in ["fire", "air", "lightning", "water"]
-                                .into_iter()
-                                .enumerate()
-                            {
-                                let x = element as f32 * 53.;
-                                parent.spawn((
-                                    QuestIcon(element),
-                                    native::image(&game, &server, "zom_hud_craftable_record_blank"),
-                                    rect(x + 1., 32., 34., 34.),
-                                ));
-                                parent.spawn((
-                                    QuestElement(element),
-                                    native::image(
-                                        &game,
-                                        &server,
-                                        &format!(
-                                            "zom_hud_craftable_element_{}",
-                                            ["fire", "wind", "lightning", "water"][element]
-                                        ),
-                                    ),
-                                    rect(x + 23., 27., 20., 20.),
-                                ));
-                                for piece in 0..3 {
-                                    parent.spawn((
-                                        StaffPiece { element, piece },
-                                        rect(x + 34., 29. + piece as f32 * 14.1, 11., 12.1),
-                                        native::image(&game, &server, "zm_hud_icon_staff_pieces"),
-                                    ));
-                                }
-                            }
+                            staff_slots(parent, &game, &server, 0., 25., false);
                         }
                     });
             });
@@ -858,7 +737,7 @@ fn hidden_scoreboard_defers_updates_until_a_preview_or_scoreboard_is_visible() {
         .add_systems(Update, update);
     let icon = app
         .world_mut()
-        .spawn((QuestElement(0), ImageNode::default()))
+        .spawn((InventoryIcon::Element(0), ImageNode::default()))
         .id();
     app.update();
     assert_eq!(
@@ -884,4 +763,42 @@ fn hidden_scoreboard_defers_updates_until_a_preview_or_scoreboard_is_visible() {
         app.world().get::<ImageNode>(icon).unwrap().color.alpha(),
         1.
     );
+}
+
+#[test]
+fn pickup_preview_survives_a_frame_without_a_ui_camera() {
+    let game = crate::test_support::GAME.clone();
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .insert_resource(State::new(GameState::Playing))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f32(1. / 60.),
+        ))
+        .init_resource::<crate::input::GameInput>()
+        .init_resource::<crate::crafting::Crafting>()
+        .init_resource::<crate::environment::parts::Parts>()
+        .init_resource::<PreviewState>()
+        .add_systems(Update, preview);
+    app.world_mut().spawn(Player::standing(&game.tuning, 0.));
+    app.insert_resource(game);
+    let camera = app
+        .world_mut()
+        .spawn(crate::rendering::display::GameUiCamera)
+        .id();
+    app.update();
+    app.world_mut().despawn(camera);
+    app.world_mut()
+        .resource_mut::<crate::crafting::Crafting>()
+        .gramophone = true;
+    app.update();
+    app.world_mut()
+        .spawn(crate::rendering::display::GameUiCamera);
+    app.update();
+    assert_eq!(
+        app.world().resource::<PreviewState>().remaining,
+        [6., 0., 0., 0.]
+    );
+    app.update();
+    assert!(app.world().resource::<PreviewState>().remaining[0] < 6.);
 }
