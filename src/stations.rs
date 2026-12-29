@@ -1103,12 +1103,6 @@ fn box_holds_the_prize_and_closes_before_another_purchase() {
     assert_eq!(world.resource::<Stations>().uses, 1);
 }
 
-fn can_take(action: WeaponAction) -> bool {
-    matches!(
-        action,
-        WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
-    )
-}
 fn select_interaction(
     game: Res<GameDefinition>,
     search: Res<crate::interactions::InteractionSearch>,
@@ -1199,7 +1193,7 @@ pub(crate) fn interact(
         || drinking
         || reserved.contains(player_entity);
     let busy = inventory.action != WeaponAction::Ready || offhand_busy;
-    let take_busy = !can_take(inventory.action) || offhand_busy;
+    let take_busy = !inventory.action.ready_or_reloading() || offhand_busy;
     let pressed = input.use_held && !stations.latched;
     if pressed {
         stations.latched = true;

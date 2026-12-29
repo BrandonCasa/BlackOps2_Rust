@@ -138,6 +138,16 @@ pub enum WeaponAction {
         hit: bool,
     },
 }
+
+impl WeaponAction {
+    pub(crate) fn ready_or_reloading(self) -> bool {
+        matches!(
+            self,
+            Self::Ready | Self::Reloading { .. } | Self::ShellReload { .. }
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ShellPhase {
     Start,

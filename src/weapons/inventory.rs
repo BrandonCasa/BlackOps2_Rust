@@ -614,12 +614,10 @@ impl WeaponInventory {
         added
     }
     fn can_receive(&self) -> Result<(), InventoryError> {
-        match self.action {
-            WeaponAction::Ready
-            | WeaponAction::Reloading { .. }
-            | WeaponAction::ShellReload { .. } => Ok(()),
-            _ => Err(InventoryError::Busy),
-        }
+        self.action
+            .ready_or_reloading()
+            .then_some(())
+            .ok_or(InventoryError::Busy)
     }
     pub fn receive(&mut self, definition: &WeaponDefinition) -> Result<usize, InventoryError> {
         self.can_receive()?;

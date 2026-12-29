@@ -9,7 +9,7 @@ use crate::{
     origins::{ContentId, PerkId},
     perks::PerkInventory,
     player::Player,
-    weapons::{WeaponAction, WeaponInventory},
+    weapons::WeaponInventory,
 };
 use avian3d::prelude::*;
 use bevy::{
@@ -802,10 +802,8 @@ pub(crate) fn interact(
     if drinking {
         return;
     }
-    let busy = !matches!(
-        inventory.action,
-        WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
-    ) || tactical.busy()
+    let busy = !inventory.action.ready_or_reloading()
+        || tactical.busy()
         || grenades.busy()
         || mines.busy()
         || reserved.contains(owner);
