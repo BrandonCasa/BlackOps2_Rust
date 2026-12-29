@@ -359,14 +359,8 @@ pub(super) fn shoot(
                     Ok(DamageOutcome::ActorDied { .. }) => {
                         commands.entity(entity).despawn();
                         survival.remaining = survival.remaining.saturating_sub(1);
-                        survivor.kills += 1;
-                        if weapon.is_none() {
-                            130
-                        } else if hit.region.head() {
-                            100
-                        } else {
-                            60
-                        }
+                        survivor.kills = survivor.kills.saturating_add(1);
+                        game.tuning.zombie_kill_points(hit.region, weapon.is_none())
                     }
                     Ok(DamageOutcome::Hurt { .. }) => game.tuning.combat_points[0],
                     _ => 0,

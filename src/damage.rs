@@ -54,13 +54,16 @@ impl ImpactSource {
         }
     }
     fn is_cherry(&self, definition: &GameDefinition) -> bool {
-        matches!(self, Self::Perk(id) if definition.content.perks.iter().any(|perk| perk.id == *id && perk.cherry.is_some()))
+        matches!(self, Self::Perk(id) if definition.content.perk(id).is_some_and(|perk| perk.cherry.is_some()))
     }
-    pub fn player_attributed(&self) -> bool {
+    fn earns_credit(&self) -> bool {
         matches!(
             self,
-            Self::Weapon(_) | Self::Projectile(_) | Self::Status(_) | Self::Perk(_) | Self::Powerup
+            Self::Weapon(_) | Self::Projectile(_) | Self::Status(_) | Self::Perk(_)
         )
+    }
+    pub fn player_attributed(&self) -> bool {
+        self.earns_credit() || matches!(self, Self::Powerup)
     }
 }
 #[derive(Clone, Debug)]
@@ -84,9 +87,7 @@ pub struct DamageReceipt {
 }
 impl DamageReceipt {
     pub fn can_supply_soul(&self) -> bool {
-        self.lethal
-            && self.impact.source.player_attributed()
-            && !matches!(self.impact.source, ImpactSource::Powerup)
+        self.lethal && self.impact.source.earns_credit()
     }
 }
 #[derive(Message, Clone, Debug)]
@@ -99,6 +100,7 @@ pub(crate) struct DamageApplied {
     pub(crate) lethal: bool,
     pub(crate) aimed_bullet: bool,
     pub(crate) insta_kill: bool,
+    cherry: bool,
 }
 #[derive(Resource, Default)]
 pub struct DamageQueue(pub Vec<Impact>);
@@ -124,8 +126,7 @@ impl Plugin for DamagePlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (rewards, reward_deaths)
-                    .chain()
+                reward_deaths
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             );
@@ -501,6 +502,7 @@ pub(crate) fn resolve(
             lethal,
             aimed_bullet,
             insta_kill,
+            cherry,
         });
     }
 }
@@ -553,119 +555,163 @@ fn impacts_after_a_lethal_hit_cannot_damage_the_corpses_helmet() {
     assert_eq!(armor.helmet, armor.helmet_maximum);
 }
 
-fn rewards(
+impl crate::origins::Tuning {
+    pub(crate) fn zombie_kill_points(&self, region: HitRegion, melee: bool) -> u32 {
+        let [_, kill, head, torso, knife] = self.combat_points;
+        let bonus = if melee {
+            knife
+        } else {
+            match region {
+                HitRegion::Head | HitRegion::Helmet => head,
+                HitRegion::Neck => self.combat_neck_points,
+                HitRegion::Torso
+                | HitRegion::UpperTorso
+                | HitRegion::MidTorso
+                | HitRegion::LowerTorso => torso,
+                _ => 0,
+            }
+        };
+        kill.saturating_add(bonus)
+    }
+}
+
+pub(crate) fn reward_deaths(
     mut applied: MessageReader<DamageApplied>,
     mut deaths: MessageWriter<EnemyDeath>,
     definition: Res<GameDefinition>,
     mut session: ResMut<Session>,
     effects: Res<crate::powerups::PowerupEffects>,
-    nuked: Query<(), With<crate::powerups::NukeTarget>>,
-    panzers: Query<(), With<crate::panzer::Panzer>>,
-    zombies: Query<(), With<Zombie>>,
-    capture_actors: Query<&crate::rounds::PopulationKind>,
+    zombies: Query<
+        (
+            Has<crate::powerups::NukeTarget>,
+            Has<crate::panzer::Panzer>,
+            Option<&crate::rounds::PopulationKind>,
+        ),
+        With<Zombie>,
+    >,
     mut generators: ResMut<crate::generators::Generators>,
 ) {
+    let [hit, kill, ..] = definition.tuning.combat_points;
     for applied in applied.read() {
-        if !zombies.contains(applied.impact.target) {
-            continue;
-        }
         let impact = &applied.impact;
-        let lethal = applied.lethal;
-        let [hit, kill, head, torso, melee] = definition.tuning.combat_points;
-        let is_melee = matches!(impact.category, DamageCategory::Melee);
-        let cherry = impact.source.is_cherry(&definition);
-        let bonus = if cherry {
-            0
-        } else if is_melee {
-            melee
-        } else if impact.region.head() {
-            head
-        } else if impact.region == HitRegion::Neck {
-            definition.tuning.combat_neck_points
-        } else if matches!(
-            impact.region,
-            HitRegion::Torso | HitRegion::UpperTorso | HitRegion::LowerTorso
-        ) {
-            torso
-        } else {
-            0
+        let Ok((nuked, panzer, kind)) = zombies.get(impact.target) else {
+            continue;
         };
-        let capture = capture_actors
-            .get(impact.target)
-            .is_ok_and(|kind| *kind == crate::rounds::PopulationKind::GeneratorDefender);
-        let points = if capture {
-            if lethal && impact.source.player_attributed() {
+        let capture = kind == Some(&crate::rounds::PopulationKind::GeneratorDefender);
+        let melee = matches!(impact.category, DamageCategory::Melee);
+        let credit = impact.source.earns_credit();
+        let lethal = applied.lethal;
+        // A nuke still emits a death, but must not spend the round's capture budget.
+        let points = if !credit {
+            0
+        } else if capture {
+            if lethal {
                 generators.capture_kill_points(session.round)
             } else {
                 0
             }
-        } else if lethal && panzers.contains(impact.target) && impact.source.player_attributed() {
-            750
-        } else if panzers.contains(impact.target) {
-            0
-        } else if !impact.source.player_attributed()
-            || matches!(impact.source, ImpactSource::Powerup)
-        {
-            0
-        } else if nuked.contains(impact.target) {
-            if !cherry && applied.aimed_bullet && (!lethal || applied.insta_kill) {
+        } else if panzer {
+            if lethal { 750 } else { 0 }
+        } else if nuked {
+            if !applied.cherry && applied.aimed_bullet && (!lethal || applied.insta_kill) {
                 hit
             } else {
                 0
             }
         } else if lethal {
-            kill.saturating_add(bonus)
-                .saturating_add(if applied.insta_kill { hit } else { 0 })
+            let base = if applied.cherry {
+                kill
+            } else {
+                definition.tuning.zombie_kill_points(impact.region, melee)
+            };
+            base.saturating_add(if applied.insta_kill { hit } else { 0 })
         } else {
             hit
         };
-        let cherry_bonus = if !capture && cherry && lethal && !applied.insta_kill {
-            40
-        } else {
-            0
-        };
-        let points = points
-            .saturating_mul(effects.multiplier())
-            .saturating_add(cherry_bonus);
+        let mut points = points.saturating_mul(effects.multiplier());
+        if !capture && applied.cherry && lethal && !applied.insta_kill {
+            points = points.saturating_add(40);
+        }
+        session.award(points);
         if !lethal {
-            session.award(points);
+            continue;
         }
-        if lethal {
-            deaths.write(EnemyDeath(DamageReceipt {
-                impact: impact.clone(),
-                base_amount: applied.base_amount,
-                lethal,
-                points,
-                aimed_bullet: applied.aimed_bullet,
-                insta_kill: applied.insta_kill,
-            }));
+        if credit {
+            session.kills = session.kills.saturating_add(1);
+            if !melee && impact.region.head() {
+                session.headshots = session.headshots.saturating_add(1);
+                if !capture {
+                    session.challenge_headshots = session.challenge_headshots.saturating_add(1);
+                }
+            }
         }
+        deaths.write(EnemyDeath(DamageReceipt {
+            impact: impact.clone(),
+            base_amount: applied.base_amount,
+            lethal,
+            points,
+            aimed_bullet: applied.aimed_bullet,
+            insta_kill: applied.insta_kill,
+        }));
     }
 }
 
-pub(crate) fn reward_deaths(
-    mut deaths: MessageReader<EnemyDeath>,
-    mut session: ResMut<Session>,
-    capture_actors: Query<&crate::rounds::PopulationKind>,
-) {
-    for EnemyDeath(receipt) in deaths.read() {
-        if !receipt.impact.source.player_attributed()
-            || matches!(receipt.impact.source, ImpactSource::Powerup)
-        {
-            continue;
-        }
-        session.award(receipt.points);
-        session.kills = session.kills.saturating_add(1);
-        if !matches!(receipt.impact.category, DamageCategory::Melee) && receipt.impact.region.head()
-        {
-            session.headshots = session.headshots.saturating_add(1);
-            if capture_actors
-                .get(receipt.impact.target)
-                .is_ok_and(|kind| *kind == crate::rounds::PopulationKind::GeneratorDefender)
-            {
-                continue;
-            }
-            session.challenge_headshots = session.challenge_headshots.saturating_add(1);
-        }
+#[test]
+fn a_nuke_cannot_spend_the_generator_defenders_round_budget() {
+    use crate::rounds::{Gait, PopulationKind};
+    let mut app = App::new();
+    app.insert_resource(crate::test_support::GAME.clone())
+        .init_resource::<Session>()
+        .init_resource::<crate::generators::Generators>()
+        .init_resource::<crate::powerups::PowerupEffects>()
+        .add_message::<DamageApplied>()
+        .add_message::<EnemyDeath>()
+        .add_systems(Update, reward_deaths);
+    let start = app.world().resource::<Session>().points;
+    for index in 0..12 {
+        let target = app
+            .world_mut()
+            .spawn((
+                Zombie::new(Vec3::ZERO, ContentId("enemy.zombie".into()), Gait::Walk),
+                PopulationKind::GeneratorDefender,
+            ))
+            .id();
+        let source = if index == 0 {
+            ImpactSource::Powerup
+        } else {
+            ImpactSource::Weapon(WeaponId("weapon.870mcs_zm".into()))
+        };
+        app.world_mut().write_message(DamageApplied {
+            impact: Impact {
+                point: None,
+                attacker: Entity::PLACEHOLDER,
+                target,
+                source,
+                category: if index == 0 {
+                    DamageCategory::Explosive
+                } else {
+                    DamageCategory::Bullet
+                },
+                region: HitRegion::Head,
+                amount: 1,
+            },
+            before: 1,
+            base_amount: 1,
+            lethal: true,
+            aimed_bullet: true,
+            insta_kill: false,
+            cherry: false,
+        });
+        app.update();
+        let session = app.world().resource::<Session>();
+        assert_eq!(session.points - start, index.min(10) * 10);
+        assert_eq!(
+            (
+                session.kills,
+                session.headshots,
+                session.challenge_headshots
+            ),
+            (index, index, 0)
+        );
     }
 }

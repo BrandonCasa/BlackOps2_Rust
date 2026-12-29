@@ -285,8 +285,9 @@ fn one_shell_can_hit_a_walker_four_times_but_only_kill_it_once() {
         .find(|w| w.id.0 == "weapon.870mcs_zm")
         .unwrap();
     let damage = gun.damage * gun.mechanics.pellets;
-    for health in [damage + 1, gun.damage] {
+    for (health, torso_bonus) in [(damage + 1, 10), (gun.damage, 10), (gun.damage, 37)] {
         let mut game = game();
+        game.tuning.combat_points[3] = torso_bonus;
         game.spawn = [0.; 3];
         game.yaw = 0.;
         game.content.weapons.push(gun.clone());
@@ -328,7 +329,7 @@ fn one_shell_can_hit_a_walker_four_times_but_only_kill_it_once() {
             assert_eq!(world.resource::<Survival>().remaining, 1);
         } else {
             assert!(world.get_entity(target).is_err());
-            assert_eq!(shooter.points - points, 60);
+            assert_eq!(shooter.points - points, 50 + torso_bonus);
             assert_eq!(shooter.kills, 1);
             assert_eq!(world.resource::<Survival>().remaining, 0);
         }
