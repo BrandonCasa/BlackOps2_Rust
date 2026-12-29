@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod eyes;
 mod gibs;
 mod leg_skins;
+mod windows;
+use windows::{Approach, BarrierAnimation, BoardTear, WindowStep};
 pub(crate) mod ragdoll;
 pub(crate) use leg_skins::{ActorSkin, model_owner};
 pub(crate) use ragdoll::{RagdollBullet, RagdollCollisionHooks, RagdollExplosion};
@@ -279,7 +281,7 @@ pub struct Zombie {
     path_watch: Option<(Vec3, f32)>,
     motion: ScriptMotion,
     landing: f32,
-    barrier_post: Option<(ContentId, usize)>,
+
     barrier_wait: f32,
     spawn_show: Option<f32>,
     source_entrance: Option<crate::access::SpawnEntranceDefinition>,
@@ -293,7 +295,7 @@ impl Zombie {
         self.motion = ScriptMotion::Free;
         self.source_entrance = None;
         self.spawn_show = None;
-        self.barrier_post = None;
+
         self.stuck = None;
         self.path_watch = None;
         self.stunned = 0.;
@@ -337,7 +339,7 @@ impl Zombie {
             path_watch: None,
             motion: ScriptMotion::Free,
             landing: 0.,
-            barrier_post: None,
+
             barrier_wait: 0.,
             spawn_show: None,
             source_entrance: None,
@@ -348,7 +350,10 @@ impl Zombie {
         self.motion.traversal().map(|motion| motion.start)
     }
     pub(crate) fn scripted_motion(&self) -> bool {
-        !matches!(self.motion, ScriptMotion::Free | ScriptMotion::Spawn(_))
+        matches!(
+            self.motion,
+            ScriptMotion::Board(_) | ScriptMotion::Window(_) | ScriptMotion::Traverse(_)
+        )
     }
     pub(crate) fn needs_reroute(&mut self, before: Vec3, after: Vec3, dt: f32) -> bool {
         // Measure net travel over the stall interval. A small shove from the
@@ -577,60 +582,16 @@ impl Zombie {
     pub(crate) fn animation_sequence(&self) -> u64 {
         self.animation_sequence
     }
-    pub(crate) fn barrier_vocal(&self) -> Option<&'static str> {
-        match &self.motion {
-            ScriptMotion::Window(action) if !action.enter => {
-                Some(if action.reach { "attack" } else { "taunt" })
-            }
-            _ => None,
-        }
-    }
-    fn barrier_behavior(
-        &mut self,
-        window: &crate::barriers::BarrierDefinition,
-        slot: Option<usize>,
-        target: Option<Entity>,
-        pose: &Transform,
-        session: &mut crate::gameplay::Session,
-    ) -> bool {
-        if self.crawler {
-            return false;
-        }
-        let reach = slot
-            .zip(window.reach_through.as_ref())
-            .filter(|(_, action)| target.is_some() && action.frequency >= session.random() % 100);
-        let selected = if let Some((slot, action)) = reach {
-            action
-                .reach_clip(slot, session.random())
-                .map(|clip| (true, clip))
-        } else {
-            None
-        };
-        let selected = selected.or_else(|| {
-            window
-                .taunt
-                .as_ref()
-                .filter(|action| action.frequency >= session.random() % 100)
-                .and_then(|action| session.draw(&action.clips).map(|clip| (false, clip)))
-        });
-        let Some((reach, clip)) = selected else {
-            return false;
-        };
-        self.transition(EnemyAnimation::Tear);
-        self.elapsed = 0.;
-        self.next_hit = 0;
-        self.animation_sequence = self.animation_sequence.wrapping_add(1);
-        self.motion = ScriptMotion::Window(BarrierAnimation {
-            barrier: window.id.clone(),
-            reach,
-            enter: false,
-            clip: clip.clone(),
-            origin: pose.translation,
-            rotation: pose.rotation,
+    fn melee_hit(&self, attacker: Entity, target: Entity, amount: u32) -> crate::damage::Impact {
+        crate::damage::Impact {
+            point: None,
+            attacker,
             target,
-            waiting_slot: slot.is_none(),
-        });
-        true
+            source: crate::damage::ImpactSource::Enemy(self.definition.clone()),
+            category: crate::origins::content::DamageCategory::Melee,
+            region: crate::weapons::HitRegion::Torso,
+            amount,
+        }
     }
     fn clip_index(
         cached: Option<usize>,
@@ -761,6 +722,8 @@ enum ScriptMotion {
     Spawn(SpawnAnchor),
     Traverse(TraversalMotion),
     Board(BoardTear),
+    // Resume the held slot on the next tick. Ordinary physics already applies.
+    AfterBoard(ContentId, usize),
     Window(BarrierAnimation),
 }
 impl ScriptMotion {
@@ -778,29 +741,14 @@ impl ScriptMotion {
         crawler: bool,
     ) -> Option<&'a str> {
         match self {
-            Self::Free | Self::Spawn(_) => None,
+            Self::Free | Self::Spawn(_) | Self::AfterBoard(..) => None,
             Self::Traverse(motion) => motion.clip(enemy)?.animation.0.rsplit('.').next(),
             Self::Window(action) => Some(&action.clip.name),
-            Self::Board(tear) => {
-                let window = game.content.barrier(&tear.barrier)?;
-                let board = window.boards[tear.board].attack(tear.slot, crawler);
-                Some(if tear.pulling {
-                    &board.tear_clip
-                } else {
-                    &board.grab_clip
-                })
-            }
+            Self::Board(tear) => tear.clip_name(game, crawler),
         }
     }
 }
 
-struct BoardTear {
-    barrier: ContentId,
-    board: usize,
-    slot: usize,
-    pulling: bool,
-    destroyed: bool,
-}
 struct SpawnAnchor {
     start: Vec3,
     end: Vec3,
@@ -828,16 +776,6 @@ impl SpawnAnchor {
             0.05
         }
     }
-}
-struct BarrierAnimation {
-    barrier: ContentId,
-    reach: bool,
-    enter: bool,
-    clip: std::sync::Arc<crate::barriers::BarrierActorClip>,
-    origin: Vec3,
-    rotation: Quat,
-    target: Option<Entity>,
-    waiting_slot: bool,
 }
 struct TraversalMotion {
     start: Vec3,
@@ -1480,144 +1418,25 @@ pub(crate) fn lifecycle(
 
         zombie.elapsed += dt * wounds.movement_scale();
         zombie.barrier_wait -= dt;
-        if let ScriptMotion::Window(action) = &mut zombie.motion
-            && action.waiting_slot
-            && zombie.barrier_wait <= 0.
-            && let Some(window) = definition.content.barrier(&action.barrier)
-        {
-            zombie.barrier_wait = 0.5;
-            if barriers
-                .slot(&action.barrier, entity, session.random())
-                .is_some()
-            {
-                action.waiting_slot = false;
-                zombie.barrier_wait = 0.;
-            } else if zombie.barrier_behavior(window, None, None, &transform, &mut session) {
-                continue;
-            }
-        }
-        if matches!(
-            zombie.motion,
-            ScriptMotion::Window(_) | ScriptMotion::Board(_)
+        let mut visit = WindowStep {
+            actor: entity,
+            half_height,
+            player: targetable.then_some((
+                player_entity,
+                player_transform.translation - Vec3::Y * player_state.height * 0.5,
+            )),
+            game: &definition,
+            enemy,
+            barriers: &mut barriers,
+            session: &mut session,
+        };
+        if visit.advance(
+            zombie,
+            &mut transform,
+            wounds.melee_disabled(),
+            &mut commands,
+            &mut impacts,
         ) {
-            zombie.motion_clip = zombie
-                .motion
-                .clip_name(enemy, &definition, zombie.crawler)
-                .and_then(|name| zombie.named_clip_index(enemy, &definition, name));
-        }
-        if let ScriptMotion::Window(action) = &zombie.motion {
-            let Some(window) = definition.content.barrier(&action.barrier) else {
-                continue;
-            };
-            let elapsed = zombie.elapsed.min(action.clip.seconds);
-            if let Some(motion) = &action.clip.motion {
-                let initial = if action.enter {
-                    Vec3::ZERO
-                } else {
-                    Vec3::from_array(motion.translation_at(0.))
-                };
-                transform.translation = action.origin
-                    + action.rotation
-                        * (Vec3::from_array(motion.translation_at(elapsed)) - initial);
-                transform.rotation = action.rotation
-                    * Quat::from_array(motion.rotation_at(elapsed))
-                    * Quat::from_array(motion.rotation_at(0.)).inverse();
-            }
-            let target = action.target;
-            let reach = action.reach;
-            let enter = action.enter;
-            let origin = action.origin;
-            let seconds = action.clip.seconds;
-            let hits = &action.clip.hits;
-            while zombie.next_hit < hits.len() && elapsed >= hits[zombie.next_hit] {
-                zombie.next_hit += 1;
-                if reach
-                    && target == Some(player_entity)
-                    && targetable
-                    && !wounds.melee_disabled()
-                    && let Some(attack) = &window.reach_through
-                {
-                    let player = player_transform.translation - Vec3::Y * player_state.height * 0.5;
-                    let feet = transform.translation - Vec3::Y * half_height;
-                    if attack.hits_through(player, feet, Vec3::from_array(window.repair_origin)) {
-                        impacts.0.push(crate::damage::Impact {
-                            point: None,
-                            attacker: entity,
-                            target: player_entity,
-                            source: crate::damage::ImpactSource::Enemy(zombie.definition.clone()),
-                            category: crate::origins::content::DamageCategory::Melee,
-                            region: crate::weapons::HitRegion::Torso,
-                            amount: enemy.damage,
-                        });
-                    }
-                }
-            }
-            if elapsed >= seconds {
-                if enter {
-                    zombie.source_entrance = None;
-                    commands.entity(entity).remove::<ColliderDisabled>();
-                } else {
-                    transform.translation = origin;
-                }
-                zombie.motion = ScriptMotion::Free;
-                zombie.transition(EnemyAnimation::Idle);
-                zombie.navigation = 0.;
-            }
-            zombie.velocity = Vec3::ZERO;
-            continue;
-        }
-        if let Some((id, slot)) = zombie.barrier_post.take()
-            && let Some(window) = definition.content.barrier(&id)
-        {
-            let player = player_transform.translation - Vec3::Y * player_state.height * 0.5;
-            let feet = transform.translation - Vec3::Y * half_height;
-            let target = (targetable
-                && window.reach_through.as_ref().is_some_and(|attack| {
-                    (player - feet).xz().length_squared() <= attack.range.powi(2)
-                }))
-            .then_some(player_entity);
-            if zombie.barrier_behavior(window, Some(slot), target, &transform, &mut session) {
-                continue;
-            }
-        }
-        if let ScriptMotion::Board(tear) = &mut zombie.motion {
-            let Some(window) = definition.content.barrier(&tear.barrier) else {
-                continue;
-            };
-            let board = window.boards[tear.board].attack(tear.slot, zombie.crawler);
-            if let Some(placement) = definition.content.placement(&window.placement) {
-                let motion = if tear.pulling {
-                    &board.tear_motion
-                } else {
-                    &board.grab_motion
-                };
-                let sample = Vec3::from_array(motion.translation_at(zombie.elapsed));
-                transform.translation = Vec3::from_array(placement.position)
-                    + Vec3::Y * half_height
-                    + Quat::from_rotation_y(placement.yaw) * sample;
-                transform.rotation = Quat::from_rotation_y(placement.yaw)
-                    * Quat::from_array(motion.rotation_at(zombie.elapsed))
-                    * Quat::from_array(motion.rotation_at(0.)).inverse();
-            }
-            if !tear.pulling && zombie.elapsed >= board.grab_seconds {
-                barriers.begin_pull(&tear.barrier, tear.board, entity);
-                tear.pulling = true;
-                zombie.elapsed = 0.;
-            } else if tear.pulling {
-                let post = (zombie.elapsed >= board.tear_seconds)
-                    .then(|| (tear.barrier.clone(), tear.slot));
-                if !tear.destroyed && zombie.elapsed >= board.destroy_seconds {
-                    barriers.destroy(&tear.barrier, tear.board, entity);
-                    tear.destroyed = true;
-                }
-                if let Some(post) = post {
-                    zombie.barrier_post = Some(post);
-                    zombie.motion = ScriptMotion::Free;
-                    zombie.transition(EnemyAnimation::Idle);
-                    zombie.navigation = 0.;
-                }
-            }
-            zombie.velocity = Vec3::ZERO;
             continue;
         }
         if let ScriptMotion::Traverse(motion) = &mut zombie.motion {
@@ -1822,15 +1641,9 @@ pub(crate) fn lifecycle(
                     && visible(transform.translation, target)
                     && health.state() == LifeState::Standing
                 {
-                    impacts.0.push(crate::damage::Impact {
-                        point: None,
-                        attacker: entity,
-                        target: player_entity,
-                        source: crate::damage::ImpactSource::Enemy(zombie.definition.clone()),
-                        category: crate::origins::content::DamageCategory::Melee,
-                        region: crate::weapons::HitRegion::Torso,
-                        amount: enemy.damage,
-                    });
+                    impacts
+                        .0
+                        .push(zombie.melee_hit(entity, player_entity, enemy.damage));
                 }
             }
             if zombie.elapsed >= seconds {
@@ -1838,15 +1651,7 @@ pub(crate) fn lifecycle(
                     && distance < 1.8
                     && visible(transform.translation, target)
                 {
-                    impacts.0.push(crate::damage::Impact {
-                        point: None,
-                        attacker: entity,
-                        target: shield,
-                        source: crate::damage::ImpactSource::Enemy(zombie.definition.clone()),
-                        category: crate::origins::content::DamageCategory::Melee,
-                        region: crate::weapons::HitRegion::Torso,
-                        amount: 100,
-                    });
+                    impacts.0.push(zombie.melee_hit(entity, shield, 100));
                 }
                 zombie.transition(EnemyAnimation::Idle);
             }
@@ -1915,14 +1720,14 @@ pub(crate) fn lifecycle(
         }
         let step = if on_vehicle || ignored || zombie.action == EnemyAnimation::Attack {
             None
-        } else if let Some(entrance) = &zombie.source_entrance {
-            navigation
-                .entrance_traversal(feet, entrance, &access)
+        } else {
+            zombie
+                .source_entrance
+                .as_ref()
+                .and_then(|entrance| navigation.entrance_traversal(feet, entrance, &access))
                 .or_else(|| {
                     navigation.traversal(feet, zombie.destination - Vec3::Y * half_height, &access)
                 })
-        } else {
-            navigation.traversal(feet, zombie.destination - Vec3::Y * half_height, &access)
         };
         let mut approaching_barrier = false;
         if let Some(step) = step {
@@ -1944,181 +1749,87 @@ pub(crate) fn lifecycle(
                             d.xz().length_squared() < 0.25 && d.y.abs() < 0.8
                         })
             }) {
-                if zombie.barrier_wait > 0. {
-                    continue;
-                }
-                let slot = barriers
-                    .held_slot(&window.id, entity)
-                    .or_else(|| barriers.slot(&window.id, entity, session.random()));
-                let Some(slot) = slot else {
-                    zombie.velocity = Vec3::ZERO;
-                    zombie.barrier_wait = 0.5;
-                    if !zombie.barrier_behavior(window, None, None, &transform, &mut session) {
-                        zombie.transition(EnemyAnimation::Idle);
+                match visit.approach(zombie, &mut transform, window, end - start, &mut commands) {
+                    Approach::Busy => continue,
+                    Approach::WalkTo(destination) => {
+                        zombie.destination = destination;
+                        approaching_barrier = true;
                     }
-                    continue;
-                };
-                let Some(attack_spot) = barriers.attack_spot(&window.id, slot) else {
-                    continue;
-                };
-                if !at_window_slot(feet, attack_spot, definition.tuning.step_height) {
-                    zombie.destination = attack_spot + Vec3::Y * half_height;
-                    approaching_barrier = true;
-                }
-                if !approaching_barrier {
-                    if barriers.obstructed(&window.id) {
-                        zombie.velocity = Vec3::ZERO;
-                        if let Some((board, slot)) =
-                            barriers.claim(&window.id, entity, session.random())
-                        {
-                            zombie.motion = ScriptMotion::Board(BoardTear {
-                                barrier: window.id.clone(),
-                                board,
-                                slot,
-                                pulling: false,
-                                destroyed: false,
-                            });
-                            zombie.transition(EnemyAnimation::Tear);
-                            let delta = end - start;
-                            transform.rotation = Quat::from_rotation_y((-delta.z).atan2(delta.x));
-                            if let Some(placement) = definition.content.placement(&window.placement)
-                            {
-                                let sample = Vec3::from_array(
-                                    window.boards[board]
-                                        .attack(slot, zombie.crawler)
-                                        .grab_motion
-                                        .translation_at(0.),
-                                );
-                                transform.translation = Vec3::from_array(placement.position)
-                                    + Vec3::Y * half_height
-                                    + Quat::from_rotation_y(placement.yaw) * sample;
-                                transform.rotation = Quat::from_rotation_y(placement.yaw);
-                            }
-                        } else {
-                            let player =
-                                player_transform.translation - Vec3::Y * player_state.height * 0.5;
-                            let feet = transform.translation - Vec3::Y * half_height;
-                            let target = (targetable
-                                && window.reach_through.as_ref().is_some_and(|attack| {
-                                    (player - feet).xz().length_squared() <= attack.range.powi(2)
-                                }))
-                            .then_some(player_entity);
-                            zombie.barrier_wait = 0.1;
-                            if !zombie.barrier_behavior(
-                                window,
-                                Some(slot),
-                                target,
-                                &transform,
-                                &mut session,
-                            ) {
-                                zombie.transition(EnemyAnimation::Idle);
-                            }
-                        }
-                        continue;
-                    }
-                    if window.enter.is_some() {
-                        let Some(clip) =
-                            window.entry_clip(zombie.gait, slot, zombie.crawler, session.random())
-                        else {
-                            continue;
-                        };
-                        let Some(placement) = definition.content.placement(&window.placement)
-                        else {
-                            continue;
-                        };
-                        zombie.transition(EnemyAnimation::Traverse);
-                        zombie.elapsed = 0.;
-                        zombie.motion = ScriptMotion::Window(BarrierAnimation {
-                            barrier: window.id.clone(),
-                            reach: false,
-                            enter: true,
-                            clip: clip.clone(),
-                            origin: Vec3::from_array(placement.position) + Vec3::Y * half_height,
-                            rotation: Quat::from_rotation_y(placement.yaw),
-                            target: None,
-                            waiting_slot: false,
-                        });
-                        zombie.velocity = Vec3::ZERO;
-                        commands.entity(entity).insert(ColliderDisabled);
-                        barriers.release(entity);
-                        continue;
-                    }
-                    barriers.release(entity);
+                    Approach::Clear => {}
                 }
             }
-            if !approaching_barrier {
-                if let Some(profiles) = enemy
+            if !approaching_barrier
+                && let Some(profiles) = enemy
                     .traversals
                     .get(&alias)
                     .filter(|profiles| !profiles.is_empty())
+            {
+                let index = zombie
+                    .locomotion_seed
+                    .wrapping_add(zombie.animation_sequence as u32)
+                    as usize
+                    % profiles.len();
+                let rotation = Quat::from_rotation_y(yaw);
+                let mut motion = TraversalMotion {
+                    start: start + Vec3::Y * half_height,
+                    end: end + Vec3::Y * half_height,
+                    alias,
+                    rotation,
+                    profile: index,
+                    key: 0,
+                };
+                if zombie.source_entrance.is_none()
+                    && let Some(physics) = enemy.physics
                 {
-                    let index = zombie
-                        .locomotion_seed
-                        .wrapping_add(zombie.animation_sequence as u32)
-                        as usize
-                        % profiles.len();
-                    let rotation = Quat::from_rotation_y(yaw);
-                    let mut motion = TraversalMotion {
-                        start: start + Vec3::Y * half_height,
-                        end: end + Vec3::Y * half_height,
-                        alias,
-                        rotation,
-                        profile: index,
-                        key: 0,
-                    };
-                    if zombie.source_entrance.is_none()
-                        && let Some(physics) = enemy.physics
-                    {
-                        let ground = crate::environment::actor_solids(
-                            [entity, player_entity]
-                                .into_iter()
-                                .chain(positions.iter().map(|(other, _)| *other))
-                                .chain(&sensors),
-                        );
-                        motion.ground_endpoints(
-                            transform.translation,
-                            half_height,
-                            definition.tuning.physics.skin_width,
-                            |marker| {
-                                query
-                                    .cast_ray(marker, Dir3::NEG_Y, physics.height, false, &ground)
-                                    .filter(|hit| {
-                                        hit.normal.y >= definition.tuning.physics.ground_normal_min
-                                    })
-                                    .map(|hit| hit.distance)
+                    let ground = crate::environment::actor_solids(
+                        [entity, player_entity]
+                            .into_iter()
+                            .chain(positions.iter().map(|(other, _)| *other))
+                            .chain(&sensors),
+                    );
+                    motion.ground_endpoints(
+                        transform.translation,
+                        half_height,
+                        definition.tuning.physics.skin_width,
+                        |marker| {
+                            query
+                                .cast_ray(marker, Dir3::NEG_Y, physics.height, false, &ground)
+                                .filter(|hit| {
+                                    hit.normal.y >= definition.tuning.physics.ground_normal_min
+                                })
+                                .map(|hit| hit.distance)
+                        },
+                    );
+                    if motion.single_file() {
+                        // Take turns through the opening. A climb needs room on
+                        // the sill. A drop can still land beside a grounded actor.
+                        if landing_in_use(
+                            motion.end,
+                            physics.radius,
+                            reserved_landings,
+                            if motion.alias.starts_with("zm_scaffold_")
+                                || motion.end.y > motion.start.y + definition.tuning.step_height
+                            {
+                                positions
+                            } else {
+                                &[]
                             },
-                        );
-                        if motion.single_file() {
-                            // Take turns through the opening. A climb needs room on
-                            // the sill. A drop can still land beside a grounded actor.
-                            if landing_in_use(
-                                motion.end,
-                                physics.radius,
-                                reserved_landings,
-                                if motion.alias.starts_with("zm_scaffold_")
-                                    || motion.end.y > motion.start.y + definition.tuning.step_height
-                                {
-                                    positions
-                                } else {
-                                    &[]
-                                },
-                                entity,
-                            ) {
-                                zombie.velocity = Vec3::ZERO;
-                                zombie.transition(EnemyAnimation::Idle);
-                                continue;
-                            }
-                            reserved_landings.push(motion.end);
+                            entity,
+                        ) {
+                            zombie.velocity = Vec3::ZERO;
+                            zombie.transition(EnemyAnimation::Idle);
+                            continue;
                         }
+                        reserved_landings.push(motion.end);
                     }
-                    zombie.motion = ScriptMotion::Traverse(motion);
-                    zombie.transition(EnemyAnimation::Traverse);
-                    zombie.velocity = Vec3::ZERO;
-                    transform.rotation = rotation;
-                    commands.entity(entity).insert(ColliderDisabled);
-
-                    continue;
                 }
+                zombie.motion = ScriptMotion::Traverse(motion);
+                zombie.transition(EnemyAnimation::Traverse);
+                zombie.velocity = Vec3::ZERO;
+                transform.rotation = rotation;
+                commands.entity(entity).insert(ColliderDisabled);
+
+                continue;
             }
         }
         let delta = zombie.destination - transform.translation;
@@ -2297,11 +2008,6 @@ pub(crate) fn lifecycle(
             }
         }
     }
-}
-fn at_window_slot(feet: Vec3, slot: Vec3, step_height: f32) -> bool {
-    let delta = slot - feet;
-    // Ground contact can leave feet above the slot, so the goal radius is planar.
-    delta.xz().length_squared() <= (2. * 0.0254_f32).powi(2) && delta.y.abs() <= step_height
 }
 fn nearby_landing(
     query: &SpatialQuery,
@@ -3587,29 +3293,6 @@ fn fallback_gibs_remove_only_the_selected_lower_legs() {
             assert_eq!(scale, if removed { Vec3::ZERO } else { Vec3::ONE });
         }
     }
-}
-
-#[test]
-fn empty_taunt_list_does_not_claim_a_window_action() {
-    let mut window = crate::test_support::GAME.content.barriers[0].clone();
-    window.taunt = Some(std::sync::Arc::new(crate::barriers::BarrierActorAction {
-        frequency: 100,
-        range: 0.,
-        clips: vec![],
-    }));
-    let mut zombie = Zombie::new(
-        Vec3::ZERO,
-        ContentId("enemy.zombie".into()),
-        crate::rounds::Gait::Walk,
-    );
-    let mut session = crate::gameplay::Session::default();
-    let mut expected = session.clone();
-    expected.random();
-    expected.random();
-    assert!(!zombie.barrier_behavior(&window, None, None, &Transform::IDENTITY, &mut session));
-    assert_eq!(session.seed, expected.seed);
-    assert_eq!(zombie.action, EnemyAnimation::Idle);
-    assert!(!zombie.scripted_motion());
 }
 
 #[test]
