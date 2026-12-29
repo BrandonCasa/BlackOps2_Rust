@@ -8,13 +8,14 @@ use std::time::Duration;
 // Presentation and the purchase prompt must use the same local generator.
 // Sandbox boxes have no linked generator and are immediately usable.
 pub(super) fn powered(index: usize, game: &GameDefinition, generators: &Generators) -> bool {
-    game.stations.is_some() || BOX_GENERATORS.get(index).is_none_or(|number| {
-        game.content
-            .generators
-            .iter()
-            .find(|g| g.number as u32 == *number)
-            .is_some_and(|g| generators.powered(&g.id))
-    })
+    game.stations.is_some()
+        || BOX_GENERATORS.get(index).is_none_or(|number| {
+            game.content
+                .generators
+                .iter()
+                .find(|g| g.number as u32 == *number)
+                .is_some_and(|g| generators.powered(&g.id))
+        })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

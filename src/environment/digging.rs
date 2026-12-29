@@ -135,7 +135,10 @@ impl Plugin for DiggingPlugin {
                     .after(super::weather::tick)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 interact
@@ -538,10 +541,22 @@ fn select_interaction(
             _ => pose.translation,
         };
 
-        let reach = if matches!(target, DigTarget::Shovel(_)) { 1.6256 } else { 2.54 };
-        let min_dot = if matches!(target, DigTarget::Hidden(_)) { -1. } else { 0.85 };
+        let reach = if matches!(target, DigTarget::Shovel(_)) {
+            1.6256
+        } else {
+            2.54
+        };
+        let min_dot = if matches!(target, DigTarget::Hidden(_)) {
+            -1.
+        } else {
+            0.85
+        };
         if let Some(score) = search.visible(&spatial, point, reach, min_dot, 0.12) {
-            search.offer(entity, score, matches!(target, DigTarget::Mound(_)) && !digger.shovel);
+            search.offer(
+                entity,
+                score,
+                matches!(target, DigTarget::Mound(_)) && !digger.shovel,
+            );
         }
     }
 }
@@ -612,7 +627,9 @@ fn interact(
     if health.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, target, pose, _, _, provenance)) = focus.target.and_then(|e| targets.get(e).ok()) else {
+    let Some((entity, target, pose, _, _, provenance)) =
+        focus.target.and_then(|e| targets.get(e).ok())
+    else {
         return;
     };
     let position = pose.translation;

@@ -54,15 +54,20 @@ impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
     }
 
     fn modify_contacts(&self, pair: &mut ContactPair, _: &mut Commands) -> bool {
-        let (Ok(a), Ok(b)) = (self.parts.get(pair.collider1), self.parts.get(pair.collider2)) else {
+        let (Ok(a), Ok(b)) = (
+            self.parts.get(pair.collider1),
+            self.parts.get(pair.collider2),
+        ) else {
             return true;
         };
         let (Some(first), Some(second)) = (a.bone, b.bone) else {
             return true;
         };
         if a.owner == b.owner {
-            let (Ok(a), Ok(b)) = (self.limbs.get(pair.collider1), self.limbs.get(pair.collider2))
-            else {
+            let (Ok(a), Ok(b)) = (
+                self.limbs.get(pair.collider1),
+                self.limbs.get(pair.collider2),
+            ) else {
                 return true;
             };
             let siblings = first.parent.is_some() && first.parent == second.parent;

@@ -161,7 +161,10 @@ impl Plugin for RitualPlugin {
                     in_state(GameState::StartingSession).or_else(in_state(GameState::Playing)),
                 ),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 claim

@@ -169,7 +169,10 @@ impl Plugin for StaffPuzzlePlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 relay
@@ -343,7 +346,6 @@ fn select_interaction(
         }
     }
 }
-
 
 #[derive(Component)]
 struct WindRing {

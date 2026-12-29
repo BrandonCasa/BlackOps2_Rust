@@ -485,7 +485,10 @@ fn control(world: &mut World) {
         return;
     }
     let state = *world.resource::<State<GameState>>().get();
-    if world.resource_mut::<Controller>().runner_expired(state, Instant::now()) {
+    if world
+        .resource_mut::<Controller>()
+        .runner_expired(state, Instant::now())
+    {
         fail(world, "Runner heartbeat expired".into());
     }
     while let Some(request) = world.resource_mut::<Controller>().controls.pop_front() {

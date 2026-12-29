@@ -70,8 +70,10 @@ pub(crate) fn part_glow(commands: &mut Commands, entity: Entity, id: &str) {
     };
     if matches!(
         (recipe, piece),
-        ("elemental_staff_water", "upper_staff" | "middle_staff" | "lower_staff")
-            | ("elemental_staff_fire", "middle_staff" | "lower_staff")
+        (
+            "elemental_staff_water",
+            "upper_staff" | "middle_staff" | "lower_staff"
+        ) | ("elemental_staff_fire", "middle_staff" | "lower_staff")
     ) {
         commands.entity(entity).insert(LoosePart);
     }
@@ -264,7 +266,10 @@ impl Plugin for StaffUpgradePlugin {
                     .after(progress)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 interact
@@ -922,7 +927,9 @@ fn select_interaction(
                 Target::Charger(i) => {
                     !state.unlocked[*i]
                         || !state.inserted[*i]
-                            && !inventory.active().is_some_and(|w| w.definition.0 == state.weapon(*i))
+                            && !inventory
+                                .active()
+                                .is_some_and(|w| w.definition.0 == state.weapon(*i))
                 }
             };
             search.offer(entity, score, fallback);
@@ -951,9 +958,7 @@ pub(crate) fn interact(
     if !input.use_held {
         state.latched = false;
     }
-    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
-        players.single_mut()
-    else {
+    let Ok((_, _, _, health, mut inventory, drinking, reservation)) = players.single_mut() else {
         return;
     };
     if health.state() != LifeState::Standing {

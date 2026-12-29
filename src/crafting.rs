@@ -245,7 +245,10 @@ impl Plugin for CraftingPlugin {
                     .chain()
                     .in_set(crate::session::SessionSetup::World),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 (interact, bind_parts, craft_audio)
@@ -438,8 +441,11 @@ fn select_interaction(
                     continue;
                 }
                 if equipment.owned.contains(recipe)
-                    || recipe == DRONE && crafting.crafted.contains(recipe)
-                        && (deployment.drone_disabled || deployment.drone.is_some() || deployment.drone_cooldown > 0.)
+                    || recipe == DRONE
+                        && crafting.crafted.contains(recipe)
+                        && (deployment.drone_disabled
+                            || deployment.drone.is_some()
+                            || deployment.drone_cooldown > 0.)
                 {
                     continue;
                 }

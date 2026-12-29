@@ -108,7 +108,10 @@ impl Plugin for TabletPlugin {
                     .after(crate::damage::reward_deaths)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 interact
@@ -376,17 +379,8 @@ pub(crate) fn interact(
     if !input.use_held {
         latch.held = false;
     }
-    let Ok((
-        owner,
-        _,
-        _,
-        health,
-        inventory,
-        mut tablet,
-        mut tactical,
-        drinking,
-        reservation,
-    )) = players.single_mut()
+    let Ok((owner, _, _, health, inventory, mut tablet, mut tactical, drinking, reservation)) =
+        players.single_mut()
     else {
         return;
     };

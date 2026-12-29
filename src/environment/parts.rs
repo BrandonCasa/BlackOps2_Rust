@@ -1,7 +1,7 @@
-use crate::origins::{ContentId};
+use crate::origins::ContentId;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Deserialize)]
 pub struct PartDefinition {
@@ -11,8 +11,6 @@ pub struct PartDefinition {
     pub dig_zone: Option<String>,
     pub initial_misses: u32,
 }
-
-
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

@@ -390,7 +390,9 @@ pub(crate) fn resolve(
             && let Some((damage, burn)) = crate::combat_effects::staff_fire_damage(id, base_amount)
         {
             impact.amount = damage;
-            if panzer.is_none() && let Some(wounds) = wounds.as_mut() {
+            if panzer.is_none()
+                && let Some(wounds) = wounds.as_mut()
+            {
                 let current = health.current().unwrap_or(0);
                 if id.0.contains("upgraded")
                     && base_amount > 1

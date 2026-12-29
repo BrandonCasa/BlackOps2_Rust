@@ -70,7 +70,10 @@ impl Plugin for RecoveryPlugin {
                     .after(crate::damage::reward_deaths)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 restricted_visibility
@@ -177,7 +180,10 @@ fn movement(
             &Vitality,
             Option<&mut PilotLanding>,
         ),
-        (Without<Plane>, Without<crate::cheats::physics::LivingRagdoll>),
+        (
+            Without<Plane>,
+            Without<crate::cheats::physics::LivingRagdoll>,
+        ),
     >,
 ) {
     for (mut plane, mut pose) in &mut planes {

@@ -176,7 +176,10 @@ impl Plugin for MainQuestPlugin {
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 (buttons, interact)
@@ -683,9 +686,7 @@ pub(crate) fn interact(
     if !quest.enabled {
         return;
     }
-    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
-        players.single_mut()
-    else {
+    let Ok((_, _, _, health, mut inventory, drinking, reservation)) = players.single_mut() else {
         return;
     };
     if health.state() != LifeState::Standing {
