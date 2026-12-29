@@ -173,24 +173,18 @@ mod tests {
     fn authored_ui_renders_and_matches_catalogs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("gameplay/origins");
         let mut paths = BTreeSet::from([root.join("ui/mtl_t6_attach_rfo_reticle.svg")]);
-        for file in ["game.json", "weapons.json"] {
-            let catalog: serde_json::Value =
-                serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap();
-            let entries = catalog.get("content").unwrap_or(&catalog)["ui_assets"]
-                .as_array()
-                .unwrap();
-            for entry in entries {
-                let path = entry["path"].as_str().unwrap();
-                match entry["id"].as_str().unwrap() {
-                    "ui.hud_homing_beacon" => assert_eq!(path, "ui/hud_homing_beacon.svg"),
-                    "ui.menu_zm_map_tomb" | "ui.loadscreen_zombie_le_tombeau" => {
-                        assert!(path.ends_with(".ktx2"))
-                    }
-                    _ => {}
+        use crate::test_support::{ARSENAL, GAME};
+        for entry in GAME.content.ui_assets.iter().chain(&ARSENAL.ui_assets) {
+            let path = entry.path.as_str();
+            match entry.id.0.as_str() {
+                "ui.hud_homing_beacon" => assert_eq!(path, "ui/hud_homing_beacon.svg"),
+                "ui.menu_zm_map_tomb" | "ui.loadscreen_zombie_le_tombeau" => {
+                    assert!(path.ends_with(".ktx2"))
                 }
-                if path.ends_with(".svg") {
-                    paths.insert(root.join(path));
-                }
+                _ => {}
+            }
+            if path.ends_with(".svg") {
+                paths.insert(root.join(path));
             }
         }
         for entry in fs::read_dir(root.join("ui")).unwrap() {

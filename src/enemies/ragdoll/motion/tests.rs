@@ -137,6 +137,14 @@ fn measure(enabled: bool, hz: usize) -> f32 {
                 .before(SolverSystems::Restitution),
         )
         .add_systems(PostUpdate, tick.after(PhysicsSystems::Writeback));
+    // Two limbs run through thousands of solver steps. Dispatching each
+    // step to the task pool costs more than solving this tiny island.
+    let serial = |schedule: &mut Schedule| {
+        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    };
+    app.edit_schedule(PhysicsSchedule, serial)
+        .edit_schedule(SubstepSchedule, serial)
+        .edit_schedule(PostUpdate, serial);
     app.finish();
     let world = app.world_mut();
     world.spawn((
