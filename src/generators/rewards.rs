@@ -467,9 +467,7 @@ fn tick(
     }
 }
 fn select_interaction(
-    search: Res<crate::interactions::InteractionSearch>,
-    game: Res<GameDefinition>,
-    spatial: SpatialQuery,
+    triggers: crate::interactions::TriggerSearch,
     rewards: Res<CaptureRewards>,
     players: Query<(
         Entity,
@@ -482,13 +480,6 @@ fn select_interaction(
         &crate::weapons::WeaponInventory,
         &crate::equipment::GrenadeInventory,
         &crate::equipment::TacticalInventory,
-    )>,
-    triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
     )>,
 ) {
     let Ok((owner, _, pose, health, mode, reservation, drinking, weapons, grenades, tactical)) =
@@ -509,8 +500,9 @@ fn select_interaction(
     {
         return;
     }
+    let search = &triggers.search;
     for kind in KINDS {
-        let Some(profile) = profile(&game, kind) else {
+        let Some(profile) = profile(&triggers.game, kind) else {
             continue;
         };
         let rewards = match kind {
@@ -532,32 +524,16 @@ fn select_interaction(
         }
         let eye = search.eye;
         let score = if let Some(id) = profile.source_trigger {
-            let Some((e, _, shape, pose, state)) =
-                triggers.iter().find(|(_, t, _, _, _)| t.0 == id)
-            else {
-                continue;
-            };
-            crate::environment::support::use_candidate(
-                e,
-                shape,
-                pose,
-                state,
-                &spatial,
-                [owner],
-                mode.0,
-                eye,
-                search.forward,
-                crate::environment::support::UseAim::Center,
-                game.tuning.use_radius,
-            )
+            triggers.center(id, mode.0).map(|(_, score)| score)
         } else {
             let point = church_use_point(eye);
             let delta = point - eye;
             let distance = delta.length();
             (mode.0 == 0
-                && distance <= game.tuning.use_radius
+                && distance <= triggers.game.tuning.use_radius
                 && Dir3::new(delta).is_ok_and(|direction| {
-                    spatial
+                    triggers
+                        .spatial
                         .cast_ray(
                             eye,
                             direction,

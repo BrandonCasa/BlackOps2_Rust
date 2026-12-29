@@ -1,7 +1,7 @@
 use crate::{
     GameState,
     assets::GameDefinition,
-    environment::support::UseAim,
+    environment::triggers::{TriggerDefinition, TriggerEntities, TriggerSites},
     gameplay::{GameStep, Session, SessionEntity},
     input::GameInput,
     life::{LifeState, Vitality},
@@ -29,6 +29,16 @@ pub struct InteractionFocus {
     pub accepted: u32,
 }
 impl InteractionFocus {
+    pub(crate) fn trigger<'a>(
+        &self,
+        game: &'a GameDefinition,
+        sites: &TriggerSites,
+    ) -> Option<(Entity, &'a TriggerDefinition)> {
+        let (entity, trigger, _, _, state) = sites.get(self.target?).ok()?;
+        state.enabled.then_some(())?;
+        Some((entity, game.environment.trigger(&trigger.0)?))
+    }
+
     fn cancel(&mut self) {
         self.target = None;
         self.native_trigger = None;
@@ -112,10 +122,7 @@ impl InteractionSearch {
 
     pub fn score(&self, point: Vec3) -> f32 {
         let delta = point - self.eye;
-        crate::environment::support::use_score(
-            delta.length(),
-            self.forward.dot(delta.normalize_or_zero()),
-        )
+        use_score(delta.length(), self.forward.dot(delta.normalize_or_zero()))
     }
 
     pub fn visible(
@@ -146,7 +153,89 @@ impl InteractionSearch {
         {
             return None;
         }
-        Some(crate::environment::support::use_score(distance, alignment))
+        Some(use_score(distance, alignment))
+    }
+}
+
+fn use_score(distance: f32, alignment: f32) -> f32 {
+    distance / 0.0254 + (1. - alignment) * 256.
+}
+
+enum UseAim {
+    Center,
+    LookAt,
+    Door,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct TriggerSearch<'w, 's> {
+    pub search: Res<'w, InteractionSearch>,
+    pub game: Res<'w, GameDefinition>,
+    pub spatial: SpatialQuery<'w, 's>,
+    ids: Res<'w, TriggerEntities>,
+    sites: TriggerSites<'w, 's>,
+    modes: Query<'w, 's, &'static crate::access::TriggerClientMode>,
+}
+
+impl TriggerSearch<'_, '_> {
+    pub fn offer(&self, fallback: bool, accepts: impl Fn(&TriggerDefinition) -> bool) {
+        let Ok(mode) = self.modes.get(self.search.owner) else {
+            return;
+        };
+        for source in &self.game.environment.triggers {
+            if accepts(source)
+                && let Some((target, score)) = self.center(&source.id, mode.0)
+            {
+                self.search.offer(target, score, fallback);
+            }
+        }
+    }
+
+    pub fn center(&self, id: &str, mode: i32) -> Option<(Entity, f32)> {
+        self.candidate(id, mode, UseAim::Center, [self.search.owner])
+    }
+    fn candidate(
+        &self,
+        id: &str,
+        client_mode: i32,
+        aim: UseAim,
+        excluded: impl IntoIterator<Item = Entity>,
+    ) -> Option<(Entity, f32)> {
+        let (target, _, shape, pose, state) = self.sites.get(self.ids.get(id)?).ok()?;
+        let eye = self.search.eye;
+        if client_mode == 7 || !state.accepts_use(client_mode) {
+            return None;
+        }
+        let bounds = shape.aabb(pose.translation, pose.rotation, 0.);
+        let mut point = bounds.center();
+        if matches!(aim, UseAim::Door) {
+            point.y = eye.y.clamp(bounds.min.y, bounds.max.y);
+        }
+        let delta = point - eye;
+        let distance = delta.length();
+        if distance > self.game.tuning.use_radius {
+            return None;
+        }
+        let direction = Dir3::new(delta).ok();
+        let alignment = direction.map_or(1., |direction| self.search.forward.dot(*direction));
+        if matches!(aim, UseAim::LookAt) && alignment < 0.76 {
+            return None;
+        }
+        if let Some(direction) = direction
+            && self
+                .spatial
+                .cast_ray(
+                    eye,
+                    direction,
+                    distance,
+                    true,
+                    &crate::environment::solids(excluded.into_iter().chain([target])),
+                )
+                .is_some()
+        {
+            return None;
+        }
+        Some((target, use_score(distance, alignment)))
     }
 }
 
@@ -451,9 +540,7 @@ pub(crate) fn perk_use_point(transform: &Transform) -> Vec3 {
 }
 
 fn select_interaction(
-    search: Res<InteractionSearch>,
-    definition: Res<GameDefinition>,
-    query: SpatialQuery,
+    triggers: TriggerSearch,
     targets: Query<
         (Entity, &Usable, &Transform),
         (Without<Player>, Without<crate::maps::Inaccessible>),
@@ -469,14 +556,8 @@ fn select_interaction(
     repair_triggers: Query<&crate::barriers::BarrierRepairTrigger>,
     door_blockers: Query<(Entity, &crate::access::DoorBlocker)>,
     generators: Res<crate::generators::Generators>,
-    native_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
 ) {
+    let (search, definition, query) = (&triggers.search, &triggers.game, &triggers.spatial);
     let player_entity = search.owner;
     let Ok((body, shape, perks, mode)) = players.get(player_entity) else {
         return;
@@ -525,40 +606,20 @@ fn select_interaction(
         if source.source_trigger.is_some()
             || matches!(source.action, InteractionAction::Door { .. })
         {
-            for (trigger, native, shape, pose, state) in &native_triggers {
-                if !source.source_trigger.as_ref().map_or_else(
-                    || usable.door_triggers.contains(&native.0),
-                    |id| *id == native.0,
-                ) {
-                    continue;
-                }
+            for id in source.source_trigger.iter().chain(&usable.door_triggers) {
                 let excluded = search.sight.excluded_entities.iter().copied().chain(
                     door_blockers.iter().filter_map(|(e, blocker)| {
                         matches!(&source.action, InteractionAction::Door { connection, .. } if blocker.0 == *connection)
                             .then_some(e)
                     }),
                 );
-                if let Some(score) = crate::environment::support::use_candidate(
-                    trigger,
-                    shape,
-                    pose,
-                    state,
-                    &query,
-                    excluded,
-                    mode.0,
-                    origin,
-                    forward,
-                    match source.action {
-                        InteractionAction::Door { .. } => UseAim::Door,
-                        InteractionAction::Generator { .. } => UseAim::LookAt,
-                        _ => UseAim::Center,
-                    },
-                    definition.tuning.use_radius,
-                ) {
+                let aim = match source.action {
+                    InteractionAction::Door { .. } => UseAim::Door,
+                    InteractionAction::Generator { .. } => UseAim::LookAt,
+                    _ => UseAim::Center,
+                };
+                if let Some((trigger, score)) = triggers.candidate(id, mode.0, aim, excluded) {
                     search.submit(entity, score, source.hidden_prompt, Some(trigger));
-                }
-                if source.source_trigger.is_some() {
-                    break;
                 }
             }
             continue;
@@ -575,7 +636,7 @@ fn select_interaction(
             InteractionAction::Perk { .. } => perk_use_point(transform),
             _ => transform.translation,
         };
-        if let Some(score) = search.visible(&query, endpoint, source.reach, 0.85, 0.12) {
+        if let Some(score) = search.visible(query, endpoint, source.reach, 0.85, 0.12) {
             search.offer(entity, score, source.hidden_prompt);
         } else if matches!(source.action, InteractionAction::Perk { .. })
             && origin.distance_squared(endpoint) <= source.reach.powi(2)
@@ -586,7 +647,7 @@ fn select_interaction(
         {
             // Up close the button can be below the view while the player
             // is looking directly at the front of the machine.
-            let score = crate::environment::support::use_score(hit.distance, 1.);
+            let score = use_score(hit.distance, 1.);
             search.offer(entity, score, source.hidden_prompt);
         }
     }
@@ -619,13 +680,7 @@ pub(crate) fn interact(
     mut barriers: ResMut<crate::barriers::Barriers>,
     mut generators: ResMut<crate::generators::Generators>,
     (native_triggers, mut trigger_queue, mut native_flags, power): (
-        Query<(
-            Entity,
-            &crate::environment::triggers::MapTrigger,
-            &Collider,
-            &Transform,
-            &crate::environment::triggers::TriggerState,
-        )>,
+        crate::environment::triggers::TriggerSites,
         ResMut<crate::environment::triggers::TriggerQueue>,
         MessageWriter<crate::access::ZoneFlagSet>,
         Option<Res<crate::maps::Power>>,
@@ -811,9 +866,12 @@ pub(crate) fn interact(
                 }
                 if let Some(target) = source.source.get("target") {
                     for (trigger, native, _, _, state) in &native_triggers {
-                        if definition.environment.triggers.iter().any(|source| {
-                            source.id == native.0 && source.source.get("target") == Some(target)
-                        }) {
+                        if definition
+                            .environment
+                            .trigger(&native.0)
+                            .and_then(|source| source.source.get("target"))
+                            == Some(target)
+                        {
                             if debris && trigger != native_trigger {
                                 commands.entity(trigger).despawn();
                             } else {

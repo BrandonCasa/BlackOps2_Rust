@@ -1,5 +1,4 @@
 use super::VolumeDefinition;
-use crate::player::Player;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -103,17 +102,6 @@ pub struct MapBrush {
     pub id: String,
     pub visual_meshes: usize,
 }
-pub type BrushSites<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static MapBrush,
-        &'static GlobalTransform,
-        Option<&'static Collider>,
-    ),
-    Without<Player>,
->;
 
 pub(crate) fn bind(
     commands: &mut Commands,

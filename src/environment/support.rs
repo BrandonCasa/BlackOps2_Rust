@@ -221,67 +221,6 @@ pub(crate) fn trigger_hits(
         })
 }
 
-pub enum UseAim {
-    Center,
-    LookAt,
-    Door,
-}
-
-pub fn use_candidate(
-    target: Entity,
-    shape: &Collider,
-    pose: &Transform,
-    state: &super::triggers::TriggerState,
-    spatial: &SpatialQuery,
-    excluded: impl IntoIterator<Item = Entity>,
-    client_mode: i32,
-    eye: Vec3,
-    forward: Vec3,
-    aim: UseAim,
-    use_radius: f32,
-) -> Option<f32> {
-    let actor = super::triggers::TriggerActor {
-        contact_mask: 0x200000,
-        ..default()
-    };
-    if client_mode == 7 || !state.accepts_actor(&actor, Some(client_mode)) {
-        return None;
-    }
-    let bounds = shape.aabb(pose.translation, pose.rotation, 0.);
-    let mut point = bounds.center();
-    if matches!(aim, UseAim::Door) {
-        point.y = eye.y.clamp(bounds.min.y, bounds.max.y);
-    }
-    let delta = point - eye;
-    let distance = delta.length();
-    if distance > use_radius {
-        return None;
-    }
-    let direction = Dir3::new(delta).ok();
-    let alignment = direction.map_or(1., |direction| forward.dot(*direction));
-    if matches!(aim, UseAim::LookAt) && alignment < 0.76 {
-        return None;
-    }
-    if let Some(direction) = direction
-        && spatial
-            .cast_ray(
-                eye,
-                direction,
-                distance,
-                true,
-                &super::solids(excluded.into_iter().chain([target])),
-            )
-            .is_some()
-    {
-        return None;
-    }
-    Some(use_score(distance, alignment))
-}
-
-pub(crate) fn use_score(distance: f32, alignment: f32) -> f32 {
-    distance / 0.0254 + (1. - alignment) * 256.
-}
-
 #[derive(Clone, Component, Debug)]
 pub enum DamageEmitter {
     Robot(String),

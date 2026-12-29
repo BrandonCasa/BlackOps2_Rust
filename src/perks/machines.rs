@@ -153,15 +153,15 @@ pub(super) fn update(
         ),
         With<Player>,
     >,
+    ids: Res<crate::environment::triggers::TriggerEntities>,
     mut triggers: Query<
+        &mut crate::environment::triggers::TriggerState,
         (
-            Entity,
-            &crate::environment::triggers::MapTrigger,
-            &Collider,
-            &Transform,
-            &mut crate::environment::triggers::TriggerState,
+            With<crate::environment::triggers::MapTrigger>,
+            With<Collider>,
+            With<Transform>,
+            Without<Player>,
         ),
-        Without<Player>,
     >,
 ) {
     let Some((owner, player_pose, player_shape, health, inventory, client_mode)) =
@@ -199,12 +199,11 @@ pub(super) fn update(
         {
             machine.expiry = Some(0.);
             commands.entity(entity).remove::<Usable>();
-            if let Some(id) = usable.and_then(|u| u.source.source_trigger.as_ref()) {
-                for (_, native, _, _, mut state) in &mut triggers {
-                    if native.0 == *id {
-                        state.enabled = false;
-                    }
-                }
+            if let Some(id) = usable.and_then(|u| u.source.source_trigger.as_deref())
+                && let Some(trigger) = ids.get(id)
+                && let Ok(mut state) = triggers.get_mut(trigger)
+            {
+                state.enabled = false;
             }
         }
         let exhausted = machine.expiry.is_some();
@@ -353,26 +352,19 @@ pub(super) fn update(
         if machine.bump_clock <= 0.
             && let Some(bump) = &perk.bump_trigger
         {
-            let inside = triggers
-                .iter()
-                .find(|(_, native, _, _, _)| native.0 == *bump)
-                .is_some_and(|(trigger, _, _, _, state)| {
-                    let actor = crate::environment::triggers::TriggerActor {
-                        contact_mask: 0x200000,
-                        ..default()
-                    };
-                    state.accepts_actor(&actor, Some(client_mode.0))
-                        && crate::environment::any_overlap(
-                            &spatial,
-                            player_shape,
-                            player_pose.translation,
-                            player_pose.rotation,
-                            &SpatialQueryFilter::from_mask(
-                                crate::environment::triggers::TRIGGER_LAYER,
-                            ),
-                            |hit| hit == trigger,
-                        )
-                });
+            let inside = ids.get(bump).is_some_and(|trigger| {
+                triggers
+                    .get(trigger)
+                    .is_ok_and(|state| state.accepts_use(client_mode.0))
+                    && crate::environment::any_overlap(
+                        &spatial,
+                        player_shape,
+                        player_pose.translation,
+                        player_pose.rotation,
+                        &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
+                        |hit| hit == trigger,
+                    )
+            });
             if inside && !machine.bump_inside {
                 crate::audio::emit(
                     &mut commands,

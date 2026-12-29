@@ -987,51 +987,14 @@ fn tank_call(
 }
 
 fn select_interaction(
-    search: Res<crate::interactions::InteractionSearch>,
-    spatial: SpatialQuery,
-    game: Res<GameDefinition>,
+    triggers: crate::interactions::TriggerSearch,
     tank: Res<Tank>,
     bodies: Query<Entity, With<TankBody>>,
-    source_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
-    client_modes: Query<&crate::access::TriggerClientMode>,
 ) {
-    let owner = search.owner;
-    let Ok(mode) = client_modes.get(owner) else {
-        return;
-    };
-    if bodies.single().is_err() {
-        return;
-    }
-    for source in &game.environment.triggers {
-        if tank_call(source, &tank).is_none() {
-            continue;
-        }
-        let Some((entity, _, shape, pose, state)) =
-            source_triggers.iter().find(|(_, trigger, _, _, _)| trigger.0 == source.id)
-        else {
-            continue;
-        };
-        if let Some(score) = crate::environment::support::use_candidate(
-            entity,
-            shape,
-            pose,
-            state,
-            &spatial,
-            [owner],
-            mode.0,
-            search.eye,
-            search.forward,
-            crate::environment::support::UseAim::Center,
-            game.tuning.use_radius,
-        ) {
-            search.offer(entity, score, tank.phase != TankPhase::Ready);
-        }
+    if bodies.single().is_ok() {
+        triggers.offer(tank.phase != TankPhase::Ready, |source| {
+            tank_call(source, &tank).is_some()
+        });
     }
 }
 
@@ -1042,13 +1005,7 @@ pub(crate) fn interact(
     game: Res<GameDefinition>,
     mut tank: ResMut<Tank>,
     bodies: Query<Entity, With<TankBody>>,
-    source_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    source_triggers: crate::environment::triggers::TriggerSites,
     mut trigger_queue: ResMut<crate::environment::triggers::TriggerQueue>,
     players: Query<(
         Entity,
@@ -1078,15 +1035,10 @@ pub(crate) fn interact(
     let Ok(body) = bodies.single() else {
         return;
     };
-    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok())
-    else {
+    let Some((entity, source)) = focus.trigger(&game, &source_triggers) else {
         return;
     };
-    let Some(called) = game
-        .environment
-        .trigger(&trigger.0)
-        .and_then(|source| tank_call(source, &tank))
-    else {
+    let Some(called) = tank_call(source, &tank) else {
         return;
     };
     let price = if tank.free_next && !called { 0 } else { 500 };

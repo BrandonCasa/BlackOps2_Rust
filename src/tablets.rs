@@ -344,53 +344,10 @@ fn tablet_target(
     }
 }
 
-fn select_interaction(
-    search: Res<crate::interactions::InteractionSearch>,
-    spatial: SpatialQuery,
-    game: Res<crate::assets::GameDefinition>,
-    players: Query<&Tablet>,
-    source_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
-    client_modes: Query<&crate::access::TriggerClientMode>,
-) {
-    let owner = search.owner;
-    let Ok(mode) = client_modes.get(owner) else {
-        return;
-    };
-    let Ok(tablet) = players.get(owner) else {
-        return;
-    };
-    for source in &game.environment.triggers {
-        if tablet_target(source, tablet).is_none() {
-            continue;
-        }
-        let Some((entity, _, shape, pose, state)) =
-            source_triggers.iter().find(|(_, trigger, _, _, _)| trigger.0 == source.id)
-        else {
-            continue;
-        };
-        if let Some(score) = crate::environment::support::use_candidate(
-            entity,
-            shape,
-            pose,
-            state,
-            &spatial,
-            [owner],
-            mode.0,
-            search.eye,
-            search.forward,
-            crate::environment::support::UseAim::Center,
-            game.tuning.use_radius,
-        ) {
-            let pending = matches!(tablet.stage, 2 | 5)
-                || tablet.stage == 6 && tablet.beacon.is_none();
-            search.offer(entity, score, pending);
-        }
+fn select_interaction(triggers: crate::interactions::TriggerSearch, players: Query<&Tablet>) {
+    if let Ok(tablet) = players.get(triggers.search.owner) {
+        let pending = matches!(tablet.stage, 2 | 5) || tablet.stage == 6 && tablet.beacon.is_none();
+        triggers.offer(pending, |source| tablet_target(source, tablet).is_some());
     }
 }
 
@@ -402,13 +359,7 @@ pub(crate) fn interact(
     mut focus: ResMut<InteractionFocus>,
     game: Res<crate::assets::GameDefinition>,
     mut progress: ResMut<TabletProgress>,
-    source_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
+    source_triggers: crate::environment::triggers::TriggerSites,
     mut trigger_queue: ResMut<crate::environment::triggers::TriggerQueue>,
     mut players: Query<(
         Entity,
@@ -442,15 +393,10 @@ pub(crate) fn interact(
     if tablet.stage == 7 || health.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok())
-    else {
+    let Some((entity, source)) = focus.trigger(&game, &source_triggers) else {
         return;
     };
-    let Some(target) = game
-        .environment
-        .trigger(&trigger.0)
-        .and_then(|source| tablet_target(source, &tablet))
-    else {
+    let Some(target) = tablet_target(source, &tablet) else {
         return;
     };
     let action = match (target, tablet.stage) {

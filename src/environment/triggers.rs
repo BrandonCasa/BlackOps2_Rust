@@ -308,6 +308,7 @@ pub(super) fn spawn(
     if !existing.is_empty() {
         return;
     }
+    let mut ids = TriggerEntities::default();
     for trigger in &game.environment.triggers {
         if trigger
             .source
@@ -325,6 +326,7 @@ pub(super) fn spawn(
             continue;
         }
         if let Some(mut entity) = trigger.spawn(&mut commands) {
+            ids.0.entry(trigger.id.clone()).or_insert(entity.id());
             entity.insert(Name::new(trigger.id.clone()));
             if let Some(owner) = game
                 .environment
@@ -341,6 +343,18 @@ pub(super) fn spawn(
                 entity.insert(boundary);
             }
         }
+    }
+    commands.insert_resource(ids);
+}
+
+/// Authored IDs are stable within one session. Consumers still query the
+/// entity, since individual triggers can be consumed or detached from the map.
+#[derive(Resource, Default)]
+pub(crate) struct TriggerEntities(std::collections::HashMap<String, Entity>);
+
+impl TriggerEntities {
+    pub fn get(&self, id: &str) -> Option<Entity> {
+        self.0.get(id).copied()
     }
 }
 
@@ -377,8 +391,17 @@ fn ambient_rooms_spawn_as_passive_sensors_for_weather_and_reverb() {
     assert!(rooms.is_empty(), "missing ambient rooms: {rooms:?}");
 }
 
-pub type TriggerSites<'w, 's> =
-    Query<'w, 's, (Entity, &'static MapTrigger, &'static Transform), Without<Player>>;
+pub(crate) type TriggerSites<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static MapTrigger,
+        &'static Collider,
+        &'static Transform,
+        &'static TriggerState,
+    ),
+>;
 
 #[derive(Component, Clone, Debug)]
 pub struct TriggerActor {
@@ -494,6 +517,15 @@ impl TriggerState {
             look_at: class == "trigger_lookat",
             delete_on_activation: automatic && spawnflags & 0x40 != 0,
         }
+    }
+    pub(crate) fn accepts_use(&self, mode: i32) -> bool {
+        self.accepts_actor(
+            &TriggerActor {
+                contact_mask: 0x200000,
+                ..default()
+            },
+            Some(mode),
+        )
     }
     pub fn accepts_player(&self, mode: i32) -> bool {
         self.accepts_actor(&TriggerActor::default(), Some(mode))
@@ -791,7 +823,8 @@ pub(super) fn dispatch(world: &mut World) {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.init_resource::<ListenerContacts>()
+    app.init_resource::<TriggerEntities>()
+        .init_resource::<ListenerContacts>()
         .add_systems(
             FixedUpdate,
             scan_listener
@@ -823,6 +856,7 @@ pub(super) fn register(app: &mut App) {
 
 pub(crate) fn reset(world: &mut World) {
     world.insert_resource(TriggerQueue::default());
+    world.insert_resource(TriggerEntities::default());
 }
 
 #[test]
@@ -872,4 +906,56 @@ fn malformed_faces_are_rejected_before_physics_and_debug_sampling() {
         trigger.shape = TriggerShape::Cylinder { radius, height: 1. };
         assert!(trigger.collider().is_none());
     }
+}
+
+#[test]
+fn named_interactions_require_a_live_enabled_trigger_in_the_current_session() {
+    use crate::{
+        interactions::{InteractionSearch, TriggerSearch},
+        test_support::{GAME, fixed_physics_app},
+    };
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = fixed_physics_app();
+    app.init_resource::<InteractionSearch>()
+        .insert_resource(GAME.clone())
+        .add_systems(Startup, spawn);
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let id = &GAME
+        .environment
+        .triggers
+        .iter()
+        .find(|trigger| {
+            trigger
+                .source
+                .get("classname")
+                .is_some_and(|name| name == "trigger_use")
+        })
+        .unwrap()
+        .id;
+    let target = world.resource::<TriggerEntities>().get(id).unwrap();
+    let pose = world.get::<Transform>(target).unwrap();
+    let center = world
+        .get::<Collider>(target)
+        .unwrap()
+        .aabb(pose.translation, pose.rotation, 0.)
+        .center();
+    world.resource_mut::<InteractionSearch>().eye = center;
+    let score = |world: &mut World, mode| {
+        world
+            .run_system_once(move |search: TriggerSearch| search.center(id, mode).map(|(e, _)| e))
+            .unwrap()
+    };
+
+    assert_eq!(score(world, 0), Some(target));
+    assert_eq!(score(world, 7), None);
+    world.get_mut::<TriggerState>(target).unwrap().enabled = false;
+    assert_eq!(score(world, 0), None);
+    world.get_mut::<TriggerState>(target).unwrap().enabled = true;
+    world.despawn(target);
+    assert_eq!(score(world, 0), None);
+    reset(world);
+    assert!(world.resource::<TriggerEntities>().get(id).is_none());
 }
