@@ -15,6 +15,8 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 mod animation;
+mod flames;
+use flames::{Flames, burning};
 mod source;
 mod volumes;
 pub(crate) use volumes::FlameVolume;
@@ -242,13 +244,6 @@ pub fn queue_nuke(commands: &mut Commands, target: Entity, attacker: Entity, del
         },
     ));
 }
-#[derive(Component)]
-struct FlameIgnited {
-    remaining: f32,
-    pulse: f32,
-    sound: Entity,
-}
-
 fn claw_hits(
     mut hits: MessageReader<crate::environment::support::EnvironmentalHit>,
     triggers: Query<(&ClawTrigger, &crate::environment::triggers::TriggerState)>,
@@ -757,19 +752,7 @@ fn behavior(
         Query<&GlobalTransform>,
     ),
     mut released: MessageWriter<PanzerClawReleased>,
-    (mut ignitable, flame_volumes): (
-        Query<
-            (
-                Entity,
-                &Transform,
-                &Vitality,
-                Has<FlameIgnited>,
-                Has<crate::tank::TankMotion>,
-            ),
-            (With<Zombie>, Without<Player>, Without<Panzer>),
-        >,
-        Query<(&FlameVolume, &Collider, &Transform), (Without<Panzer>, Without<Player>)>,
-    ),
+    flames: Flames,
 ) {
     let (animations, requests, rigs, mut rumble, tank_body, tank_state, mut waves, sockets) =
         scripted;
@@ -1129,26 +1112,13 @@ fn behavior(
             panzer.aim = aim;
         }
         if panzer.firing {
-            let touching = flame_volumes
-                .iter()
-                .find(|(volume, _, _)| volume.owner == Some(entity))
-                .map(|(_, shape, pose)| {
-                    query.shape_intersections(
-                        shape,
-                        pose.translation,
-                        pose.rotation,
-                        &SpatialQueryFilter::default().with_excluded_entities([entity]),
-                    )
-                })
-                .unwrap_or_default();
+            let sweep = matches!(panzer.phase, PanzerPhase::FlameSweep)
+                && tank_state.phase != crate::tank::TankPhase::Moving;
+            let hit = flames.touch(&mut commands, &query, entity, owner, sweep);
             panzer.flame_tick -= dt;
             if panzer.flame_tick <= 0. {
                 panzer.flame_tick += 0.5;
-                if touching.contains(&owner)
-                    || matches!(panzer.phase, PanzerPhase::FlameSweep)
-                        && on_tank
-                        && tank_state.phase != crate::tank::TankPhase::Moving
-                {
+                if hit || sweep && on_tank {
                     let juggernog = perks.owned.iter().any(|id| id.0 == "perk.juggernog");
                     strike(
                         &mut damage,
@@ -1157,26 +1127,6 @@ fn behavior(
                         if juggernog { 45 } else { 30 },
                         DamageCategory::Fire,
                     );
-                }
-            }
-            for (target, _, vitality, burning, riding) in &mut ignitable {
-                if !burning
-                    && vitality.state() == LifeState::ActorAlive
-                    && (touching.contains(&target)
-                        || matches!(panzer.phase, PanzerPhase::FlameSweep)
-                            && riding
-                            && tank_state.phase != crate::tank::TankPhase::Moving)
-                {
-                    let sound = crate::audio::emit_loop(
-                        &mut commands,
-                        "zmb_fire_loop",
-                        crate::audio::SoundSource::attached(target),
-                    );
-                    commands.entity(target).insert(FlameIgnited {
-                        remaining: 12.,
-                        pulse: 0.,
-                        sound,
-                    });
                 }
             }
         }
@@ -1660,64 +1610,6 @@ fn deaths(
         commands.entity(entity).insert(Visibility::Hidden);
     }
 }
-fn burning(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut burning: Query<(Entity, &Zombie, &Transform, &Vitality, &mut FlameIgnited)>,
-    players: Query<(Entity, &Transform, &Vitality), With<Player>>,
-    mut damage: ResMut<DamageQueue>,
-    mut blasts: ResMut<crate::equipment::BlastQueue>,
-    session: Res<crate::session::SessionId>,
-) {
-    for (entity, zombie, pose, health, mut burn) in &mut burning {
-        burn.remaining -= time.delta_secs();
-        if health.state() == LifeState::ActorDead {
-            blasts.0.push(crate::equipment::BlastRequest {
-                session: *session,
-                owner: entity,
-                definition: WeaponId("weapon.panzer_ignited_zombie".into()),
-                center: pose.translation,
-                radius: 3.2512,
-                inner_radius: 0.,
-                inner_damage: 30,
-                outer_damage: 15,
-                direction: None,
-                category: Some(DamageCategory::Explosive),
-                player_damage: None,
-                source: Some(ImpactSource::Enemy(zombie.definition.clone())),
-            });
-            commands.entity(burn.sound).try_despawn();
-            commands.entity(entity).remove::<FlameIgnited>();
-            commands.entity(entity).insert(Visibility::Hidden);
-            continue;
-        }
-        if burn.remaining <= 0. {
-            commands.entity(burn.sound).try_despawn();
-            commands.entity(entity).remove::<FlameIgnited>();
-            continue;
-        }
-        burn.pulse -= time.delta_secs();
-        if burn.pulse <= 0. {
-            burn.pulse += 1.;
-            for (target, body, vitality) in &players {
-                if vitality.state() == LifeState::Standing
-                    && body.translation.distance_squared(pose.translation) < 0.635_f32.powi(2)
-                {
-                    damage.0.push(Impact {
-                        point: None,
-                        attacker: entity,
-                        target,
-                        source: ImpactSource::Enemy(zombie.definition.clone()),
-                        category: DamageCategory::Fire,
-                        region: HitRegion::Torso,
-                        amount: 2,
-                    });
-                }
-            }
-        }
-    }
-}
-
 #[derive(Component, Default)]
 struct PanzerFeedback {
     flame: Option<Entity>,
