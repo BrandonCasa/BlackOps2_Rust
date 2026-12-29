@@ -114,8 +114,7 @@ pub(crate) fn stage_checkpoint(
         equipment.owned.insert(drone.into());
         equipment.equipped = Some(drone.into());
     } else {
-        equipment.owned.remove(drone);
-        equipment.equipped = equipment.owned.first().cloned();
+        equipment.remove_item(drone);
     }
     if let Some(count) = souls {
         let mut finale = world.resource_mut::<crate::finale::Finale>();

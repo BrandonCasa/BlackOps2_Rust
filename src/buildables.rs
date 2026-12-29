@@ -226,14 +226,8 @@ fn actions(
                 "veh_qrdrone_turbine_idle",
                 crate::audio::SoundSource::attached(entity),
             );
-            equipment.owned.remove("equip_dieseldrone_zm");
+            equipment.remove_item("equip_dieseldrone_zm");
             state.drone = Some(entity);
-            if equipment.equipped.as_deref() == Some("equip_dieseldrone_zm") {
-                equipment.equipped = equipment
-                    .owned
-                    .contains("tomb_shield_zm")
-                    .then(|| "tomb_shield_zm".into());
-            }
         }
     }
     if input.buildable && equipment.owned.contains("tomb_shield_zm") && equipment.shield_health > 0
@@ -268,8 +262,11 @@ fn actions(
                             Visibility::Inherited,
                             RigidBody::Static,
                             shape,
-                            Vitality::ordinary_actor(equipment.shield_health, 1500)
-                                .expect("shield health"),
+                            Vitality::ordinary_actor(
+                                equipment.shield_health,
+                                crate::crafting::SHIELD_HEALTH,
+                            )
+                            .expect("shield health"),
                         ))
                         .id();
                     visual(
@@ -280,10 +277,7 @@ fn actions(
                         &server,
                     );
                     equipment.deployed_shield = Some(entity);
-                    equipment.shield_health = 0;
-                    equipment.shield_held = false;
-                    equipment.owned.remove("tomb_shield_zm");
-                    equipment.equipped = None;
+                    equipment.remove_item("tomb_shield_zm");
                 }
             }
         } else {
@@ -348,17 +342,13 @@ fn actions(
                 0.8,
             );
             if equipment.shield_health > 0 {
-                equipment.shield_health = equipment.shield_health.saturating_sub(100);
+                let broken = equipment.damage_shield(100);
                 crate::actions::Rumble::shield(
                     &mut commands,
                     pose.translation - Vec3::Y * player.height * 0.5,
-                    equipment.shield_health == 0,
+                    broken,
                 );
             }
-        }
-        if equipment.shield_health == 0 {
-            equipment.owned.remove("tomb_shield_zm");
-            equipment.shield_held = false;
         }
     }
 }

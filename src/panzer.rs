@@ -1603,16 +1603,12 @@ fn behavior(
             PanzerPhase::ShieldBreak(remaining) => {
                 if remaining <= dt {
                     if shield.shield_health > 0 {
-                        shield.shield_health -= 1;
+                        let broken = shield.damage_shield(1);
                         crate::actions::Rumble::shield(
                             &mut commands,
                             player_pose.translation - Vec3::Y * player.height * 0.5,
-                            shield.shield_health == 0,
+                            broken,
                         );
-                    }
-                    if shield.shield_health == 0 {
-                        shield.shield_held = false;
-                        shield.owned.remove("tomb_shield_zm");
                     }
                     panzer.phase = PanzerPhase::ClawReturn {
                         tip: player_pose.translation,
@@ -1641,18 +1637,12 @@ fn behavior(
                     || blocker.is_none() && (tip + step).distance(player_pose.translation) < 0.65;
                 if contact && captured.0.is_none() {
                     if shield.shield_held && shield.shield_health > 0 {
-                        shield.shield_health = shield
-                            .shield_health
-                            .saturating_sub(crate::crafting::SHIELD_HEALTH - 1);
+                        let broken = shield.damage_shield(crate::crafting::SHIELD_HEALTH - 1);
                         crate::actions::Rumble::shield(
                             &mut commands,
                             player_pose.translation - Vec3::Y * player.height * 0.5,
-                            shield.shield_health == 0,
+                            broken,
                         );
-                        if shield.shield_health == 0 {
-                            shield.shield_held = false;
-                            shield.owned.remove("tomb_shield_zm");
-                        }
                         panzer.phase = PanzerPhase::ShieldBreak(1.);
                     } else {
                         if let Some(shape) = player.resize(

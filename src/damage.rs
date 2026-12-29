@@ -299,17 +299,13 @@ pub(crate) fn resolve(
                         dot <= -0.2
                     })
                 {
-                    shield.shield_health = shield.shield_health.saturating_sub(100);
-                    if shield.shield_held || shield.shield_health == 0 {
+                    let broken = shield.damage_shield(100);
+                    if shield.shield_held || broken {
                         crate::actions::Rumble::shield(
                             &mut commands,
                             pose.translation - Vec3::Y * body.height * 0.5,
-                            shield.shield_health == 0,
+                            broken,
                         );
-                    }
-                    if shield.shield_health == 0 {
-                        shield.owned.remove("tomb_shield_zm");
-                        shield.shield_held = false;
                     }
                     continue;
                 }

@@ -41,6 +41,68 @@ pub struct BuildableInventory {
     pub shield_attack: f32,
     pub deployed_shield: Option<Entity>,
 }
+
+impl BuildableInventory {
+    pub(crate) fn remove_item(&mut self, id: &str) {
+        self.owned.remove(id);
+        if id == SHIELD {
+            self.shield_held = false;
+            self.shield_health = 0;
+            self.shield_attack = 0.;
+        }
+        if self.equipped.as_deref() == Some(id) {
+            self.equipped = self.owned.first().cloned();
+        }
+    }
+
+    /// Report a break so each attack can choose its own feedback. TranZit
+    /// consumes its riot shield through Assembly on the next device update.
+    pub(crate) fn damage_shield(&mut self, amount: u32) -> bool {
+        self.shield_health = self.shield_health.saturating_sub(amount);
+        if self.shield_health != 0 {
+            return false;
+        }
+        self.remove_item(SHIELD);
+        true
+    }
+}
+
+#[test]
+fn breaking_an_origins_shield_keeps_other_equipment_and_clears_a_stale_attack() {
+    for equipped in [SHIELD, DRONE] {
+        let mut gear = BuildableInventory {
+            equipped: Some(equipped.into()),
+            owned: [SHIELD.into(), DRONE.into()].into(),
+            shield_held: true,
+            shield_health: SHIELD_HEALTH,
+            shield_attack: 0.6,
+            ..default()
+        };
+        assert!(!gear.damage_shield(SHIELD_HEALTH - 1));
+        assert!(gear.shield_held && gear.owned.contains(SHIELD));
+        assert_eq!(gear.shield_health, 1);
+        assert!(gear.damage_shield(100));
+        assert_eq!(gear.shield_health, 0);
+        assert!(!gear.shield_held);
+        assert_eq!(gear.shield_attack, 0.);
+        assert_eq!(gear.equipped.as_deref(), Some(DRONE));
+        assert_eq!(gear.owned, BTreeSet::from([DRONE.to_owned()]));
+    }
+}
+
+#[test]
+fn broken_riot_shield_remains_visible_to_the_device_cleanup_system() {
+    let mut gear = BuildableInventory {
+        owned: ["riotshield_zm".into()].into(),
+        shield_held: true,
+        shield_health: 100,
+        ..default()
+    };
+    assert!(gear.damage_shield(100));
+    assert!(gear.owned.contains("riotshield_zm"));
+    assert!(!gear.shield_held);
+}
+
 #[derive(Resource, Default)]
 pub struct Crafting {
     pub crafted: BTreeSet<String>,

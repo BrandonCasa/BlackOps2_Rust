@@ -370,9 +370,9 @@ pub(super) fn bash(
                 source: ImpactSource::Weapon(WeaponId("weapon.riotshield_zm".into())),
                 category: DamageCategory::Melee,
             });
-            shield.shield_health = shield.shield_health.saturating_sub(100);
-            crate::actions::Rumble::shield(&mut commands, t.translation, shield.shield_health == 0);
-            if shield.shield_health == 0 {
+            let broken = shield.damage_shield(100);
+            crate::actions::Rumble::shield(&mut commands, t.translation, broken);
+            if broken {
                 break;
             }
         }
