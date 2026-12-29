@@ -103,8 +103,8 @@ pub(super) fn update(
             inputs.vectors[2] = Vec4::ZERO;
         }
         let rising = zombie
-            .traversal
-            .as_ref()
+            .motion
+            .traversal()
             .is_some_and(|motion| motion.alias == "rise");
         eyes.tick(
             milliseconds,
