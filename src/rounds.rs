@@ -1,3 +1,4 @@
+mod roster;
 use crate::{
     assets::GameDefinition,
     gameplay::{Navigation, Session, SessionEntity, Zombie},
@@ -169,27 +170,36 @@ pub(crate) struct ReplacementHealth {
 
 #[derive(Resource, Default)]
 pub struct RoundEvidence {
-    pub distance_checks: u64,
     pub retired: u64,
     pub requeued: u64,
-    pub replacement_admissions: u64,
     pub attempts: u64,
     pub failed_admissions: u64,
     pub last_rejection: &'static str,
-    pub budget_consumed_on_failure: u64,
-    pub peak_ordinary: usize,
     pub cap_waits: u64,
-    pub transitions: u32,
-    pub intermission_seconds: f32,
-    pub admitted: Vec<serde_json::Value>,
+    #[cfg(feature = "dev-tools")]
+    pub admitted: std::collections::VecDeque<serde_json::Value>,
 }
 
-#[derive(Default)]
-pub(crate) struct CharacterSelections {
-    session: Option<crate::session::SessionId>,
-    groups: std::collections::BTreeMap<String, [u64; 6]>,
-    round: u32,
-    first_round_started: bool,
+#[cfg(feature = "dev-tools")]
+impl RoundEvidence {
+    fn admission(&mut self, spawn: serde_json::Value) {
+        if self.admitted.len() == 8 {
+            self.admitted.pop_front();
+        }
+        self.admitted.push_back(spawn);
+    }
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn late_rounds_report_the_last_eight_admissions() {
+    let mut evidence = RoundEvidence::default();
+    for i in 0..300 {
+        evidence.admission(i.into());
+    }
+    assert_eq!(evidence.admitted.len(), 8);
+    assert_eq!(evidence.admitted[0], 292);
+    assert_eq!(evidence.admitted[7], 299);
 }
 
 fn spawn_feet(marker: Vec3, rising: bool, floor_y: f32, clearance: f32) -> Vec3 {
@@ -302,7 +312,7 @@ pub(crate) fn advance(
         Res<crate::quests::MainQuest>,
         Res<crate::panzer::PanzerWaves>,
         Res<crate::robots::Robots>,
-        Local<CharacterSelections>,
+        Local<roster::Roster>,
         Query<Entity, With<crate::enemies::ActorCorpse>>,
         Res<crate::access::ZoneAccess>,
         Query<(&Transform, &Collider), With<crate::movement::platforms::PassengerDeck>>,
@@ -311,13 +321,7 @@ pub(crate) fn advance(
     let (mut started, mut ending) = events;
     let (quest, panzer_waves, robots, mut characters, corpses, access, decks) = special;
     if characters.session != Some(*session_id) {
-        characters.session = Some(*session_id);
-        characters.groups.clear();
-        characters.round = 0;
-        characters.first_round_started = false;
-    }
-    if characters.round != session.round {
-        characters.round = session.round;
+        *characters = roster::Roster::new(*session_id, &definition);
     }
     *population = default();
     let mut waiting_panzers = 0;
@@ -334,13 +338,10 @@ pub(crate) fn advance(
             PopulationKind::GeneratorDefender => population.defenders += 1,
         }
     }
-    evidence.peak_ordinary = evidence.peak_ordinary.max(population.ordinary);
     let profile = &definition.rounds;
     if let Some(timer) = session.intermission.as_mut() {
         timer.tick(time.delta());
         if timer.is_finished() {
-            evidence.intermission_seconds = timer.elapsed_secs();
-            evidence.transitions += 1;
             session.intermission = None;
             session.spawn_timer = Timer::from_seconds(profile.first_spawn_seconds, TimerMode::Once);
             started.write(RoundStarted {
@@ -400,23 +401,16 @@ pub(crate) fn advance(
     }
     session.spawn_timer = Timer::from_seconds(profile.spawn_delay(session.round), TimerMode::Once);
     evidence.attempts += 1;
+    #[cfg(feature = "dev-tools")]
     let pending = session.pending;
-    let variants: Vec<_> = definition
-        .content
-        .enemies
-        .iter()
-        .filter(|e| if definition.map == crate::maps::MapId::Origins { e.family == "german" } else {e.character_index.is_some()})
-        .collect();
     let replacement = replacements
         .iter()
         .min_by_key(|(_, health)| health.sequence);
     let candidate = (|| {
-        evidence.last_rejection = "player";
-        let (player, pose) = players.single().ok()?;
+        let (player, pose) = players.single().map_err(|_| "player")?;
         let player_feet = pose.translation - Vec3::Y * (player.height * 0.5);
         let travel = player.velocity.with_y(0.) * 0.55;
         let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
-        evidence.last_rejection = "active spawn opportunity";
         let mut admission = navigation
             .choose_spawn(&mut session, |spawn| {
                 if !spawn.find_flesh {
@@ -427,27 +421,31 @@ pub(crate) fn advance(
                 clear_of_player(delta, travel)
                     && (delta.length_squared() > definition.tuning.sprint_speed.powi(2)
                         || delta.dot(forward) < std::f32::consts::FRAC_1_SQRT_2 * delta.length())
-            })?
+            })
+            .ok_or("active spawn opportunity")?
             .clone();
         let base = admission.position;
-        evidence.last_rejection = "supporting floor";
         let lift = definition.tuning.step_height + definition.tuning.physics.ground_probe;
         let solids = crate::environment::actor_solids(&sensors);
-        let floor = query.cast_ray_predicate(
-            base + Vec3::Y * lift,
-            Dir3::NEG_Y,
-            3.9 + lift,
-            false,
-            &solids,
-            &|entity| admission.rising || (!players.contains(entity) && !enemies.contains(entity)),
-        )?;
+        let floor = query
+            .cast_ray_predicate(
+                base + Vec3::Y * lift,
+                Dir3::NEG_Y,
+                3.9 + lift,
+                false,
+                &solids,
+                &|entity| {
+                    admission.rising || (!players.contains(entity) && !enemies.contains(entity))
+                },
+            )
+            .ok_or("supporting floor")?;
         if floor.normal.y < 0.5 {
-            evidence.last_rejection = "floor slope";
-            return None;
+            return Err("floor slope");
         }
 
-        evidence.last_rejection = "ordinary enemy definitions";
-        let source_enemy = variants.first()?;
+        let source_enemy = characters
+            .source(&definition)
+            .ok_or("ordinary enemy definitions")?;
         let feet = spawn_feet(
             base,
             admission.rising,
@@ -455,8 +453,7 @@ pub(crate) fn advance(
             definition.tuning.physics.ground_probe,
         );
         if admission.find_flesh && !clear_of_player(feet - player_feet, travel) {
-            evidence.last_rejection = "player near open spawn";
-            return None;
+            return Err("player near open spawn");
         }
         let position = feet + crate::enemies::body_center(source_enemy, false);
         if enemies.iter().any(|(_, health, _, body, zombie)| {
@@ -465,152 +462,84 @@ pub(crate) fn advance(
                 && ((delta.xz().length_squared() < 0.5625 && delta.y.abs() < 1.)
                     || zombie.is_some_and(|z| z.reserves(position)))
         }) {
-            evidence.last_rejection = "occupied spawn";
-            return None;
+            return Err("occupied spawn");
         }
         let shape = crate::enemies::body_shape(source_enemy, false);
         if decks
             .iter()
             .any(|(pose, hull)| under_vehicle(pose, hull, position, &shape))
         {
-            evidence.last_rejection = "vehicle over spawn";
-            return None;
+            return Err("vehicle over spawn");
         }
-        evidence.last_rejection = "spawn collision";
         let position = crate::enemies::resolve_floor_overlap(
             &query,
             &shape,
             position,
             &solids,
             &definition.tuning,
-        )?;
-        evidence.last_rejection = "health";
+        )
+        .ok_or("spawn collision")?;
         let amount = profile.health(session.round);
         let health = Vitality::ordinary_actor(
             replacement.map_or(amount, |(_, health)| health.current),
             amount,
         )
-        .ok()?;
-        let archetypes: std::collections::BTreeSet<_> = variants
-            .iter()
-            .map(|enemy| enemy.archetype.as_str())
-            .collect();
-        evidence.last_rejection = "archetype";
-        let archetype = *archetypes
-            .iter()
-            .nth(session.random() as usize % archetypes.len().max(1))?;
-        let group = variants
-            .iter()
-            .find(|enemy| enemy.archetype == archetype)?
-            .character_group
-            .clone();
-        let counts = characters.groups.entry(group).or_default();
-        let indices: std::collections::BTreeSet<_> = variants.iter()
-            .filter(|enemy| enemy.archetype == archetype)
-            .filter_map(|enemy| enemy.character_index.map(usize::from))
-            .collect();
-        let minimum = indices.iter().map(|&index| counts[index]).min()?;
-        let choices: Vec<_> = indices.into_iter()
-            .filter(|&index| counts[index] == minimum)
-            .collect();
-        let index = *choices.get(session.random() as usize % choices.len())?;
-        let choices: Vec<_> = variants
-            .iter()
-            .filter(|enemy| {
-                enemy.archetype == archetype && enemy.character_index == Some(index as u8)
-            })
-            .collect();
-        evidence.last_rejection = "character variant";
-        let enemy = choices.get(session.random() as usize % choices.len().max(1))?;
-        let spawners: Vec<_> = definition
-            .access
-            .spawners
-            .iter()
-            .filter(|spawner| spawner.archetype == enemy.archetype)
-            .collect();
-        evidence.last_rejection = "native spawner";
-        let spawner = *spawners.get(session.random() as usize % spawners.len().max(1))?;
-        evidence.last_rejection = "open entrance route";
+        .map_err(|_| "health")?;
+        let selected = characters.choose(&definition, &mut session)?;
         let entrance = if admission.find_flesh {
             None
         } else {
-            Some(navigation.choose_entrance(&admission, spawner, &access, &mut session)?)
+            Some(
+                navigation
+                    .choose_entrance(&admission, selected.spawner, &access, &mut session)
+                    .ok_or("open entrance route")?,
+            )
         };
         // Preserve the source marker for entrance selection, then animate to the grounded origin.
         admission.position = feet;
         let gait = session
             .difficulty
             .gait(profile, session.round, session.random());
-        evidence.last_rejection = "none";
-        Some((
-            position,
-            shape,
-            health,
-            enemy.id.clone(),
-            gait,
-            admission.source.clone(),
-            admission.zone.clone(),
-            admission.rising,
-            admission,
-            spawner.clone(),
-            entrance,
-        ))
+        Ok((position, shape, health, selected, gait, admission, entrance))
     })();
-    let Some((
-        position,
-        shape,
-        health,
-        identity,
-        gait,
-        spawn_source,
-        spawn_zone,
-        rising,
-        admission,
-        spawner,
-        entrance,
-    )) = candidate
-    else {
-        evidence.failed_admissions += 1;
-        evidence.budget_consumed_on_failure += u64::from(pending != session.pending);
-        return;
+    let (position, shape, health, selected, gait, admission, entrance) = match candidate {
+        Ok(spawn) => spawn,
+        Err(reason) => {
+            evidence.last_rejection = reason;
+            evidence.failed_admissions += 1;
+            return;
+        }
     };
     if !session.admitted_spawn() {
         return;
     }
-    if let Some(enemy) = definition.content.enemy(&identity)
-        && let Some(index) = enemy.character_index
-    {
-        characters
-            .groups
-            .entry(enemy.character_group.clone())
-            .or_default()[index as usize] += 1;
-    }
+    evidence.last_rejection = "none";
+    characters.admit(&selected);
     if let Some((entity, _)) = replacement {
         commands.entity(entity).despawn();
-        evidence.replacement_admissions += 1;
     }
-    if evidence.admitted.len() < 256 {
-        evidence.admitted.push(serde_json::json!({"round":session.round,"health":health.current(),"maximum_health":health.maximum(),
-            "gait":format!("{gait:?}"),"time":time.elapsed_secs_f64(),"position":position.to_array(),"spawn_source":spawn_source,"spawn_zone":spawn_zone,"rising_source":rising,
-            "spawn_delay":profile.spawn_delay(session.round),"pending_before":pending,"pending_after":session.pending}));
-    }
-    let rise = rising
-        .then(|| {
-            definition
-                .content
-                .enemy(&identity)
-                .and_then(|e| e.traversals.get("rise"))
-                .and_then(|profiles| profiles.first())
-        })
-        .flatten();
-    let zombie = Zombie::new(position, identity, gait).with_locomotion_seed(session.random());
-    let zombie = zombie.source_spawn(&spawner, &admission, entrance, rise.map(|_| 0));
+    #[cfg(feature = "dev-tools")]
+    evidence.admission(serde_json::json!({
+        "round": session.round, "health": health.current(), "maximum_health": health.maximum(),
+        "gait": format!("{gait:?}"), "time": time.elapsed_secs_f64(), "position": position.to_array(),
+        "spawn_source": admission.source, "spawn_zone": admission.zone, "rising_source": admission.rising,
+        "spawn_delay": profile.spawn_delay(session.round), "pending_before": pending, "pending_after": session.pending,
+    }));
+    let rise = admission.rising
+        && selected
+            .enemy
+            .traversals
+            .get("rise")
+            .is_some_and(|clips| !clips.is_empty());
+    let zombie = Zombie::new(position, selected.enemy.id.clone(), gait)
+        .with_locomotion_seed(session.random())
+        .source_spawn(selected.spawner, &admission, entrance, rise.then_some(0));
     let mut actor = commands.spawn((
         zombie,
         shape,
         health,
         PopulationKind::Ordinary,
-        SpawnZone(spawn_zone),
+        SpawnZone(admission.zone),
         SessionEntity,
         Visibility::Hidden,
         avian3d::prelude::ColliderDisabled,

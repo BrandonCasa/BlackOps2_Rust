@@ -3132,7 +3132,6 @@ fn replace_distant(
         return;
     }
     clock.remaining += interval;
-    evidence.distance_checks += 1;
     let tunnel = map == MapId::Origins
         && access.occupied.iter().any(|z| {
             matches!(

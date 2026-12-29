@@ -71,6 +71,12 @@ impl Session {
         self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         (self.seed >> 32) as u32
     }
+    /// Consume one random draw even if a requested source list is empty.
+    /// Failed spawn attempts must leave the next draw at the same position.
+    pub(crate) fn draw<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+        items.get(self.random() as usize % items.len().max(1))
+    }
+
     pub fn spawn_index(&mut self, count: usize) -> Option<usize> {
         if count == 0 {
             return None;

@@ -345,7 +345,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         result["spawning"] = json!({"attempts":spawning.attempts,"failed":spawning.failed_admissions,
             "last_rejection":spawning.last_rejection,"cap_waits":spawning.cap_waits,
             "retired":spawning.retired,"requeued":spawning.requeued,
-            "admitted":spawning.admitted.iter().rev().take(8).collect::<Vec<_>>()});
+            "admitted":spawning.admitted.iter().rev().collect::<Vec<_>>()});
     }
     if let Some(access) = world.get_resource::<crate::access::ZoneAccess>() {
         result["access"] =
