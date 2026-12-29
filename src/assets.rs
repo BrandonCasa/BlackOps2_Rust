@@ -443,7 +443,11 @@ pub(crate) fn install_preview(app: &mut App) {
         (
             begin_load.run_if(resource_added::<LaunchOptions>),
             poll_definition,
-            finish_load,
+            // A failed load is logged in the editor, which keeps running.
+            // Never start preview effects without their required inputs.
+            finish_load
+                .run_if(resource_exists::<crate::native_fx::Catalog>)
+                .run_if(resource_exists::<crate::rendering::native_vision::NativeVision>),
         )
             .chain()
             .run_if(resource_exists::<LaunchOptions>)
@@ -458,7 +462,6 @@ pub(crate) struct WorldGraphics {
     models: crate::rendering::models::LoadedModels,
     fog: crate::rendering::fog::WorldFogDefinition,
     draws: crate::rendering::world::LoadedWorld,
-    lighting: crate::rendering::model_lighting::ModelLightingSource,
 }
 
 impl WorldGraphics {
@@ -471,7 +474,6 @@ impl WorldGraphics {
             ));
         }
         metadata.fog.validate()?;
-        let lighting = metadata.light_grid.load(root)?;
         let models = metadata.models.load(
             root,
             metadata.draws.reflection_probes(),
@@ -480,8 +482,7 @@ impl WorldGraphics {
         Ok(Self {
             models,
             fog: metadata.fog,
-            draws: metadata.draws.load(root)?,
-            lighting,
+            draws: metadata.draws.load(root, metadata.light_grid)?,
         })
     }
 }
@@ -505,7 +506,6 @@ impl WorldAssets<'_> {
     ) {
         let sun = graphics.fog.initial_sun_light();
         commands.insert_resource(graphics.fog);
-        commands.insert_resource(graphics.lighting);
         graphics.draws.spawn(
             commands,
             &self.server,
@@ -650,7 +650,7 @@ fn spawn_collision(commands: &mut Commands, server: &AssetServer, definition: &G
 
 fn scene_ready(
     event: On<WorldInstanceReady>,
-    game: Res<GameDefinition>,
+    game: Option<Res<GameDefinition>>,
     roots: Query<(), With<MapRoot>>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
@@ -659,10 +659,12 @@ fn scene_ready(
     meshes: Res<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    let Ok(()) = roots.get(event.entity) else {
+    let (Some(game), Ok(())) = (game, roots.get(event.entity)) else {
         return;
     };
-    let mut colliders = 0;
+    // A single WorldCollider signals readiness. Stage all meshes so a failed
+    // scene cannot leave a half-built map eligible for StartingSession.
+    let mut pending = Vec::new();
     for entity in children.iter_descendants(event.entity) {
         let Ok(mesh) = mesh_entities.get(entity) else {
             continue;
@@ -673,7 +675,9 @@ fn scene_ready(
                 match serde_json::from_str::<serde_json::Value>(&extra.value) {
                     Ok(value) if value.get("group").is_some() => break Some(value),
                     Err(error) => {
-                        panic!("Invalid collision extras on {ancestor:?}: {error}");
+                        return commands.queue(LoadFailure(format!(
+                            "Invalid collision extras on {ancestor:?}: {error}"
+                        )));
                     }
                     _ => {}
                 }
@@ -687,17 +691,18 @@ fn scene_ready(
             }
         };
         let Some(metadata) = metadata else {
-            panic!("Collision mesh {entity:?} has no exported group metadata");
+            return commands.queue(LoadFailure(format!(
+                "Collision mesh {entity:?} has no exported group metadata"
+            )));
         };
         if metadata.get("part").is_some() {
             continue;
         }
-        let contents = collision_contents(&metadata);
-        let Some(contents) = contents else {
-            panic!(
+        let Some(contents) = collision_contents(&metadata) else {
+            return commands.queue(LoadFailure(format!(
                 "Collision group {:?} has no source contents",
                 metadata["group"]
-            );
+            )));
         };
         let groups = match meshes
             .get(&mesh.0)
@@ -706,9 +711,20 @@ fn scene_ready(
         {
             Ok(groups) => groups,
             Err(error) => {
-                panic!("Collision mesh {:?}: {error}", mesh.0.path());
+                return commands.queue(LoadFailure(format!(
+                    "Collision mesh {:?}: {error}",
+                    mesh.0.path()
+                )));
             }
         };
+        pending.push((entity, metadata["group"] == "soup", groups));
+    }
+    if pending.iter().all(|(_, _, groups)| groups.is_empty()) {
+        return commands.queue(LoadFailure(
+            "Required collision scene contains no usable collision meshes".into(),
+        ));
+    }
+    for (entity, terrain, groups) in pending {
         commands.entity(entity).remove::<(
             Collider,
             RigidBody,
@@ -726,14 +742,10 @@ fn scene_ready(
                 collider,
                 crate::audio::SurfaceSound(ENGINE_SURFACES[surface].to_owned()),
             ));
-            if metadata["group"] == "soup" {
+            if terrain {
                 child.insert(WorldTerrain);
             }
-            colliders += 1;
         }
-    }
-    if colliders == 0 {
-        panic!("Required collision scene contains no usable collision meshes");
     }
 }
 
@@ -944,6 +956,52 @@ mod tests {
                 assert_eq!(actual.indices(), expected.indices());
             }
         }
+    }
+
+    #[test]
+    fn a_bad_mesh_cannot_activate_a_partial_collision_scene() {
+        use bevy::{asset::RenderAssetUsages, gltf::GltfExtras, mesh::PrimitiveTopology};
+        let mut app = App::new();
+        app.insert_resource(crate::test_support::GAME.clone())
+            .add_observer(scene_ready);
+        let world = app.world_mut();
+        let mut meshes = Assets::default();
+        let triangle = meshes.add(
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::MAIN_WORLD,
+            )
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]],
+            )
+            .with_inserted_attribute(ATTRIBUTE_SURFACE, vec![31.0_f32; 3]),
+        );
+        world.insert_resource(meshes);
+        let entity = world.spawn(MapRoot).id();
+        let group = world
+            .spawn((
+                ChildOf(entity),
+                GltfExtras {
+                    value: r#"{"group":"soup"}"#.into(),
+                },
+            ))
+            .id();
+        world.spawn((ChildOf(group), Mesh3d(triangle.clone())));
+        let bad = world.spawn((ChildOf(entity), Mesh3d(triangle))).id();
+        let event = WorldInstanceReady {
+            entity,
+            instance_id: WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default()),
+        };
+        world.trigger(event);
+        world.flush();
+        assert_eq!(world.query::<&WorldCollider>().iter(world).count(), 0);
+        #[cfg(not(feature = "renzora"))]
+        assert_eq!(world.resource::<Messages<AppExit>>().len(), 1);
+        world.despawn(bad);
+        world.trigger(event);
+        world.flush();
+        assert_eq!(world.query::<&WorldTerrain>().iter(world).count(), 1);
     }
 
     #[test]

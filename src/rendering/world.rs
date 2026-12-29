@@ -81,6 +81,7 @@ struct Lightmap {
 }
 
 pub(crate) struct LoadedWorld {
+    lighting: super::model_lighting::ModelLightingSource,
     definition: WorldDrawDefinition,
     projectors: super::projectors::Masks,
     sky: super::native_sky::LoadedSky,
@@ -98,7 +99,16 @@ impl WorldDrawDefinition {
         self.static_model_count
     }
 
-    pub(crate) fn load(mut self, root: &Path) -> Result<LoadedWorld, String> {
+    pub(crate) fn load(
+        mut self,
+        root: &Path,
+        grid: super::light_grid::GridDefinition,
+    ) -> Result<LoadedWorld, String> {
+        let lighting = grid.load(
+            root,
+            self.primary_lights.len(),
+            self.sun_primary_light_index,
+        )?;
         self.reflection.validate()?;
         let visibility = super::culling::VisibilityWorld::load(
             root,
@@ -210,6 +220,7 @@ impl WorldDrawDefinition {
         let projectors =
             super::projectors::Masks::load(root, &self.primary_lights, &self.light_definitions)?;
         Ok(LoadedWorld {
+            lighting,
             definition: self,
             projectors,
             sky,
@@ -521,6 +532,7 @@ impl LoadedWorld {
             server,
         )
         .unwrap_or_else(|error| panic!("Original water lighting: {error}"));
+        commands.insert_resource(self.lighting);
         commands.insert_resource(self.projectors);
         commands.insert_resource(crate::native_fx::lighting::Source {
             primary: world.primary_lights,

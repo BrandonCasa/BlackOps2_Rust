@@ -63,6 +63,8 @@ impl GridDefinition {
     pub(crate) fn load(
         self,
         root: &Path,
+        primary_count: usize,
+        world_sun: u32,
     ) -> Result<super::model_lighting::ModelLightingSource, String> {
         require_export!(
             self.row_axis < 2
@@ -76,6 +78,18 @@ impl GridDefinition {
             self.coeff_count > 0 && self.color_count == 0,
             "Expected compressed light-grid coefficients"
         );
+        // Particle lighting reads a ComWorld light unless the grid marks ambient
+        // (0), sky (255) or the GfxWorld sun override. Check volumes and fallback too.
+        let check_light = |index: u8| {
+            require_export!(
+                matches!(index, 0 | 255)
+                    || u32::from(index) == world_sun
+                    || usize::from(index) < primary_count,
+                "Light-grid primary light {index} out of range ({primary_count} lights)"
+            );
+            Ok(())
+        };
+        check_light(self.sun_primary_light_index)?;
         let read = |path: &str, count: usize, stride: usize| {
             let bytes = crate::origins::read_bytes(&root.join(path))?;
             require_export!(
@@ -109,6 +123,7 @@ impl GridDefinition {
                 "Light-grid coefficient index {} out of range",
                 e.coefficient
             );
+            check_light(e.light)?;
             Ok(e)
         };
         let entries = read(&self.entries_file, self.entry_count, 4)?
@@ -434,7 +449,7 @@ fn compressed_rows_validate_short_and_tall_runs_before_sampling() {
             entries_file: "samples".into(),
             sky_grid_volumes_file: "sky".into(),
         }
-        .load(root)
+        .load(root, 8, 12)
     };
     for height in [1u16, 255, 256] {
         let mut raw = vec![0, 16, 2, 0, 0, 8];
@@ -457,6 +472,13 @@ fn compressed_rows_validate_short_and_tall_runs_before_sampling() {
         let outside = grid.sample(Vec3::splat(8192.));
         assert_eq!(outside.primary_light, 3);
         assert_eq!(outside.coefficients[0], (0, 1.));
+        for light in [0, 255, 12] {
+            write("samples", &[0, 0, light, 127]);
+            load(&raw).unwrap();
+        }
+        write("samples", &[0, 0, 8, 127]);
+        assert!(load(&raw).err().unwrap().contains("primary light 8"));
+        write("samples", &[0, 0, 7, 127]);
         raw[13] = 2;
         assert!(load(&raw).is_err());
         raw[12] = 0;
