@@ -1,14 +1,12 @@
 use super::*;
 use crate::{
     environment::{
-        triggers::{MapTrigger, TRIGGER_LAYER},
+        triggers::{ListenerContacts, SoundSensor, scan_listener},
         weather::Weather,
     },
-    gameplay::GameStep,
     player::Player,
     session::SessionSetup,
 };
-use avian3d::prelude::{Collider, SpatialQuery, SpatialQueryFilter};
 use bevy::ecs::schedule::common_conditions::not;
 
 #[derive(Clone, Default, Deserialize)]
@@ -29,7 +27,6 @@ struct Element {
 
 #[derive(Resource, Default)]
 pub(super) struct Listener {
-    triggers: HashMap<String, (u32, String)>,
     tone: Option<Entity>,
     snapshot: Option<(u32, Entity)>,
     afterlife: Option<(u32, Entity)>,
@@ -63,33 +60,15 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             FixedUpdate,
             listen
-                .after(GameStep::Rounds)
+                .after(scan_listener)
                 .run_if(in_state(GameState::Playing))
                 .run_if(not(crate::maps::origins_only)),
         );
 }
 
-fn reset(game: Res<GameDefinition>, mut weather: ResMut<Weather>, mut listener: ResMut<Listener>) {
+fn reset(mut weather: ResMut<Weather>, mut listener: ResMut<Listener>) {
     weather.ambient_room.clear();
-    weather.ambient_alias.clear();
     *listener = Listener::default();
-    for trigger in &game.environment.triggers {
-        let source = &trigger.source;
-        if source
-            .get("targetname")
-            .is_some_and(|v| v == "ambient_package")
-            && let Some(name) = source.get("script_ambientroom")
-            && game.audio.ambient.contains_key(name)
-        {
-            let priority = source
-                .get("script_ambientpriority")
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(99);
-            listener
-                .triggers
-                .insert(trigger.id.clone(), (priority, name.clone()));
-        }
-    }
 }
 
 fn delay(element: &Element, mixer: &mut Mixer) -> f32 {
@@ -105,12 +84,12 @@ fn listen(
     mut weather: ResMut<Weather>,
     mut listener: ResMut<Listener>,
     mut mixer: ResMut<Mixer>,
-    players: Query<(Entity, &Player, &Transform, &Collider)>,
-    spatial: SpatialQuery,
-    triggers: Query<&MapTrigger>,
+    players: Query<(Entity, &Player, &Transform)>,
+    contacts: Res<ListenerContacts>,
+    sensors: Query<&SoundSensor>,
     exists: Query<()>,
 ) {
-    let Ok((entity, player, pose, collider)) = players.single() else {
+    let Ok((entity, player, pose)) = players.single() else {
         return;
     };
     let audio = &game.audio;
@@ -144,18 +123,17 @@ fn listen(
     if audio.ambient.is_empty() {
         return;
     }
-    let room = spatial
-        .shape_intersections(
-            collider,
-            pose.translation,
-            pose.rotation,
-            &SpatialQueryFilter::from_mask(TRIGGER_LAYER),
-        )
-        .into_iter()
-        .filter_map(|e| triggers.get(e).ok())
-        .filter_map(|trigger| listener.triggers.get(&trigger.0))
+    let room = contacts
+        .rooms(&sensors)
+        .filter_map(|room| {
+            let name = room.name.as_deref()?;
+            audio
+                .ambient
+                .contains_key(name)
+                .then_some((room.priority, name))
+        })
         .min()
-        .map_or(audio.default_room.as_str(), |(_, name)| name.as_str());
+        .map_or(audio.default_room.as_str(), |(_, name)| name);
     let Some((room, package)) = audio.ambient.get_key_value(room) else {
         return;
     };
@@ -165,7 +143,6 @@ fn listen(
             if let (Some(old), Some(sound)) = (previous, listener.tone.take()) {
                 fade_out(&mut commands, sound, old.fades[1]);
             }
-            weather.ambient_alias.clear();
         }
         if listener.snapshot.map(|(id, _)| id) != package.snapshot {
             if let Some((_, old)) = listener.snapshot.take() {
@@ -193,7 +170,6 @@ fn listen(
                 out: false,
             });
         }
-        weather.ambient_alias.clone_from(alias);
         listener.tone = Some(sound);
     }
     for (timer, element) in listener.delays.iter_mut().zip(&package.elements) {
@@ -215,4 +191,65 @@ fn listen(
         );
         *timer = delay(element, &mut mixer);
     }
+}
+
+#[test]
+fn overlapping_rooms_respect_map_priority_and_leave_no_stale_contacts() {
+    use crate::{
+        environment::{
+            triggers::{AmbientRoom, TRIGGER_LAYER},
+            weather,
+        },
+        test_support,
+    };
+    use avian3d::prelude::{Collider, CollisionLayers, LayerMask, Sensor};
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = test_support::fixed_physics_app();
+    let mut game = test_support::GAME.clone();
+    game.audio.ambient = ["open", "tunnel", "cave"]
+        .map(|name| (name.into(), Package::default()))
+        .into();
+    game.audio.default_room = "open".into();
+    app.insert_resource(game)
+        .init_resource::<Weather>()
+        .init_resource::<ListenerContacts>()
+        .init_resource::<Mixer>()
+        .init_resource::<Listener>();
+    let player = app
+        .world_mut()
+        .spawn((
+            test_support::standing_player(1.8, 1.65),
+            Transform::IDENTITY,
+            Collider::sphere(0.25),
+        ))
+        .id();
+    for (priority, name) in [(1, "tomb_overhang"), (2, "tunnel"), (2, "cave")] {
+        app.world_mut().spawn((
+            Transform::IDENTITY,
+            Collider::cuboid(2., 2., 2.),
+            CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
+            Sensor,
+            SoundSensor::Room(AmbientRoom {
+                name: Some(name.into()),
+                priority,
+                indoor: false,
+            }),
+        ));
+    }
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    world.run_system_once(scan_listener).unwrap();
+    assert_eq!(world.resource::<ListenerContacts>().0.len(), 3);
+    // Origins uses the highest-priority sensor, even without a room tone.
+    world.run_system_once(weather::tick).unwrap();
+    assert_eq!(world.resource::<Weather>().ambient_room, "tomb_overhang");
+    // Other maps ignore unlisted rooms, breaking priority ties by name.
+    world.run_system_once(listen).unwrap();
+    assert_eq!(world.resource::<Weather>().ambient_room, "cave");
+    world.get_mut::<Transform>(player).unwrap().translation.x = 4.;
+    world.run_system_once(scan_listener).unwrap();
+    assert!(world.resource::<ListenerContacts>().0.is_empty());
+    world.run_system_once(listen).unwrap();
+    assert_eq!(world.resource::<Weather>().ambient_room, "open");
 }

@@ -70,6 +70,9 @@ impl TriggerDefinition {
             self.transform(),
             TriggerState::from_definition(self),
         ));
+        if let Some(sensor) = SoundSensor::from_trigger(self) {
+            entity.insert(sensor);
+        }
         if self
             .source
             .get("classname")
@@ -181,6 +184,85 @@ fn volume_center(volume: &VolumeDefinition) -> Option<Vec3> {
 #[derive(Component)]
 pub struct MapTrigger(pub String);
 
+/// Parse passive audio sensors once, when their source trigger is spawned.
+#[derive(Component)]
+pub(crate) enum SoundSensor {
+    Room(AmbientRoom),
+    Capture,
+    Background(String),
+}
+
+pub(crate) struct AmbientRoom {
+    pub name: Option<String>,
+    pub priority: u32,
+    pub indoor: bool,
+}
+
+impl SoundSensor {
+    pub(super) fn from_trigger(trigger: &TriggerDefinition) -> Option<Self> {
+        let source = &trigger.source;
+        match source.get("targetname")?.as_str() {
+            "ambient_package" => Some(Self::Room(AmbientRoom {
+                name: source.get("script_ambientroom").cloned(),
+                priority: source
+                    .get("script_ambientpriority")
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(99),
+                indoor: source
+                    .get("script_noteworthy")
+                    .is_some_and(|s| s == "indoor"),
+            })),
+            "sndCaptureZone" => Some(Self::Capture),
+            "sndBG" => Some(Self::Background(source.get("script_sound")?.clone())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn room(&self) -> Option<&AmbientRoom> {
+        match self {
+            Self::Room(room) => Some(room),
+            _ => None,
+        }
+    }
+}
+
+/// Share one ordered overlap scan between weather, room tone and scripted music.
+#[derive(Resource, Default)]
+pub(crate) struct ListenerContacts(pub Vec<Entity>);
+
+impl ListenerContacts {
+    pub(crate) fn rooms<'a>(
+        &'a self,
+        sensors: &'a Query<&SoundSensor>,
+    ) -> impl Iterator<Item = &'a AmbientRoom> {
+        self.0.iter().filter_map(|&id| sensors.get(id).ok()?.room())
+    }
+}
+
+pub(crate) fn scan_listener(
+    mut contacts: ResMut<ListenerContacts>,
+    player: Query<(&Transform, &Collider), With<Player>>,
+    spatial: SpatialQuery,
+    sensors: Query<(), With<SoundSensor>>,
+) {
+    contacts.0.clear();
+    let Ok((pose, collider)) = player.single() else {
+        return;
+    };
+    spatial.shape_intersections_callback(
+        collider,
+        pose.translation,
+        pose.rotation,
+        &SpatialQueryFilter::from_mask(TRIGGER_LAYER),
+        |entity| {
+            if sensors.contains(entity) {
+                contacts.0.push(entity);
+            }
+            true
+        },
+    );
+}
+
 pub(super) fn spawn(
     mut commands: Commands,
     game: Res<GameDefinition>,
@@ -244,11 +326,12 @@ fn ambient_rooms_spawn_as_passive_sensors_for_weather_and_reverb() {
     app.insert_resource(game).add_systems(Startup, spawn);
     app.update();
     let world = app.world_mut();
-    for (trigger, state) in world
-        .query_filtered::<(&MapTrigger, &TriggerState), With<Sensor>>()
+    for (trigger, state, room) in world
+        .query_filtered::<(&MapTrigger, &TriggerState, Option<&SoundSensor>), With<Sensor>>()
         .iter(world)
     {
         if rooms.remove(&trigger.0) {
+            assert!(matches!(room, Some(SoundSensor::Room(_))));
             assert!(state.enabled);
             assert!(!state.automatic);
             assert!(!state.accepts_player(0));
@@ -671,7 +754,14 @@ pub(super) fn dispatch(world: &mut World) {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.init_resource::<TriggerQueue>()
+    app.init_resource::<ListenerContacts>()
+        .add_systems(
+            FixedUpdate,
+            scan_listener
+                .after(crate::gameplay::GameStep::Rounds)
+                .run_if(in_state(crate::GameState::Playing)),
+        )
+        .init_resource::<TriggerQueue>()
         .register_required_components::<Player, TriggerActor>()
         .register_required_components_with::<crate::enemies::Zombie, TriggerActor>(
             TriggerActor::sentient,
