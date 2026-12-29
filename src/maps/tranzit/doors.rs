@@ -82,7 +82,7 @@ fn setup(
         else {
             continue;
         };
-        let Some(site) = game.sites.iter().find(|s| s.id == index) else {
+        let Some(site) = game.sites.by_id(index) else {
             continue;
         };
         owners.insert(index, entity);
@@ -92,8 +92,8 @@ fn setup(
         if site.named("diner_hatch_collision")
             || game
                 .sites
-                .iter()
-                .any(|s| s.named("town_bunker_door") && s.get("target") == site.get("targetname"))
+                .named("town_bunker_door")
+                .any(|s| s.get("target") == site.get("targetname"))
         {
             for child in children
                 .into_iter()
@@ -110,8 +110,7 @@ fn setup(
     }
     let sections = game
         .sites
-        .iter()
-        .filter(|s| s.named("bridge_section"))
+        .named("bridge_section")
         .map(|s| {
             (
                 owners[&s.id],
@@ -129,7 +128,7 @@ fn setup(
         },
     ));
     commands.spawn((SessionEntity, Trip(Volume::new(game.site("zone_prr")))));
-    for source in &game.sites {
+    for source in game.sites.iter() {
         let input = match source.get("script_noteworthy") {
             "local_electric_door" => Input::Turbine,
             "electric_door" => Input::Mains,
@@ -190,7 +189,7 @@ fn setup(
         let parts: Vec<_> = if vault {
             vec![source]
         } else {
-            game.sites.iter().filter(|s| s.named(target)).collect()
+            game.sites.named(target).collect()
         };
         for part in parts {
             let (visual, blocker) = match part.class() {

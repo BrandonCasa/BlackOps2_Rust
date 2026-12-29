@@ -94,10 +94,7 @@ pub(crate) struct Part {
 
 impl Part {
     pub(super) fn spawn_pose(&self, game: &GameDefinition) -> Option<Transform> {
-        game.sites
-            .iter()
-            .find(|s| s.id == self.source)
-            .map(|s| s.pose)
+        game.sites.by_id(self.source).map(|s| s.pose)
     }
 
     fn fits(&self, recipe: Recipe) -> bool {
@@ -236,8 +233,8 @@ fn setup(
         let upgrade = matches!(recipe, Recipe::Hatch | Recipe::Ladder | Recipe::Plow);
         let mut candidates: Vec<_> = game
             .sites
-            .iter()
-            .filter(|s| s.class() == "script_struct" && s.named(&target))
+            .named(&target)
+            .filter(|s| s.class() == "script_struct")
             .filter(|s| {
                 !upgrade
                     || bus_locations
@@ -276,8 +273,8 @@ fn setup(
         let placement = game.site(&format!("{key}_buildable_trigger"));
         let result = game
             .sites
-            .iter()
-            .find(|s| s.class() == "script_model" && s.named(placement.get("target")))
+            .named(placement.get("target"))
+            .find(|s| s.class() == "script_model")
             .filter(|_| !matches!(recipe, Recipe::Pack | Recipe::Switch))
             .map(|s| {
                 let model = if recipe == Recipe::Chopper {

@@ -149,7 +149,7 @@ pub(super) fn flight(
         let mut prompt = UseSite::new("pick up the lantern").disabled();
         prompt.reach = 48. * INCH;
         prompt.offset.y = 20. * INCH;
-        let trigger = game.sites.iter().find(|s| s.id == state.source).unwrap();
+        let trigger = game.sites.by_id(state.source).unwrap();
         let hit = Collider::compound(vec![(
             Vec3::Y * 10. * INCH,
             Quat::IDENTITY,

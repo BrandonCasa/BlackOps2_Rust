@@ -197,7 +197,7 @@ pub(super) fn operate(
                             .insert(crate::actions::ShellShock::explosion(&time, duration));
                     }
                 }
-                for site in &game.sites {
+                for site in game.sites.iter() {
                     if site.get("script_noteworthy") == "subwoofer_target"
                         && reached(
                             None,

@@ -219,7 +219,7 @@ fn setup(
     server: Res<AssetServer>,
     mut fx: ResMut<Exploders>,
 ) {
-    for pane in game.sites.iter().filter(|s| s.named("transit_glass")) {
+    for pane in game.sites.named("transit_glass") {
         // Native model bounds. The larger pane's origin is five inches
         // below the geometric center. Use the authored orientation as-is.
         let (width, height, offset, broken) = match pane.model() {
@@ -246,8 +246,7 @@ fn setup(
     }
     let mut pits: Vec<Pit> = game
         .sites
-        .iter()
-        .filter(|s| s.named("lava_damage"))
+        .named("lava_damage")
         .filter_map(|site| {
             let scale = site.get("script_float").parse().unwrap_or(1.);
             if scale < 0.1 {

@@ -323,7 +323,9 @@ fn setup(
     *town = Town {
         door: Some((door_model, door.pose, door.get("target").into())),
         cell: cell_pose,
-        roam: sites(&game, "sloth_roam")
+        roam: game
+            .sites
+            .named("sloth_roam")
             .map(|s| s.pose.translation)
             .collect(),
         overhead: game
@@ -343,8 +345,9 @@ fn setup(
             ("sloth_from_maze_begin", "sloth_from_maze_end"),
         ]
         .map(|(a, b)| {
-            sites(&game, a)
-                .zip(sites(&game, b))
+            game.sites
+                .named(a)
+                .zip(game.sites.named(b))
                 .map(|(u, v)| (u.pose.translation, v.pose.translation))
                 .collect()
         }),
@@ -430,10 +433,12 @@ fn setup(
             frightened: false,
         },
     ));
-    for site in sites(&game, "sloth_barricade") {
+    for site in game.sites.named("sloth_barricade") {
         let target = site.get("target");
         let fountain = site.get("script_noteworthy") == "courtyard_fountain";
-        let pieces = sites(&game, target)
+        let pieces = game
+            .sites
+            .named(target)
             .filter(|s| s.class() == "script_model")
             .map(|s| s.spawn(&mut commands, &game, &server))
             .collect();
@@ -475,7 +480,8 @@ fn setup(
             .id();
         nav.block_clips(
             barrier,
-            sites(&game, target)
+            game.sites
+                .named(target)
                 .filter(|s| s.get("script_noteworthy") == "clip")
                 .filter_map(|s| Some((&s.pose, s.collider.as_ref()?))),
         );

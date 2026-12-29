@@ -184,7 +184,7 @@ pub(crate) fn bind(
     };
     let metadata: Metadata = serde_json::from_slice(metadata)
         .map_err(|e| format!("Invalid external entity metadata: {e}"))?;
-    game.sites = metadata
+    let mut sites: Vec<_> = metadata
         .entities
         .iter()
         .filter(|entity| {
@@ -286,7 +286,7 @@ pub(crate) fn bind(
             Some((id, brush))
         })
         .collect();
-    for site in &mut game.sites {
+    for site in &mut sites {
         if let Some(brush) = partitioned.get(&site.id) {
             site.collider = brush.collider();
             continue;
@@ -313,6 +313,7 @@ pub(crate) fn bind(
             site.collider = Some(avian3d::prelude::Collider::compound(pieces));
         }
     }
+    game.sites = crate::maps::Sites::new(sites).into();
     let mut triggers = Vec::new();
     let mut ownership = Vec::new();
     let mut volumes = Vec::new();

@@ -58,7 +58,7 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, mut traps: ResMut<Tr
         commands.spawn((SessionEntity, ejector));
     }
     traps.0.clear();
-    for site in &game.sites {
+    for site in game.sites.iter() {
         let kind = match site.get("targetname") {
             "instant_death" => TrapKind::Kill,
             "instant_death_escape_pod_shaft" => TrapKind::Pod,

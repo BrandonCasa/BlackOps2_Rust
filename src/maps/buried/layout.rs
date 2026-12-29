@@ -260,7 +260,7 @@ fn setup(
     mut session: ResMut<Session>,
 ) {
     *scenes = Scenes::default();
-    for site in sites(&game, "fxanim_dlc3") {
+    for site in game.sites.named("fxanim_dlc3") {
         scenes.bind(&mut commands, &game, &server, site);
     }
     *layout = Layout {
@@ -276,7 +276,9 @@ fn setup(
         fountain: Fountain {
             health: 1000,
             water: Some(Volume::new(game.site("maze_fountain_water_trigger"))),
-            exits: sites(&game, "fountain_transport_end_location")
+            exits: game
+                .sites
+                .named("fountain_transport_end_location")
                 .map(|s| s.pose)
                 .collect(),
             ..default()
@@ -284,9 +286,11 @@ fn setup(
         ..default()
     };
     crate::economy::source_shuffle(&mut layout.maze.order, &mut session);
-    for (index, site) in sites(&game, "hole_breakthrough").enumerate() {
+    for (index, site) in game.sites.named("hole_breakthrough").enumerate() {
         let target = site.get("target");
-        let boards = sites(&game, target)
+        let boards = game
+            .sites
+            .named(target)
             .find(|s| s.get("script_noteworthy") != "clip")
             .expect("tunnel boards");
         commands.spawn((
@@ -307,7 +311,7 @@ fn setup(
         .mover_shapes
         .collider("p6_zm_bu_hedge_gate", |_| true)
         .expect("maze hedge collision");
-    for gate in sites(&game, "maze_blocker") {
+    for gate in game.sites.named("maze_blocker") {
         let number = gate
             .get("script_noteworthy")
             .trim_start_matches("blocker_")
@@ -332,10 +336,14 @@ fn setup(
         .filter(|s| s.get("script_noteworthy") == "zombie_sliding_bookcase")
     {
         let name = trigger.get("target");
-        let model = sites(&game, name)
+        let model = game
+            .sites
+            .named(name)
             .find(|s| s.class() == "script_model")
             .unwrap();
-        let wall = sites(&game, name)
+        let wall = game
+            .sites
+            .named(name)
             .find(|s| s.class() == "script_brushmodel")
             .unwrap();
         let original = Volume::new(wall);

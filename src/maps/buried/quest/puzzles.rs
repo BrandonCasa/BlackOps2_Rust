@@ -74,7 +74,7 @@ pub(super) fn setup(
         anchor(&mut commands, board, joint, e);
         panel.lights[i] = Some(e);
     }
-    for s in sites(&game, "sq_bp_button") {
+    for s in game.sites.named("sq_bp_button") {
         let e = s.spawn(&mut commands, &game, &server);
         let index = LAMPS
             .iter()
@@ -93,7 +93,9 @@ pub(super) fn setup(
     }
     *maze = Maze {
         order: [0, 1, 2, 3],
-        blockers: sites(&game, "maze_blocker")
+        blockers: game
+            .sites
+            .named("maze_blocker")
             .map(|b| {
                 (
                     b.get("script_noteworthy")
@@ -106,7 +108,7 @@ pub(super) fn setup(
             .collect(),
         ..default()
     };
-    for (id, s) in sites(&game, "sq_maze_lever").enumerate() {
+    for (id, s) in game.sites.named("sq_maze_lever").enumerate() {
         let e = s.spawn(&mut commands, &game, &server);
         let name = s.model().rsplit('_').next().unwrap().to_string();
         let mut prompt = UseSite::new(format!("flip the {name} switch")).disabled();

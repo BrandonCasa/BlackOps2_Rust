@@ -34,10 +34,12 @@ impl CorpseRoom {
 }
 
 pub(super) fn setup(mut commands: Commands, game: Res<GameDefinition>, assets: Res<AssetServer>) {
-    for site in named(&game, "sq_dragon_lion_ball") {
+    for site in game.sites.named("sq_dragon_lion_ball") {
         let index = usize::from(site.get("script_noteworthy") == "m_drg_tail");
         let note = ["sq_sliquify_r", "sq_sliquify_m"][index];
-        let ledge = named(&game, "sq_sliquify_ball")
+        let ledge = game
+            .sites
+            .named("sq_sliquify_ball")
             .find(|s| s.get("script_noteworthy") == note)
             .expect("sliquifier ball perch")
             .pose;

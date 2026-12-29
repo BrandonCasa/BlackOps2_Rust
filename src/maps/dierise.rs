@@ -261,9 +261,11 @@ fn setup(
                 break;
             }
         }
-        for button in game.sites.iter().filter(|q| {
-            q.named("elevator_key_console_trigger") && q.get("script_noteworthy") == name
-        }) {
+        for button in game
+            .sites
+            .named("elevator_key_console_trigger")
+            .filter(|q| q.get("script_noteworthy") == name)
+        {
             let floor: usize = button
                 .get("script_parameters")
                 .parse()
@@ -278,11 +280,7 @@ fn setup(
                 UseSite::new("call elevator").disabled(),
             ));
         }
-        for indicator in game
-            .sites
-            .iter()
-            .filter(|q| q.named(&format!("elevator_{name}_indicator")))
-        {
+        for indicator in game.sites.named(&format!("elevator_{name}_indicator")) {
             indicator.spawn(&mut commands, &game, &server);
         }
     }

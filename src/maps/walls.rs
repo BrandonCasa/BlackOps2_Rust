@@ -25,11 +25,7 @@ pub(crate) fn place(
         .strip_prefix("placement.wall.")
         .and_then(|id| id.parse().ok())
         .expect("wall buy source id");
-    let site = game
-        .sites
-        .iter()
-        .find(|s| s.id == id)
-        .expect("wall buy source");
+    let site = game.sites.by_id(id).expect("wall buy source");
     let weapon = site.get("zombie_weapon_upgrade");
     if weapon == "claymore_zm" {
         commands.entity(trigger).insert(ClaymoreWall);

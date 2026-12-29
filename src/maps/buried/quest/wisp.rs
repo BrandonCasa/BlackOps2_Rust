@@ -93,7 +93,7 @@ pub(super) fn setup(
         ],
         ..default()
     };
-    for (i, s) in sites(&game, "sq_tunnel_sign").enumerate() {
+    for (i, s) in game.sites.named("sq_tunnel_sign").enumerate() {
         let e = s.spawn(&mut commands, &game, &server);
         let hit = Collider::compound(vec![(
             Vec3::NEG_Y * 15. * INCH,
@@ -136,7 +136,9 @@ fn route(game: &GameDefinition, session: &mut Session, sign: &Sign, maxis: bool)
     let mut target = sign.target.as_str();
     let mut speed = 10.;
     while !target.is_empty() && path.len() < game.sites.len() {
-        let Some(site) = sites(game, target)
+        let Some(site) = game
+            .sites
+            .named(target)
             .filter(|s| s.class() == class)
             .enumerate()
             .fold(None, |prior, (i, s)| {
@@ -209,7 +211,7 @@ pub(super) fn signs(
             .map(|(_, _, s)| (s.bit, s.model.as_str()))
             .collect::<Vec<_>>();
         codes.sort_by_key(|s| s.0);
-        for (spot, (_, model)) in sites(&game, "sq_code_pos").zip(codes) {
+        for (spot, (_, model)) in game.sites.named("sq_code_pos").zip(codes) {
             let model = format!("{}_code", model.replace("consumption", "consump"));
             prop(&mut commands, &game, &server, &model, spot.pose);
         }

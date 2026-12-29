@@ -75,7 +75,11 @@ pub(super) fn setup(
     profile: Res<Profile>,
     mut fx: ResMut<Exploders>,
 ) {
-    for source in named(&game, "fxanim").filter(|s| s.model() == "fxanim_zom_highrise_dragon_mod") {
+    for source in game
+        .sites
+        .named("fxanim")
+        .filter(|s| s.model() == "fxanim_zom_highrise_dragon_mod")
+    {
         let mut animation = ScriptAnimation::default();
         animation.play("fxanim_zom_highrise_dragon_idle_anim", true);
         let side = if source.get("fxanim_scene_1") == "dragon_a" {
@@ -96,7 +100,7 @@ pub(super) fn setup(
     }
     tower.winds = ["north", "south", "east", "west"];
     let mut colors = ["blk", "blu", "grn", "red"];
-    let mut sites = named(&game, "sq_tile_loc_random").collect::<Vec<_>>();
+    let mut sites = game.sites.named("sq_tile_loc_random").collect::<Vec<_>>();
     crate::economy::source_shuffle(&mut tower.winds, &mut session);
     crate::economy::source_shuffle(&mut colors, &mut session);
     crate::economy::source_shuffle(&mut sites, &mut session);
@@ -124,7 +128,7 @@ pub(super) fn setup(
             .tiles
             .push((wind, color, i + 1, a.pose.translation, b.pose.translation));
     }
-    for s in named(&game, "sq_tower_leg") {
+    for s in game.sites.named("sq_tower_leg") {
         let leg = s
             .get("script_noteworthy")
             .strip_prefix("sq_tower_")

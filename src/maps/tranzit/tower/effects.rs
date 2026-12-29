@@ -21,8 +21,7 @@ impl Show {
     pub fn new(game: &GameDefinition) -> Self {
         let poles = game
             .sites
-            .iter()
-            .filter(|s| s.named("sq_common_pole_fx"))
+            .named("sq_common_pole_fx")
             .map(|s| {
                 let mut waypoints = vec![s.pose.translation];
                 let mut next = s.get("target");

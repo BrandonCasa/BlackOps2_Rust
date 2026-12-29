@@ -339,7 +339,7 @@ fn setup(
             }
         }
     }
-    for spot in sites(&game, "sq_amplifier_spot") {
+    for spot in game.sites.named("sq_amplifier_spot") {
         let e = spot.spawn(&mut commands, &game, &server);
         let drone = audio::emit_loop(
             &mut commands,

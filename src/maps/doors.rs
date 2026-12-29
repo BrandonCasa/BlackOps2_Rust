@@ -59,7 +59,7 @@ pub(crate) fn assemble(
         targets.insert(trigger.source["target"].as_str(), definition);
     }
 
-    for part in &game.sites {
+    for part in game.sites.iter() {
         let Some(&door) = targets.get(part.get("targetname")) else {
             continue;
         };

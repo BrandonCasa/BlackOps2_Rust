@@ -101,7 +101,7 @@ fn setup(
         (Recipe::Booze, "booze_p6_zm_bu_booze"),
         (Recipe::Candy, "candy_p6_zm_bu_sloth_candy_bowl"),
     ] {
-        for s in sites(&game, key) {
+        for s in game.sites.named(key) {
             if s.get("script_forcespawn") == "1" {
                 stock.jail.insert(recipe, (s.id, s.pose));
             } else {
@@ -109,7 +109,7 @@ fn setup(
             }
         }
     }
-    for site in sites(&game, "piece_purchase") {
+    for site in game.sites.named("piece_purchase") {
         let kind = match site.get("script_noteworthy") {
             "candy" => Recipe::Candy,
             "booze" => Recipe::Booze,
@@ -124,7 +124,7 @@ fn setup(
     }
     let rules: serde_json::Value =
         serde_json::from_str(include_str!("../../../gameplay/buried/rules.json")).unwrap();
-    for source in sites(&game, "chalk_p6_zm_bu_chalk") {
+    for source in game.sites.named("chalk_p6_zm_bu_chalk") {
         let key = source.get("script_noteworthy");
         let weapon = WeaponId(format!("weapon.{key}"));
         let def = game.content.weapon(&weapon).expect("wallbuy weapon");
@@ -159,7 +159,7 @@ fn setup(
             },
         );
     }
-    for s in sites(&game, "chalk_buildable_trigger") {
+    for s in game.sites.named("chalk_buildable_trigger") {
         let pose = game.site(s.get("target")).pose;
         let question = native_fx::emit(&mut commands, "maps/zombie/fx_zmb_wall_buy_question", pose);
         commands.spawn((

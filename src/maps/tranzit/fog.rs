@@ -114,7 +114,7 @@ pub(super) struct Fog {
 }
 
 fn setup(mut commands: Commands, game: Res<GameDefinition>) {
-    for source in game.sites.iter().filter(|s| s.named("screecher_escape")) {
+    for source in game.sites.named("screecher_escape") {
         let index = AREAS
             .iter()
             .position(|&s| s == source.get("script_noteworthy"))

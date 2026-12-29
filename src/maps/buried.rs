@@ -156,10 +156,6 @@ impl bevy::app::Plugin for Plugin {
     }
 }
 
-fn sites<'a>(game: &'a GameDefinition, name: &'a str) -> impl Iterator<Item = &'a Site> {
-    game.sites.iter().filter(move |s| s.named(name))
-}
-
 fn forward(player: &Player) -> Vec3 {
     Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z
 }

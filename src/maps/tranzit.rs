@@ -122,8 +122,8 @@ impl Volume {
 }
 fn volumes(game: &GameDefinition, name: &str) -> Vec<Volume> {
     game.sites
-        .iter()
-        .filter(|s| s.named(name) && s.collider.is_some())
+        .named(name)
+        .filter(|s| s.collider.is_some())
         .map(Volume::new)
         .collect()
 }

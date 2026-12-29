@@ -77,7 +77,7 @@ impl Opening {
             };
         }
         let name = format!("tag_entry_point{}", i + 1);
-        let sites = game.sites.iter().filter(|s| s.named(&name));
+        let sites = game.sites.named(&name);
         let trigger = sites
             .clone()
             .find(|s| s.get("script_noteworthy") == "zombie")
@@ -187,8 +187,8 @@ pub(super) fn spawn(
         let tag = format!("tag_entry_point{}", slot + 1);
         let barrier = game
             .sites
-            .iter()
-            .find(|s| s.named(&tag) && s.class().starts_with("zbarrier_"))
+            .named(&tag)
+            .find(|s| s.class().starts_with("zbarrier_"))
             .unwrap();
         let n = barrier.get("zbarriernumboards").parse().unwrap();
         for i in 1..=n {

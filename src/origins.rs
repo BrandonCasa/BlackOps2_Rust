@@ -14,7 +14,7 @@ pub struct GameDefinition {
     #[serde(skip)]
     pub map: crate::maps::MapId,
     #[serde(skip)]
-    pub(crate) sites: Vec<crate::maps::Site>,
+    pub(crate) sites: std::sync::Arc<crate::maps::Sites>,
     #[serde(skip)]
     pub(crate) walk_surfaces: std::collections::BTreeMap<u32, Vec<(usize, zones::Brush)>>,
     #[serde(skip)]

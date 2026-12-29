@@ -100,11 +100,7 @@ fn setup(
             UseSite::new("").disabled(),
         ));
     }
-    if let Some(site) = game
-        .sites
-        .iter()
-        .find(|s| s.named("bank_teller_tazer_trig"))
-    {
+    if let Some(site) = game.sites.named("bank_teller_tazer_trig").next() {
         let trigger = game.site(site.get("target"));
         let spot = game.site(trigger.get("target")).pose.translation - Vec3::Y * 40. * INCH;
         commands.spawn((
@@ -409,7 +405,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
             "balance":account.balance,"stored":account.locker.as_ref().map(|a|&a.weapon.definition),
             "teller":account.teller,"pending":account.cash,
             "switch":world.get_resource::<GameDefinition>().and_then(|game|
-                game.sites.iter().find(|s|s.named("bank_teller_tazer_trig")).map(|s|s.pose.translation)),
+                game.sites.named("bank_teller_tazer_trig").next().map(|s|s.pose.translation)),
             "cash":account.drop.and_then(|entity|world.get::<Transform>(entity)).map(|pose|pose.translation)
         });
     }

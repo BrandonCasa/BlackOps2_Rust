@@ -44,45 +44,8 @@ fn native_angles(text: &str) -> Quat {
     Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-pitch) * Quat::from_rotation_x(roll)
 }
 
-#[derive(Clone)]
-pub(crate) struct Site {
-    pub id: u32,
-    pub pose: Transform,
-    pub fields: std::collections::BTreeMap<String, String>,
-    pub collider: Option<avian3d::prelude::Collider>,
-}
-
-impl Site {
-    fn get(&self, key: &str) -> &str {
-        self.fields.get(key).map_or("", String::as_str)
-    }
-    fn named(&self, name: &str) -> bool {
-        self.get("targetname") == name
-    }
-    fn model(&self) -> &str {
-        self.get("model")
-    }
-    fn class(&self) -> &str {
-        self.get("classname")
-    }
-    fn spawn(
-        &self,
-        commands: &mut Commands,
-        game: &GameDefinition,
-        server: &AssetServer,
-    ) -> Entity {
-        prop(commands, game, server, self.model(), self.pose)
-    }
-}
-
-impl GameDefinition {
-    fn site(&self, name: &str) -> &Site {
-        self.sites
-            .iter()
-            .find(|s| s.named(name))
-            .unwrap_or_else(|| panic!("{} missing script target {name}", self.map.title()))
-    }
-}
+mod sites;
+pub(crate) use sites::{Site, Sites};
 
 fn prop(
     commands: &mut Commands,

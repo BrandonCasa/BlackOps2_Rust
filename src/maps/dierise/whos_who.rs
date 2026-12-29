@@ -156,31 +156,31 @@ fn touches(site: &Site, point: Vec3) -> bool {
 }
 
 fn inside(game: &GameDefinition, name: &str, point: Vec3) -> bool {
-    game.sites
-        .iter()
-        .any(|s| s.named(name) && touches(s, point))
+    game.sites.named(name).any(|s| touches(s, point))
 }
 
 fn elevator(game: &GameDefinition, point: Vec3) -> bool {
-    game.sites.iter().any(|s| {
-        matches!(
-            s.get("targetname"),
-            "elevator_1b"
-                | "elevator_1c"
-                | "elevator_1d"
-                | "elevator_3a"
-                | "elevator_3b"
-                | "elevator_3c"
-                | "elevator_3d"
-        ) && touches(s, point)
-    })
+    [
+        "elevator_1b",
+        "elevator_1c",
+        "elevator_1d",
+        "elevator_3a",
+        "elevator_3b",
+        "elevator_3c",
+        "elevator_3d",
+    ]
+    .into_iter()
+    .any(|name| inside(game, name, point))
 }
 
 fn next_node(game: &GameDefinition, name: &str, index: &mut usize) -> Vec3 {
-    let nodes: Vec<_> = game.sites.iter().filter(|s| s.named(name)).collect();
-    let point = nodes[*index].pose.translation;
-    *index = (*index + 1) % nodes.len();
-    point
+    let mut nodes = game.sites.named(name);
+    let count = nodes.len();
+    let node = nodes
+        .nth(*index)
+        .unwrap_or_else(|| panic!("Die Rise missing respawn node {name} at {index}"));
+    *index = (*index + 1) % count;
+    node.pose.translation
 }
 
 fn positions(

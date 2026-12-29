@@ -129,10 +129,6 @@ fn flash(commands: &mut Commands, pose: Transform) {
     native_fx::emit(commands, "maps/zombie_highrise/fx_highrise_sq_flash", pose);
 }
 
-fn named<'a>(game: &'a GameDefinition, label: &'a str) -> impl Iterator<Item = &'a Site> {
-    game.sites.iter().filter(move |s| s.named(label))
-}
-
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     let Some(tower) = world.get_resource::<Tower>() else {
