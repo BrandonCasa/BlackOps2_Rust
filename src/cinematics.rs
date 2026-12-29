@@ -12,7 +12,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-#[cfg(all(windows, feature = "renzora"))]
+#[cfg(all(feature = "renzora", any(windows, test)))]
 mod embedded;
 
 #[derive(Resource, Default)]
