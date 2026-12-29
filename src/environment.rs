@@ -30,22 +30,9 @@ pub struct MudDefinition {
     pub stamin_scale: f32,
     pub step: f32,
     pub stamin_step: f32,
-    #[serde(deserialize_with = "mud_interval")]
+    #[serde(deserialize_with = "crate::gameplay::clock::interval")]
     pub interval: f32,
     pub volumes: Vec<VolumeDefinition>,
-}
-
-const MUD_CLOCK_EPSILON: f32 = 1e-6;
-
-fn mud_interval<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
-    let interval: f32 = serde::Deserialize::deserialize(deserializer)?;
-    // The stepping loop must stop when the motion clock reaches zero.
-    if !interval.is_finite() || interval <= MUD_CLOCK_EPSILON {
-        return Err(serde::de::Error::custom(
-            "mud interval must exceed the clock tolerance",
-        ));
-    }
-    Ok(interval)
 }
 
 #[test]
@@ -245,29 +232,25 @@ pub(crate) fn slow(
                 crate::life::LifeState::Standing | crate::life::LifeState::Downed
             );
         motion.muddy = muddy;
-        motion.clock += time.delta_secs();
-        while motion.clock + MUD_CLOCK_EPSILON >= mud.interval {
-            motion.clock = (motion.clock - mud.interval).max(0.);
-            let stamin = game
-                .content
-                .perks
-                .iter()
-                .any(|p| p.sprint.is_some() && owned.owned.contains(&p.id));
-            let (target, step) = if !muddy {
-                (1., 1.)
-            } else if stamin {
-                (mud.stamin_scale, mud.stamin_step)
-            } else {
-                (mud.scale, mud.step)
-            };
-            if motion.scale != target {
-                motion.scale = if motion.scale > target + step {
-                    motion.scale - step
-                } else {
-                    target
-                };
-            }
+        let steps =
+            crate::gameplay::clock::advance(&mut motion.clock, time.delta_secs(), mud.interval);
+        if steps == 0 {
+            continue;
         }
+        let (target, step) = if !muddy {
+            (1., 1.)
+        } else if game
+            .content
+            .perks
+            .iter()
+            .any(|p| p.sprint.is_some() && owned.owned.contains(&p.id))
+        {
+            (mud.stamin_scale, mud.stamin_step)
+        } else {
+            (mud.scale, mud.step)
+        };
+        // Leaving mud or gaining Stamin-Up lifts the slowdown immediately.
+        motion.scale = (motion.scale - step * steps as f32).max(target);
     }
 }
 

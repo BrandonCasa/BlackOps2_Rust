@@ -125,7 +125,6 @@ pub struct SoloEpisode {
 pub(crate) fn reset(world: &mut World) {
     world.resource_mut::<Messages<RemoteRevive>>().clear();
     world.resource_mut::<Messages<PlayerRevived>>().clear();
-    world.insert_resource(crate::player_health::HealthEvidence::default());
     world.insert_resource(crate::perks::PerkEvidence::default());
 }
 pub struct SoloRevivePlugin;

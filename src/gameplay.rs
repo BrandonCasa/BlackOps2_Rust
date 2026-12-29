@@ -1,3 +1,4 @@
+pub(crate) mod clock;
 use crate::{
     GameState,
     assets::GameDefinition,

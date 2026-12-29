@@ -21,7 +21,7 @@ use crate::{
     movement::{Mobility, SprintState},
     navigation::Navigation,
     player::{Player, player_bounds, starting_weapons},
-    player_health::{HealthEvidence, Recovery},
+    player_health::Recovery,
     weapons::WeaponInventory,
 };
 use avian3d::prelude::*;
@@ -174,7 +174,6 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
         }
         app.init_resource::<Session>()
             .init_resource::<Navigation>()
-            .init_resource::<HealthEvidence>()
             .add_systems(Startup, crate::navigation::reset);
     }
     if headless {

@@ -148,7 +148,6 @@ pub(crate) fn resolve(
     attribution: Attribution,
     enemies: Query<&Zombie>,
     definition: Res<GameDefinition>,
-    mut evidence: ResMut<crate::player_health::HealthEvidence>,
     mut accepted: MessageWriter<DamageApplied>,
     life_events: (
         MessageWriter<crate::player_health::PlayerDamage>,
@@ -264,7 +263,6 @@ pub(crate) fn resolve(
             && health.state() != crate::life::LifeState::Standing
             && !(out_of_bounds && health.state() == crate::life::LifeState::Downed)
         {
-            evidence.terminal_rejections += 1;
             continue;
         }
         if player
@@ -336,7 +334,6 @@ pub(crate) fn resolve(
                 .as_mut()
                 .is_some_and(|r| !r.accepts_swipe(impact.attacker))
         {
-            evidence.immunity_rejections += 1;
             continue;
         }
         if player && matches!(impact.source, ImpactSource::Enemy(_)) {
@@ -352,7 +349,6 @@ pub(crate) fn resolve(
             && !tank_crush
             && recovery.as_ref().is_some_and(|r| r.immunity > 0.)
         {
-            evidence.immunity_rejections += 1;
             continue;
         }
         if player
@@ -475,7 +471,6 @@ pub(crate) fn resolve(
         };
         if player {
             if matches!(outcome, DamageOutcome::Ignored { .. }) {
-                evidence.terminal_rejections += 1;
                 continue;
             }
             let terminal = matches!(outcome, DamageOutcome::HumanDied { .. });
@@ -535,7 +530,6 @@ fn impacts_after_a_lethal_hit_cannot_damage_the_corpses_helmet() {
     app.insert_resource(game)
         .init_resource::<DamageQueue>()
         .init_resource::<Session>()
-        .init_resource::<crate::player_health::HealthEvidence>()
         .init_resource::<crate::perk_effects::EffectEvidence>()
         .init_resource::<crate::powerups::PowerupEffects>()
         .add_message::<DamageApplied>()
