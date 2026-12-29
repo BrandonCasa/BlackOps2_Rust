@@ -204,7 +204,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         (Some(player), firing)
     }).unwrap_or_default();
     let enemies:Vec<_>=world.query::<(Entity,&crate::enemies::Zombie,&Transform,&Vitality,Option<&crate::rounds::SpawnZone>,Option<&crate::generators::GeneratorDefender>,Option<&crate::hit_regions::Hitboxes>,Option<&InheritedVisibility>)>().iter(world).map(|(e,z,t,h,zone,defender,boxes,visibility)| {
-        let head_offset=boxes.and_then(|boxes|boxes.volumes.iter().find(|v|v.region.head())).map(|v|(v.start+v.end)*0.5);
+        let head_offset=boxes.and_then(|boxes|boxes.volumes.iter().find(|v|v.region.head())).map(|v|v.center);
         let head=head_offset.map(|p|t.transform_point(p).to_array());
         let aim=t.transform_point(boxes.and_then(aim_point).unwrap_or(Vec3::ZERO));
         json!({"entity":e.to_bits(),"position":t.translation.to_array(),"aim":aim.to_array(),"head":head,"head_offset":head_offset.map(|p|p.to_array()),"definition":z.definition.0,"generator":defender.map(|d|&d.generator.0),"health":h.current(),"life":format!("{:?}",h.state()),"visible":visibility.is_some_and(|v|v.get()),"emerged":z.completed_emerging(),"action":format!("{:?}",z.action),"velocity":z.velocity.to_array(),"route":z.route_state(),"zone":zone.map(|z|z.0.0.clone())})
@@ -557,7 +557,7 @@ pub(super) fn aim_point(boxes: &crate::hit_regions::Hitboxes) -> Option<Vec3> {
                 .volumes
                 .iter()
                 .find(|v| v.region == region)
-                .map(|v| (v.start + v.end) * 0.5)
+                .map(|v| v.center)
         })
 }
 #[derive(Component)]

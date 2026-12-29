@@ -3,9 +3,13 @@ use crate::{
     player::Player,
     weapons::HitRegion,
 };
+use avian3d::parry::{
+    math::Pose3,
+    query::{Ray, RayCast},
+    shape::{Capsule as RegionCapsule, Cuboid as RegionBox},
+};
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use std::sync::OnceLock;
 
 #[derive(Component)]
 pub(crate) struct SkeletalReady;
@@ -27,28 +31,53 @@ struct NativeVolume {
     bounds: [Vec3; 2],
     sphere: [f32; 4],
 }
+enum HitShape {
+    Capsule(RegionCapsule),
+    Bone(NativeVolume),
+}
+
 pub struct HitVolume {
     pub id: String,
     pub region: HitRegion,
-    pub start: Vec3,
-    pub end: Vec3,
-    shape: OnceLock<Collider>,
-    native: Option<NativeVolume>,
+    pub center: Vec3,
+    shape: HitShape,
 }
+
 impl HitVolume {
-    fn shape(&self) -> &Collider {
-        self.shape.get_or_init(|| {
-            let native = self.native.as_ref().expect("unbound hit volume");
-            let (scale, rotation, _) = native.bone.to_scale_rotation_translation();
-            let extent = (native.bounds[1] - native.bounds[0]) * scale.abs();
-            Collider::compound(vec![(
-                self.start,
-                rotation,
-                Collider::cuboid(extent.x, extent.y, extent.z),
-            )])
-        })
+    fn capsule(id: String, region: HitRegion, radius: f32, start: Vec3, end: Vec3) -> Self {
+        Self {
+            id,
+            region,
+            center: (start + end) * 0.5,
+            shape: HitShape::Capsule(RegionCapsule::new(start, end, radius)),
+        }
+    }
+
+    fn interval(&self, ray: &Ray, reverse: &Ray, range: f32) -> Option<(f32, f32)> {
+        // Solid casts return zero from inside a volume, clipping the interval
+        // at either endpoint of a shot. Both rays are in actor space.
+        fn span(shape: &impl RayCast, ray: &Ray, reverse: &Ray, range: f32) -> Option<(f32, f32)> {
+            let start = shape.cast_local_ray(ray, range, true)?;
+            let end = range - shape.cast_local_ray(reverse, range, true)?;
+            (end > start).then_some((start, end))
+        }
+        match &self.shape {
+            HitShape::Capsule(shape) => span(shape, ray, reverse, range),
+            HitShape::Bone(native) => {
+                let (scale, rotation, _) = native.bone.to_scale_rotation_translation();
+                let extent = (native.bounds[1] - native.bounds[0]) * scale.abs();
+                let pose = Pose3::from_parts(self.center, rotation);
+                span(
+                    &RegionBox::new(extent * 0.5),
+                    &ray.inverse_transform_by(&pose),
+                    &reverse.inverse_transform_by(&pose),
+                    range,
+                )
+            }
+        }
     }
 }
+
 #[derive(Component, Default)]
 pub struct Hitboxes {
     pub disabled: Vec<HitRegion>,
@@ -81,16 +110,13 @@ impl Hitboxes {
             } else {
                 0.
             };
-            let start = Vec3::new(x, a, 0.);
-            let end = Vec3::new(x, b, 0.);
-            HitVolume {
-                id: format!("body.{index}"),
+            HitVolume::capsule(
+                format!("body.{index}"),
                 region,
-                start,
-                end,
-                shape: Collider::capsule_endpoints(radius, start, end).into(),
-                native: None,
-            }
+                radius,
+                Vec3::new(x, a, 0.),
+                Vec3::new(x, b, 0.),
+            )
         })
         .collect();
         Self {
@@ -102,40 +128,22 @@ impl Hitboxes {
         let mut boxes = Self::humanoid(2.4, 0.5);
         boxes.volumes.retain(|v| v.region != HitRegion::Arm);
         for (region, x) in [(HitRegion::LeftArm, 0.6), (HitRegion::RightArm, -0.6)] {
-            let start = Vec3::new(x, 0.25, 0.);
-            let end = Vec3::new(x, 0.6, 0.);
-            boxes.volumes.push(HitVolume {
-                id: format!("panzer.{region:?}"),
+            boxes.volumes.push(HitVolume::capsule(
+                format!("panzer.{region:?}"),
                 region,
-                start,
-                end,
-                shape: Collider::capsule_endpoints(0.2, start, end).into(),
-                native: None,
-            });
+                0.2,
+                Vec3::new(x, 0.25, 0.),
+                Vec3::new(x, 0.6, 0.),
+            ));
         }
-        let start = Vec3::new(0., 0.4, 0.4);
-        let end = Vec3::new(0., 0.65, 0.4);
-        boxes.volumes.push(HitVolume {
-            id: "panzer.powerplant".into(),
-            region: HitRegion::Powerplant,
-            start,
-            end,
-            shape: Collider::capsule_endpoints(0.15, start, end).into(),
-            native: None,
-        });
+        boxes.volumes.push(HitVolume::capsule(
+            "panzer.powerplant".into(),
+            HitRegion::Powerplant,
+            0.15,
+            Vec3::new(0., 0.4, 0.4),
+            Vec3::new(0., 0.65, 0.4),
+        ));
         boxes
-    }
-    pub fn nearest_region(&self, transform: &Transform, point: Vec3) -> HitRegion {
-        let local = transform.compute_affine().inverse().transform_point3(point);
-        self.volumes
-            .iter()
-            .filter(|v| !self.disabled_region(v.region))
-            .min_by(|a, b| {
-                ((a.start + a.end) * 0.5)
-                    .distance_squared(local)
-                    .total_cmp(&((b.start + b.end) * 0.5).distance_squared(local))
-            })
-            .map_or(HitRegion::None, |v| v.region)
     }
     fn disabled_region(&self, region: HitRegion) -> bool {
         self.disabled.iter().any(|disabled| {
@@ -153,66 +161,40 @@ impl Hitboxes {
         direction: Dir3,
         range: f32,
     ) -> f32 {
+        let actor = Pose3::from_parts(pose.translation, pose.rotation);
+        let ray = Ray::new(origin, *direction).inverse_transform_by(&actor);
+        let reverse =
+            Ray::new(origin + *direction * range, -*direction).inverse_transform_by(&actor);
         let intervals = self
             .volumes
             .iter()
             .filter(|v| !self.disabled_region(v.region))
-            .filter_map(|v| {
-                let shape = v.shape();
-                let (start, _) = shape.cast_ray(
-                    pose.translation,
-                    pose.rotation,
-                    origin,
-                    *direction,
-                    range,
-                    true,
-                )?;
-                let end = if shape.contains_point(
-                    pose.translation,
-                    pose.rotation,
-                    origin + *direction * range,
-                ) {
-                    range
-                } else {
-                    let (reverse, _) = shape.cast_ray(
-                        pose.translation,
-                        pose.rotation,
-                        origin + *direction * range,
-                        -*direction,
-                        range,
-                        true,
-                    )?;
-                    range - reverse
-                };
-                (end > start).then_some((start, end))
-            });
-        if self.volumes.iter().any(|volume| volume.native.is_some()) {
+            .filter_map(|v| v.interval(&ray, &reverse, range));
+        if self
+            .volumes
+            .iter()
+            .any(|v| matches!(v.shape, HitShape::Bone(_)))
+        {
             // Penetration spans gaps between bones.
             return intervals
-                .fold(None, |span, (start, end)| {
-                    Some(span.map_or((start, end), |(a, b): (f32, f32)| {
-                        (a.min(start), b.max(end))
-                    }))
-                })
+                .reduce(|(a, b), (start, end)| (a.min(start), b.max(end)))
                 .map_or(0., |(start, end)| end - start);
         }
         let mut intervals: Vec<_> = intervals.collect();
-        intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+        intervals.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut intervals = intervals.into_iter();
+        let Some((mut start, mut end)) = intervals.next() else {
+            return 0.;
+        };
         let mut total = 0.;
-        let mut previous: Option<(f32, f32)> = None;
-        for (start, end) in intervals {
-            if let Some((a, b)) = previous {
-                if start <= b {
-                    previous = Some((a, b.max(end)));
-                } else {
-                    total += b - a;
-                    previous = Some((start, end));
-                }
-            } else {
-                previous = Some((start, end));
+        for (a, b) in intervals {
+            if a > end {
+                total += end - start;
+                start = a;
             }
+            end = end.max(b);
         }
-        total + previous.map_or(0., |(a, b)| b - a)
+        total + (end - start)
     }
     pub fn cast(
         &self,
@@ -231,24 +213,18 @@ impl Hitboxes {
         direction: Dir3,
         range: f32,
     ) -> Option<(&str, RegionHit)> {
+        let actor = transform.compute_affine();
+        let ray = Ray::new(origin, *direction).inverse_transform_by(&Pose3::from_parts(
+            transform.translation,
+            transform.rotation,
+        ));
         self.volumes
             .iter()
             .filter(|volume| !self.disabled_region(volume.region))
             .filter_map(|volume| {
-                let distance = if let Some(native) = &volume.native {
-                    native.cast(transform, origin, direction.as_vec3(), range)
-                } else {
-                    volume
-                        .shape()
-                        .cast_ray(
-                            transform.translation,
-                            transform.rotation,
-                            origin,
-                            direction.as_vec3(),
-                            range,
-                            true,
-                        )
-                        .map(|(distance, _)| distance)
+                let distance = match &volume.shape {
+                    HitShape::Bone(native) => native.cast(&actor, origin, *direction, range),
+                    HitShape::Capsule(shape) => shape.cast_local_ray(&ray, range, true),
                 }?;
                 Some((
                     volume.id.as_str(),
@@ -261,21 +237,16 @@ impl Hitboxes {
             })
             .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance))
     }
-    pub fn aim_points(
-        &self,
-        transform: &Transform,
-        region: HitRegion,
-    ) -> impl Iterator<Item = Vec3> + '_ {
-        let affine = transform.compute_affine();
-        self.volumes
-            .iter()
-            .filter(move |v| v.region == region)
-            .map(move |v| affine.transform_point3((v.start + v.end) * 0.5))
-    }
 }
 impl NativeVolume {
-    fn cast(&self, actor: &Transform, origin: Vec3, direction: Vec3, range: f32) -> Option<f32> {
-        let inverse = (actor.compute_affine() * self.bone).inverse();
+    fn cast(
+        &self,
+        actor: &bevy::math::Affine3A,
+        origin: Vec3,
+        direction: Vec3,
+        range: f32,
+    ) -> Option<f32> {
+        let inverse = (*actor * self.bone).inverse();
         let start = inverse.transform_point3(origin);
         let delta = inverse.transform_vector3(direction) * range;
         let center = Vec3::new(self.sphere[0], self.sphere[1], self.sphere[2]);
@@ -294,7 +265,7 @@ impl NativeVolume {
             })
         };
         if inside(start) {
-            let inverse = actor.compute_affine().inverse();
+            let inverse = actor.inverse();
             let local_origin = inverse.transform_point3(origin);
             let local_direction = inverse.transform_vector3(direction);
             return (inside(end)
@@ -749,14 +720,14 @@ fn capture(
                 );
             let bounds = binding.bounds.map(Vec3::from_array);
             let center = (bounds[0] + bounds[1]) * 0.5;
-            let start = bone.transform_point3(center);
+            let center = bone.transform_point3(center);
             // Native ray tests invert the joint transform. A collapsed joint
             // must also lose the volume captured before it was hidden.
-            if !start.is_finite() || bone.matrix3.determinant() == 0. {
+            if !center.is_finite() || bone.matrix3.determinant() == 0. {
                 hitboxes.volumes.retain(|volume| volume.id != binding.id);
                 continue;
             }
-            let native = Some(NativeVolume {
+            let shape = HitShape::Bone(NativeVolume {
                 bone,
                 bounds,
                 sphere: binding.sphere,
@@ -770,21 +741,19 @@ fn capture(
             if let Some(index) = index {
                 next = index + 1;
                 let volume = &mut volumes[index];
-                volume.start = start;
-                volume.end = start;
-                volume.shape.take();
-                volume.native = native;
+                volume.center = center;
+                volume.shape = shape;
             } else {
                 if panzer && binding.region == HitRegion::Head {
-                    volumes.retain(|v| v.native.is_some() || v.region == HitRegion::Powerplant);
+                    volumes.retain(|v| {
+                        matches!(v.shape, HitShape::Bone(_)) || v.region == HitRegion::Powerplant
+                    });
                 }
                 volumes.push(HitVolume {
                     id: binding.id.clone(),
                     region: binding.region,
-                    start,
-                    end: start,
-                    shape: OnceLock::new(),
-                    native,
+                    center,
+                    shape,
                 });
             }
         }
@@ -828,7 +797,7 @@ fn capture_tracks_late_joints_without_reordering_or_duplicating_volumes() {
         let volumes = &app.world().get::<Hitboxes>(owner).unwrap().volumes;
         assert_eq!(volumes.len(), expected.len());
         for (item, &(id, point)) in volumes.iter().zip(expected) {
-            assert_eq!((item.id.as_str(), item.start, item.end), (id, point, point));
+            assert_eq!((item.id.as_str(), item.center), (id, point));
         }
     };
     check(&mut app, &[("second", Vec3::Y)]);
@@ -954,4 +923,41 @@ fn shot_passes_a_missed_movement_hull_but_stops_at_a_hitbox_or_wall() {
     let actor = ray(&mut app, 8., true);
     assert_eq!(actor.hits[0].0.target, hull);
     assert_eq!(actor.first_contact, actor.hits[0].0.hit.distance);
+}
+
+#[test]
+fn penetration_clips_to_ray_endpoints_and_skips_disabled_bones() {
+    let pose = Transform::from_xyz(3., 2., -4.).with_rotation(Quat::from_rotation_y(1.));
+    let mut boxes = Hitboxes::default();
+    for (x, region) in [(1., HitRegion::Torso), (3., HitRegion::Helmet)] {
+        let center = Vec3::X * x;
+        boxes.volumes.push(HitVolume {
+            id: format!("{region:?}"),
+            region,
+            center,
+            shape: HitShape::Bone(NativeVolume {
+                bone: bevy::math::Affine3A::from_translation(center),
+                bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+                sphere: [0., 0., 0., 0.75],
+            }),
+        });
+    }
+    let check = |boxes: &Hitboxes, start: f32, range, expected: f32| {
+        let depth = boxes.occupied_distance(
+            &pose,
+            pose.transform_point(Vec3::X * start),
+            pose.right(),
+            range,
+        );
+        assert!(
+            (depth - expected).abs() < 1e-5,
+            "{start} + {range} reached {depth}"
+        );
+    };
+    check(&boxes, 0., 4., 3.);
+    check(&boxes, 1., 2., 2.);
+    check(&boxes, 1., 0.25, 0.25);
+    check(&boxes, 0., 0.25, 0.);
+    boxes.disabled.push(HitRegion::Head);
+    check(&boxes, 0., 4., 1.);
 }

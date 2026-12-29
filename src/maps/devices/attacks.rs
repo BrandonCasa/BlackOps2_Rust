@@ -144,7 +144,7 @@ pub(super) fn operate(
                         .ok()
                         .and_then(|h| h.volumes.iter().find(|v| v.region.head()))
                         .map_or(t.translation + center * 0.75, |v| {
-                            t.transform_point((v.start + v.end) * 0.5)
+                            t.transform_point(v.center)
                         });
                     if !reached(Some(target), t.translation - center, eyes) {
                         continue;
