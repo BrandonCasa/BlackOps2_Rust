@@ -61,62 +61,77 @@ pub(super) fn cast(world: &World, batch: &mut CastBatch) {
 }
 
 fn cast_one<'a>(q: &Queries, cast: &'a Cast, cache: &mut ShapeCache<'a>) -> Option<CastHit> {
+    if !cast.origin.is_finite() || cast.max_distance.is_nan() || cast.max_distance < 0. {
+        return None;
+    }
     let dir = Dir3::new(cast.direction).ok()?;
-    let filter = SpatialQueryFilter::from_mask(cast.collides_with)
-        .with_excluded_entities(cast.exclude.iter().copied());
-    let solid = |entity| {
-        (cast.include_sensors || !q.sensors.contains(entity))
-            && !filter
-                .excluded_entities
-                .contains(&owner_of(&q.parts, entity))
-    };
     let shape = match &cast.shape {
-        CastShape::Ray => {
-            let hit = q.spatial.cast_ray_predicate(
+        CastShape::Ray => None,
+        _ if !cast.rotation.is_normalized() => return None,
+        CastShape::Shape(shape) => Some(cache.get(shape)?),
+        CastShape::Collider(entity) => Some(q.colliders.get(*entity).ok()?),
+    };
+    let mut filter = SpatialQueryFilter::from_mask(cast.collides_with)
+        .with_excluded_entities(cast.exclude.iter().copied());
+    // Avian compares hits strictly below the limit. Renzora includes the endpoint.
+    let config = ShapeCastConfig::from_max_distance(cast.max_distance.next_up());
+    loop {
+        let solid = |entity| {
+            (cast.include_sensors || !q.sensors.contains(entity))
+                && !filter
+                    .excluded_entities
+                    .contains(&owner_of(&q.parts, entity))
+        };
+        let (entity, distance, point, normal) = if let Some(shape) = shape {
+            let hit = q.spatial.cast_shape_predicate(
+                shape,
                 cast.origin,
+                cast.rotation,
                 dir,
-                cast.max_distance,
-                !cast.ignore_origin_penetration,
+                &config,
                 &filter,
                 &solid,
             )?;
-            return Some(CastHit {
-                distance: hit.distance,
-                point: cast.origin + *dir * hit.distance,
-                normal: hit.normal,
-                entity: owner_of(&q.parts, hit.entity),
-            });
+            (hit.entity, hit.distance, hit.point1, hit.normal1)
+        } else {
+            let hit = q.spatial.cast_ray_predicate(
+                cast.origin,
+                dir,
+                config.max_distance,
+                true,
+                &filter,
+                &solid,
+            )?;
+            (
+                hit.entity,
+                hit.distance,
+                cast.origin + *dir * hit.distance,
+                hit.normal,
+            )
+        };
+        // A hollow ray returns the exit surface. A sweep moving deeper can
+        // still hit at zero. Skip such colliders entirely, retrying only on overlap.
+        if cast.ignore_origin_penetration && distance == 0. {
+            filter.excluded_entities.insert(entity);
+            continue;
         }
-        CastShape::Shape(shape) => cache.get(shape)?,
-        CastShape::Collider(entity) => q.colliders.get(*entity).ok()?,
-    };
-    let config = ShapeCastConfig {
-        max_distance: cast.max_distance,
-        ignore_origin_penetration: cast.ignore_origin_penetration,
-        ..default()
-    };
-    let hit = q.spatial.cast_shape_predicate(
-        shape,
-        cast.origin,
-        cast.rotation,
-        dir,
-        &config,
-        &filter,
-        &solid,
-    )?;
-    Some(CastHit {
-        distance: hit.distance,
-        point: hit.point1,
-        normal: hit.normal1,
-        entity: owner_of(&q.parts, hit.entity),
-    })
+        return Some(CastHit {
+            distance,
+            point,
+            normal,
+            entity: owner_of(&q.parts, entity),
+        });
+    }
 }
 
 pub(super) fn overlap(world: &World, batch: &mut OverlapBatch) {
     with_queries(world, |q| {
         let mut cache = ShapeCache::default();
         for (query, found) in batch.queries.iter().zip(&mut batch.hits) {
-            if query.dim != PhysicsDim::D3 {
+            if query.dim != PhysicsDim::D3
+                || !query.position.is_finite()
+                || !query.rotation.is_normalized()
+            {
                 continue;
             }
             let Some(shape) = cache.get(&query.shape) else {
