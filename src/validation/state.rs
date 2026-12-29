@@ -466,7 +466,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     }
     result["speed"] = json!(world.resource::<Time<Virtual>>().relative_speed_f64());
     if let Some(movie) = world.get_resource::<super::cinematic::Playback>() {
-        result["cinematic"] = serde_json::to_value(movie).unwrap();
+        result["cinematic"] = serde_json::to_value(&movie.report).unwrap();
     }
     if let Some(physics) = world.get_resource::<Time<avian3d::prelude::Physics>>() {
         result["physics_seconds"] = json!(physics.elapsed_secs_f64());

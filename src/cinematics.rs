@@ -53,8 +53,6 @@ struct Video {
     pipe: String,
     connection: Option<File>,
     skip_enabled: bool,
-    #[cfg(feature = "dev-tools")]
-    exit_seen: Option<std::time::Instant>,
 }
 impl Drop for Video {
     fn drop(&mut self) {
@@ -245,8 +243,6 @@ impl Sequence {
             pipe,
             connection: None,
             skip_enabled: false,
-            #[cfg(feature = "dev-tools")]
-            exit_seen: None,
         }
     }
 }
@@ -282,42 +278,18 @@ fn advance(
     if **state == GameState::Ending
         && let Some(observed) = observed.as_mut()
     {
-        match observed.poll(&video.pipe) {
-            Ok(controls) => {
-                if let Some(controller) = controller.as_mut() {
-                    for control in controls {
-                        match control.as_str() {
-                            "validator-toggle-pause" => controller.request_pause_toggle(),
-                            "validator-abort" => controller.request_abort(),
-                            _ => {}
-                        }
-                    }
-                }
+        match observed.advance(&video.pipe, &mut video.player, controller.as_deref_mut()) {
+            Ok(true) => {
+                playback.video = None;
+                playback.done = true;
+                next.set(GameState::GameOver);
             }
+            Ok(false) => (),
             Err(reason) => {
                 if observed.failed(reason.clone()) {
                     commands.queue(move |world: &mut World| crate::validation::fail(world, reason));
                 }
-                return;
             }
-        }
-        if let Some(status) = video.player.try_wait().expect("cinematic player status") {
-            let exited = video.exit_seen.get_or_insert_with(std::time::Instant::now);
-            if observed.terminal.is_none()
-                && status.success()
-                && exited.elapsed().as_secs_f32() < 1.
-            {
-                return;
-            }
-            if let Err(reason) = observed.exited() {
-                if observed.failed(reason.clone()) {
-                    commands.queue(move |world: &mut World| crate::validation::fail(world, reason));
-                }
-                return;
-            }
-            playback.video = None;
-            playback.done = true;
-            next.set(GameState::GameOver);
         }
         return;
     }
