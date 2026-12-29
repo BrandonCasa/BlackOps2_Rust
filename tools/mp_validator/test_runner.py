@@ -1,11 +1,11 @@
 """Regression checks for isolated BRP scenarios and process teardown."""
+import json
+import subprocess
+import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
-import json
 from pathlib import Path
-import subprocess
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import Mock, patch
 
 from runner import DEFAULT_MAP, Game, main
@@ -48,6 +48,29 @@ class ArenaTests(unittest.TestCase):
             self.assertEqual([call.args[-1] for call in play.call_args_list],
                              ["origins", "tranzit", "dierise", "buried"])
 
+    def test_unknown_map_and_mode_fail_before_writing_reports(self):
+        for suite, flag, name in [("maps", "--map", "../invalid"),
+                                  ("modes", "--mode", "no_such_mode"),
+                                  ("zombies", "--map", "mp_raid"),
+                                  ("render", "--map", "origins")]:
+            with self.subTest(suite=suite), TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
+                report = Path(tmp) / "report"
+                with self.assertRaises(SystemExit) as error:
+                    main(["--exe", __file__, "--log-dir", str(report), "--suite", suite, flag, name])
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(report.exists())
+
+    def test_mixed_filters_only_launch_the_matching_game(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), \
+                patch("runner.Game") as launch, patch("runner.test_level", return_value={}) as level, \
+                patch("zombies.test_survival", return_value={}) as play:
+            args = ["--exe", __file__, "--log-dir", tmp, "--suite", "maps", "zombies",
+                    "--map", "dierise", "mp_raid"]
+            self.assertEqual(main(args), 0)
+            launch.assert_called_once()
+            self.assertEqual(level.call_args.args[-1], "mp_raid")
+            self.assertEqual(play.call_args.args[-1], "dierise")
+
     def test_arena_cannot_stand_in_for_real_map_coverage(self):
         for args in (["--suite", "maps"], ["--suite", "render"], ["--map", DEFAULT_MAP]):
             with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
@@ -79,6 +102,26 @@ class GameStopTests(unittest.TestCase):
         self.game.call = Mock()
         self.game.process = Mock(spec=subprocess.Popen)
         self.game.process.poll.return_value = None
+
+    def test_teardown_runs_even_when_writing_the_failure_snapshot_fails(self):
+        self.game.last = {"ready": True}
+        self.game.save = Mock(side_effect=OSError("report is full"))
+        with self.assertRaisesRegex(OSError, "report is full"):
+            self.game.__exit__(ValueError, None, None)
+        self.game.process.wait.assert_called_once()
+
+    def test_child_that_ignores_termination_is_still_reaped(self):
+        timeout = subprocess.TimeoutExpired("game", 6)
+        self.game.process.wait.side_effect = [timeout, timeout, -9]
+        self.game.stop()
+        self.game.process.terminate.assert_called_once()
+        self.game.process.kill.assert_called_once()
+        self.assertEqual(self.game.process.wait.call_count, 3)
+
+    def test_malformed_quit_reply_still_waits_for_exit(self):
+        self.game.call.side_effect = json.JSONDecodeError("partial reply", "{", 1)
+        self.game.stop()
+        self.game.process.wait.assert_called_once()
 
     def test_exited_child_is_untouched(self):
         self.game.process.poll.return_value = 0
