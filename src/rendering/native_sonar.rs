@@ -365,11 +365,12 @@ impl Plugin for NativeSonarPlugin {
         app.init_asset::<SonarMaterial>()
             .init_resource::<Contacts>()
             .add_plugins(RenderAssetPlugin::<PreparedSonarMaterial>::default())
-            .add_systems(Startup, load_sources)
+            .add_systems(Startup, load_sources.pipe(crate::assets::install_loaded))
             .add_systems(
                 PostUpdate,
                 (attach_actors, update_contacts)
                     .chain()
+                    .run_if(resource_exists::<SonarAttachmentSources>)
                     .after(TransformSystems::Propagate)
                     .before(super::animated_models::AnimatedModelSystems::SelectLods),
             )
@@ -400,18 +401,28 @@ impl Plugin for NativeSonarPlugin {
             );
     }
 }
-fn load_sources(mut commands: Commands, options: Res<crate::assets::LaunchOptions>) {
+fn load_sources(
+    options: Res<crate::assets::LaunchOptions>,
+) -> Result<SonarAttachmentSources, String> {
     let sources: SonarAttachmentSources =
-        crate::origins::read(&options.asset_root.join("source-attachments.json"));
+        crate::origins::try_read(&options.asset_root.join("source-attachments.json"))?;
     let mms = sources
         .0
         .get("mms")
-        .expect("Export original MMS attachment");
-    assert!(
-        mms.mms_weapon && mms.mms_in_scope && mms.mms_max_dist > 0. && mms.mms_aspect > 0.,
-        "Original MMS attachment fields required"
+        .ok_or("Export original MMS attachment")?;
+    require_export!(
+        mms.mms_weapon && mms.mms_in_scope && mms.mms_aspect > 0.,
+        "Invalid MMS attachment"
     );
-    commands.insert_resource(sources);
+    for (name, attachment) in &sources.0 {
+        if attachment.mms_weapon {
+            require_export!(
+                attachment.mms_max_dist > 0. && attachment.mms_fov == 0.,
+                "Invalid MMS range or unsupported projection for {name}"
+            );
+        }
+    }
+    Ok(sources)
 }
 fn attach_actors(
     mut commands: Commands,
@@ -468,14 +479,6 @@ fn update_contacts(
             }
             continue;
         };
-        assert!(
-            attachment.mms_max_dist.is_finite() && attachment.mms_max_dist > 0.,
-            "Original MMS attachment mmsMaxDist required"
-        );
-        assert_eq!(
-            attachment.mms_fov, 0.,
-            "Port original nonzero MMS projection before binding this attachment"
-        );
         let view = NativeSonarView {
             viewport: Vec4::new(0.25, 0.25, 0.5, 0.5),
             thermal: true,

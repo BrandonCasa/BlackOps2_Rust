@@ -62,8 +62,15 @@ pub(super) struct Lights {
     time: i32,
 }
 
+fn number(text: &str) -> Result<f32, String> {
+    text.parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("Invalid light parameter {text:?}"))
+}
+
 impl Side {
-    fn read(row: &Value, right: bool) -> Self {
+    fn read(row: &Value, right: bool) -> Result<Self, String> {
         let key = |base: &str, alternate: &str| {
             right
                 .then(|| row[alternate].as_str())
@@ -85,45 +92,45 @@ impl Side {
             "generic_flicker" | "generic_flickering" => {
                 (Mode::Burst, Vec2::new(0.05, 0.1), Vec2::new(0., 0.3))
             }
-            _ => panic!("Unsupported source light mixer {name}"),
+            _ => return Err(format!("Unsupported source light mixer {name}")),
         };
         let mut channels = key("_color", "script_light2_color")
-            .expect("light color")
-            .split_whitespace()
-            .map(|v| v.parse::<f32>().expect("source light channel"));
-        let color = Vec3::from_array(std::array::from_fn(|_| {
-            let c = channels.next().expect("RGB source light");
-            if c <= 0.04045 {
+            .ok_or("Missing light color")?
+            .split_whitespace();
+        let mut channel = || {
+            let c = number(channels.next().ok_or("Missing RGB light channel")?)?;
+            Ok::<_, String>(if c <= 0.04045 {
                 c / 12.92
             } else {
                 ((c + 0.055) / 1.055).powf(2.4)
-            }
-        }));
+            })
+        };
+        let color = Vec3::new(channel()?, channel()?, channel()?);
+        if !color.is_finite() {
+            return Err("Light color exceeds linear RGB range".into());
+        }
         let bounds = |field: &str, defaults: Vec2| {
             let value = |suffix: &str, default| {
                 key(
                     &format!("script_{field}_{suffix}"),
                     &format!("script_light2_{field}_{suffix}"),
                 )
-                .map_or(default, |v| {
-                    v.parse::<f32>().expect("source light parameter")
-                })
+                .map_or(Ok(default), number)
             };
-            let a = value("min", defaults.x);
-            let b = value("max", defaults.y);
-            Vec2::new(a.min(b), a.max(b))
+            let a = value("min", defaults.x)?;
+            let b = value("max", defaults.y)?;
+            Ok::<_, String>(Vec2::new(a.min(b), a.max(b)))
         };
-        Self {
+        Ok(Self {
             mode,
             color,
-            intensity: key("intensity", "script_light2_intensity")
-                .expect("light intensity")
-                .parse()
-                .expect("numeric source light intensity"),
-            range: bounds("intensity", range),
-            delay: bounds("delay", delay),
-            wait: bounds("wait", Vec2::new(0.2, 1.5)),
-        }
+            intensity: number(
+                key("intensity", "script_light2_intensity").ok_or("Missing light intensity")?,
+            )?,
+            range: bounds("intensity", range)?,
+            delay: bounds("delay", delay)?,
+            wait: bounds("wait", Vec2::new(0.2, 1.5))?,
+        })
     }
 
     fn value(&self, state: &mut Pulse, random: &mut NativeRandom, now: i32) -> Vec3 {
@@ -142,9 +149,9 @@ impl Side {
                     };
                     state.next = draw(self.range);
                     state.start = now;
-                    state.end = now + ((draw(self.delay) * 1000.) as i32).max(1);
+                    state.end = now.saturating_add(((draw(self.delay) * 1000.) as i32).max(1));
                 }
-                let t = (now - state.start) as f32 / (state.end - state.start) as f32;
+                let t = (now - state.start) as f32 / (state.end - state.start).max(1) as f32;
                 value = state.previous + (state.next - state.previous) * t;
             }
             Mode::Burst => {
@@ -159,14 +166,14 @@ impl Side {
                         } else {
                             self.intensity
                         };
-                        state.end = now + ((draw(self.delay) * 1000.) as i32).max(1);
+                        state.end = now.saturating_add(((draw(self.delay) * 1000.) as i32).max(1));
                         state.burst -= 1;
                         if state.burst == 0 {
                             state.burst = -1;
                         }
                     } else {
                         state.next = self.intensity;
-                        state.end = now + ((draw(self.wait) * 1000.) as i32).max(1);
+                        state.end = now.saturating_add(((draw(self.wait) * 1000.) as i32).max(1));
                         state.burst = 0;
                     }
                 }
@@ -178,37 +185,38 @@ impl Side {
 }
 
 impl Lights {
-    pub(super) fn load(root: &Path) -> Self {
-        let entities: Value = crate::origins::read(&root.join("entities.json"));
+    pub(super) fn load(root: &Path) -> Result<Self, String> {
+        let entities: Value = crate::origins::try_read(&root.join("entities.json"))?;
         let mut setup = Self::default();
-        for row in entities["entities"].as_array().expect("source entities") {
+        for row in entities["entities"]
+            .as_array()
+            .ok_or("Missing source entities")?
+        {
             if row["classname"] != "light" {
                 continue;
             }
             let index = row["pl#"]
                 .as_str()
-                .expect("primary light number")
-                .parse()
-                .expect("numeric light index");
+                .and_then(|v| v.parse().ok())
+                .ok_or("Missing or invalid primary light number")?;
             let event = match row["script_mixer_event"].as_str() {
                 Some("power_controlled_light") => Event::Power,
                 Some("ghost_round_flicker") => Event::Ghost,
                 None => Event::None,
-                Some(name) => panic!("Unsupported light event {name}"),
+                Some(name) => return Err(format!("Unsupported light event {name}")),
             };
-            let ramp = ["script_mixer_ltr_ramp", "script_mixer_rtl_ramp"].map(|key| {
-                row[key]
-                    .as_str()
-                    .map_or(0.25, |s| s.parse::<f32>().expect("light ramp"))
-            });
+            let ramp = |name: &str| row[name].as_str().map_or(Ok(0.25), number);
             setup.lights.push(Light {
                 index,
-                sides: [Side::read(row, false), Side::read(row, true)],
-                ramp,
+                sides: [Side::read(row, false)?, Side::read(row, true)?],
+                ramp: [
+                    ramp("script_mixer_ltr_ramp")?,
+                    ramp("script_mixer_rtl_ramp")?,
+                ],
                 event,
             });
         }
-        setup
+        Ok(setup)
     }
 }
 
@@ -255,7 +263,31 @@ pub(super) fn update(
         };
         let a = light.sides[0].value(&mut mixer.pulses[0], random, now);
         let b = light.sides[1].value(&mut mixer.pulses[1], random, now);
-        let primary = &mut source.primary[light.index];
+        let Some(primary) = source.primary.get_mut(light.index) else {
+            error_once!(
+                "Light mixer references missing primary light {}",
+                light.index
+            );
+            continue;
+        };
         primary.diffuse_color = a.lerp(b, mixer.fraction).extend(primary.diffuse_color.w);
+    }
+}
+
+#[test]
+fn light_sides_share_authored_defaults_but_reject_invalid_channels() {
+    let mut source = serde_json::json!({
+        "_color": "1 0 0.25", "intensity": "0.6", "targetname": "fire_flicker",
+        "script_light2_targetname":"light_solid", "script_light2_intensity":"0.9",
+        "script_wait_min":"2", "script_wait_max":"0.3"
+    });
+    let left = Side::read(&source, false).unwrap();
+    let right = Side::read(&source, true).unwrap();
+    assert_eq!(left.color, right.color);
+    assert_eq!((left.intensity, right.intensity), (0.6, 0.9));
+    assert_eq!(right.wait, Vec2::new(0.3, 2.));
+    for channel in ["NaN", "infinity", "bad"] {
+        source["_color"] = format!("1 0 {channel}").into();
+        assert!(Side::read(&source, false).is_err());
     }
 }

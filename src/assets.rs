@@ -717,6 +717,17 @@ impl Command for LoadFailure {
     }
 }
 
+/// Commit a complete set of source data, or leave the resource absent.
+pub(crate) fn install_loaded<T: Resource>(
+    In(result): In<Result<T, String>>,
+    mut commands: Commands,
+) {
+    match result {
+        Ok(resource) => commands.insert_resource(resource),
+        Err(reason) => commands.queue(LoadFailure(reason)),
+    }
+}
+
 pub(crate) fn asset_failures(
     mut commands: Commands,
     mut failures: MessageReader<bevy::asset::UntypedAssetLoadFailedEvent>,

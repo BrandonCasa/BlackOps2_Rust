@@ -270,11 +270,25 @@ pub(crate) struct Catalog {
     materials: BTreeMap<String, SourceMaterial>,
     #[serde(default = "shooting::origins_tracers")]
     tracers: BTreeMap<String, shooting::TracerDefinition>,
-    random_table: Vec<f32>,
+    #[serde(deserialize_with = "table")]
+    random_table: Box<[f32; 512]>,
     map_effects: Vec<map::MapEffect>,
     #[serde(flatten)]
     impacts: impact::ImpactEffects,
 }
+// Serde's built-in fixed array decoder only covers lengths up to 32.
+// Keep the three directly indexed source tables off the loading thread's stack.
+fn table<'de, T: Deserialize<'de>, const N: usize, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Box<[T; N]>, D::Error> {
+    Vec::<T>::deserialize(deserializer)?
+        .into_boxed_slice()
+        .try_into()
+        .map_err(|values: Box<[T]>| {
+            serde::de::Error::custom(format!("Expected {N} FX entries, found {}", values.len()))
+        })
+}
+
 impl Catalog {
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.effects.contains_key(name)
@@ -362,7 +376,9 @@ impl Plugin for NativeFxPlugin {
         combat::install(app);
         app.add_systems(
             OnEnter(GameState::Loading),
-            load_catalog.after(crate::assets::begin_load),
+            load_catalog
+                .pipe(crate::assets::install_loaded)
+                .after(crate::assets::begin_load),
         );
         install_map_effects(app, GameState::Playing);
     }
@@ -372,7 +388,9 @@ impl Plugin for NativeFxPlugin {
 pub(crate) fn install_preview(app: &mut App) {
     app.add_systems(
         Update,
-        load_catalog.run_if(resource_added::<crate::assets::LaunchOptions>),
+        load_catalog
+            .pipe(crate::assets::install_loaded)
+            .run_if(resource_added::<crate::assets::LaunchOptions>),
     );
     install_map_effects(app, GameState::StartingSession);
 }
@@ -453,15 +471,15 @@ fn load_catalog(
     mut shaders: ResMut<Assets<Shader>>,
     mut materials: ResMut<Assets<NativeEffectMaterial>>,
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
-) {
-    let catalog: Catalog = crate::origins::read(&options.asset_root.join("fx_catalog.json"));
+) -> Result<Catalog, String> {
+    let catalog: Catalog = crate::origins::try_read(&options.asset_root.join("fx_catalog.json"))?;
+    let decals = decal::Materials::load(&options.asset_root, &catalog)?;
     if *map != crate::maps::MapId::Origins {
-        commands.insert_resource(light_mixer::Lights::load(&options.asset_root));
+        commands.insert_resource(light_mixer::Lights::load(&options.asset_root)?);
     } else {
         commands.remove_resource::<light_mixer::Lights>();
     }
-    catalog.impacts.validate();
-    commands.insert_resource(decal::Materials::load(&options.asset_root, &catalog));
+    commands.insert_resource(decals);
     commands.insert_resource(material::Materials::load(
         &options.asset_root,
         *map,
@@ -470,8 +488,8 @@ fn load_catalog(
         &mut shaders,
         &mut materials,
     ));
-    commands.insert_resource(catalog);
     commands.insert_resource(cloud::geometry(&mut geometries));
+    Ok(catalog)
 }
 
 /// Stopping an effect leaves existing particles alive until expiry.

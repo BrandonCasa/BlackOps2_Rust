@@ -177,7 +177,7 @@ struct Definition {
 pub(super) struct Materials(BTreeMap<String, Definition>);
 
 impl Materials {
-    pub(super) fn load(root: &std::path::Path, catalog: &super::Catalog) -> Self {
+    pub(super) fn load(root: &std::path::Path, catalog: &super::Catalog) -> Result<Self, String> {
         let names: std::collections::BTreeSet<_> = catalog
             .effects
             .values()
@@ -188,23 +188,18 @@ impl Materials {
             .filter_map(|visual| visual.decal_materials.as_ref())
             .map(|pair| pair[1].trim_start_matches(','))
             .collect();
-        Self(
-            names
-                .into_iter()
-                .map(|name| {
-                    (
-                        name.to_owned(),
-                        Definition {
-                            source: MaterialDefinition::read(
-                                &root.join(format!("materials/{name}.json")),
-                            )
-                            .unwrap_or_else(|error| panic!("World decal {name}: {error}")),
-                            bound: BTreeMap::new(),
-                        },
-                    )
-                })
-                .collect(),
-        )
+        let mut definitions = BTreeMap::new();
+        for name in names {
+            let source = MaterialDefinition::read(&root.join(format!("materials/{name}.json")))?;
+            definitions.insert(
+                name.to_owned(),
+                Definition {
+                    source,
+                    bound: BTreeMap::new(),
+                },
+            );
+        }
+        Ok(Self(definitions))
     }
 }
 
