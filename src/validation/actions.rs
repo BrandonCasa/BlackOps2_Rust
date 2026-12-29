@@ -1,4 +1,4 @@
-use super::{Command, Controller, Phase, Request, executed, fail, pause};
+use super::{Command, Controller, Phase, Request, fail, pause};
 use crate::{GameState, gameplay::Session, player::Player, weapons::WeaponInventory};
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -163,7 +163,6 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                 let mut c = world.resource_mut::<Controller>();
                 c.paused = false;
                 c.step = Some(key);
-                c.step_frame = true;
             }
             world
                 .resource_mut::<NextState<GameState>>()
@@ -213,21 +212,9 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             super::cancel_opportunities(world);
             let mut c = world.resource_mut::<Controller>();
             c.aborted = true;
-            c.step = None;
-            c.step_frame = false;
+            c.clear_pending(Some(key), Phase::Cancelled, None);
             c.suspended = None;
-            c.controls.clear();
-            c.queue.clear();
-            c.active = None;
-            c.completed.clear();
             c.label = "ABORTED: scene retained for inspection".into();
-            for receipt in c
-                .receipts
-                .values_mut()
-                .filter(|r| r.phase == Phase::Accepted && r.request.id != request.id)
-            {
-                receipt.phase = Phase::Cancelled;
-            }
             Ok(true)
         }
         Command::Finish => {
@@ -364,25 +351,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             Ok(true)
         }
         Command::Capture { name } => {
-            let path = world
-                .resource::<Controller>()
-                .report
-                .join(format!("{name}.png"));
-            if path.exists() {
-                return Err("Capture path already exists".into());
-            }
-            use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
-            let save_path = path.clone();
-            world.spawn(Screenshot::primary_window()).observe(save_to_disk(save_path)).observe(
-                move |event:On<ScreenshotCaptured>,mut commands:Commands| {
-                    let size=event.image.size(); let path=path.clone();
-                    commands.queue(move |world:&mut World| {
-                        if let Some(receipt)=world.resource_mut::<Controller>().receipts.get_mut(&key) {
-                            receipt.after=serde_json::json!({"capture":path,"width":size.x,"height":size.y});
-                        }
-                        executed(world,key);
-                    });
-                });
+            super::capture::request(world, key, name)?;
             Ok(false)
         }
         Command::Quit => {
