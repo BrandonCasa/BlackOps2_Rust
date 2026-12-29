@@ -20,6 +20,24 @@ use serde::Deserialize;
 
 use super::native::NativeWorldState;
 
+/// Report all unsupported materials together so an export can be fixed in one pass.
+pub(super) fn check_bindings(
+    kind: &str,
+    missing: std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let details = missing
+        .into_iter()
+        .map(|(path, error)| format!("{path}: {error}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(format!(
+        "Original full-map {kind} rendering is incomplete:\n{details}"
+    ))
+}
+
 #[derive(Deserialize, TypePath)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MaterialDefinition {

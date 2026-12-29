@@ -167,7 +167,9 @@ fn spawn(mut commands: Commands, mut scene: ResMut<Scene>, mut assets: WorldAsse
         Ok(graphics) => graphics,
         Err(reason) => return commands.queue(crate::assets::LoadFailure(reason)),
     };
-    assets.spawn(&mut commands, graphics, &scene.environment);
+    if let Err(reason) = assets.spawn(&mut commands, graphics, &scene.environment) {
+        return commands.queue(crate::assets::LoadFailure(reason));
+    }
     for prop in scene.props.drain(..) {
         commands.spawn((
             Name::new(prop.model.clone()),

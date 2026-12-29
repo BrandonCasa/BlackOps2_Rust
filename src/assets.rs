@@ -503,25 +503,25 @@ impl WorldAssets<'_> {
         commands: &mut Commands,
         graphics: WorldGraphics,
         environment: &crate::environment::EnvironmentDefinition,
-    ) {
-        let sun = graphics.fog.initial_sun_light();
-        commands.insert_resource(graphics.fog);
+    ) -> Result<(), String> {
+        let models = graphics.models.prepare(
+            &self.server,
+            &mut self.geometries,
+            &mut self.model_materials,
+            &mut self.model_vertex_lighting,
+        )?;
         graphics.draws.spawn(
             commands,
             &self.server,
             &mut self.geometries,
             &mut self.materials,
             &mut self.water_materials,
-            &sun,
+            &graphics.fog.initial_sun_light(),
             environment,
-        );
-        graphics.models.spawn(
-            commands,
-            &self.server,
-            &mut self.geometries,
-            &mut self.model_materials,
-            &mut self.model_vertex_lighting,
-        );
+        )?;
+        commands.insert_resource(graphics.fog);
+        models.spawn(commands);
+        Ok(())
     }
 }
 
@@ -584,7 +584,9 @@ fn poll_definition(
         Ok(loaded) => loaded,
         Err(reason) => return commands.queue(LoadFailure(reason)),
     };
-    assets.spawn(&mut commands, graphics, &definition.environment);
+    if let Err(reason) = assets.spawn(&mut commands, graphics, &definition.environment) {
+        return commands.queue(LoadFailure(reason));
+    }
     spawn_collision(&mut commands, &assets.server, &definition);
     commands.insert_resource(definition);
 }

@@ -114,7 +114,6 @@ pub(crate) struct LoadedModels {
     geometry: BTreeMap<String, NativeWorldGeometry>,
     materials: BTreeMap<String, MaterialDefinition>,
     probes: Vec<ReflectionProbe>,
-    unsupported: BTreeMap<String, String>,
 }
 
 impl StaticModelDefinition {
@@ -138,7 +137,6 @@ impl StaticModelDefinition {
             bevy::platform::collections::HashMap::with_capacity(self.model_geometry.len());
         let mut geometry = BTreeMap::new();
         let mut materials = BTreeMap::new();
-        let mut unsupported = BTreeMap::new();
         for (name, model) in &self.model_geometry {
             require_export!(
                 !model.lods.is_empty()
@@ -177,15 +175,12 @@ impl StaticModelDefinition {
                         ),
                         "Original model {name} LOD {lod_index} surface range or non-local indices"
                     );
-                    if !matches!(surface.flags, 0 | 0x82) {
-                        unsupported.insert(
-                            format!("{name} LOD {lod_index} {}", surface.material),
-                            format!(
-                                "Unsupported original static surface vertex encoding (flags {:#x})",
-                                surface.flags
-                            ),
-                        );
-                    }
+                    require_export!(
+                        matches!(surface.flags, 0 | 0x82),
+                        "Unsupported original static surface vertex encoding for {name} LOD {lod_index} {} (flags {:#x})",
+                        surface.material,
+                        surface.flags
+                    );
                     let material =
                         MaterialDefinition::cache(&mut materials, root, &surface.material_file)?;
                     // The same surfaces may be placed thousands of times. Compute
@@ -243,7 +238,6 @@ impl StaticModelDefinition {
             geometry,
             materials,
             probes: probes.to_vec(),
-            unsupported,
         })
     }
 }
@@ -435,16 +429,26 @@ pub(crate) fn source_lod(
     }
 }
 
+/// Hold the bound draws until both the BSP and static materials have succeeded.
+/// No placement entities are queued during preparation.
+pub(crate) struct PreparedModels {
+    placements: Vec<Placement>,
+    probes: Vec<ReflectionProbe>,
+    images: Vec<Handle<Image>>,
+    vertex_lighting: Option<Handle<ModelVertexLighting>>,
+    models: BTreeMap<String, BTreeMap<u8, Arc<ModelDraws>>>,
+    ray_meshes: BTreeMap<AssetId<NativeWorldGeometry>, Option<super::hybrid::scene::RayGeometry>>,
+}
+
 impl LoadedModels {
-    pub(crate) fn spawn(
+    pub(crate) fn prepare(
         self,
-        commands: &mut Commands,
         server: &AssetServer,
         geometries: &mut Assets<NativeWorldGeometry>,
         materials: &mut Assets<NativeModelMaterial>,
         lighting: &mut Assets<ModelVertexLighting>,
-    ) {
-        let mut missing = self.unsupported;
+    ) -> Result<PreparedModels, String> {
+        let mut missing = BTreeMap::new();
         let probes: Vec<_> = self
             .probes
             .iter()
@@ -490,16 +494,7 @@ impl LoadedModels {
                 }
             }
         }
-        assert!(
-            missing.is_empty(),
-            "Original full-map static model rendering is incomplete:\n{}",
-            missing
-                .iter()
-                .map(|(path, error)| format!("{path}: {error}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-
+        super::material::check_bindings("static model", missing)?;
         let vertex_lighting =
             (!self.vertex_lighting.0.is_empty()).then(|| lighting.add(self.vertex_lighting));
         let geometry: BTreeMap<_, _> = self
@@ -583,8 +578,20 @@ impl LoadedModels {
                 }),
             );
         }
-        drop(requested);
-        let mut placements = Vec::with_capacity(self.definition.static_models.len());
+        Ok(PreparedModels {
+            placements: self.definition.static_models,
+            probes: self.probes,
+            images: images.into_values().collect(),
+            vertex_lighting,
+            models,
+            ray_meshes,
+        })
+    }
+}
+
+impl PreparedModels {
+    pub(crate) fn spawn(self, commands: &mut Commands) {
+        let mut placements = Vec::with_capacity(self.placements.len());
         let root = commands
             .spawn((
                 Transform::IDENTITY,
@@ -593,8 +600,9 @@ impl LoadedModels {
             ))
             .id();
         let frame = Transform::from_matrix(source_frame());
-        for (source_index, placement) in self.definition.static_models.into_iter().enumerate() {
-            let model = models[placement.model.as_str()][&placement.reflection_probe_index].clone();
+        for (source_index, placement) in self.placements.into_iter().enumerate() {
+            let model =
+                self.models[placement.model.as_str()][&placement.reflection_probe_index].clone();
             let pose = placement.transform();
             let fixture = super::hybrid::enabled()
                 .then(|| {
@@ -622,7 +630,7 @@ impl LoadedModels {
             if let Some(fixture) = fixture {
                 commands.entity(owner).insert(fixture);
             }
-            if let Some(Some(mesh)) = ray_meshes.get(&model.geometry.id()) {
+            if let Some(Some(mesh)) = self.ray_meshes.get(&model.geometry.id()) {
                 commands.entity(owner).insert(mesh.clone());
             }
             let mut instance = StaticModelInstance {
@@ -630,7 +638,7 @@ impl LoadedModels {
                 #[cfg(feature = "renzora")]
                 source_pose: pose,
                 primary_light_index: placement.primary_light_index,
-                vertex_lighting: vertex_lighting.clone(),
+                vertex_lighting: self.vertex_lighting.clone(),
                 lighting_ranges: placement.vertex_lighting,
                 model,
                 origin: placement.origin.vector(),
@@ -672,7 +680,7 @@ impl LoadedModels {
             commands.entity(owner).insert(instance);
         }
         commands.entity(root).insert(NativeModelsRoot {
-            images: images.into_values().collect(),
+            images: self.images,
             placements,
         });
     }
