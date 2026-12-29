@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 use super::native::{NativeWorldGeometry, NativeWorldScene, PreparedNativeGeometry};
 use bevy::{
@@ -138,30 +138,21 @@ impl SkyDefinition {
         }
         assert_eq!(sampler["filter"], "linear");
         assert_eq!(sampler["mipMap"], "disabled");
-        let primary: Arc<[u8]> = read(&model.vertices_file).into();
-        let indices: Arc<[u8]> = read(&model.indices_file).into();
+        let geometry = NativeWorldGeometry::packed(root, &model.vertices_file, &model.indices_file)
+            .expect("Original sky geometry");
         assert!(
-            surface.vertex_byte_offset + u64::from(surface.vertex_count) * 32
-                <= primary.len() as u64
-        );
-        let first = surface.first_index as usize * 2;
-        let end = first + surface.tri_count as usize * 6;
-        assert!(end <= indices.len());
-        assert!(
-            indices[first..end]
-                .chunks_exact(2)
-                .all(
-                    |bytes| u32::from(u16::from_le_bytes(bytes.try_into().unwrap()))
-                        < surface.vertex_count
-                )
+            super::geometry::packed_surface(
+                &geometry.primary,
+                &geometry.indices,
+                surface.vertex_byte_offset,
+                surface.vertex_count,
+                surface.first_index,
+                surface.tri_count,
+            ),
+            "Original sky surface range or non-local indices"
         );
         LoadedSky {
-            geometry: NativeWorldGeometry {
-                primary,
-                auxiliary: Vec::new(),
-                indices,
-                vertex_stride: 32,
-            },
+            geometry,
             image: textures[0]["image"]
                 .as_str()
                 .expect("Original sky cube name")

@@ -125,21 +125,22 @@ impl WorldDrawDefinition {
                     MaterialDefinition::read(&root.join(&surface.material_file))
                         .unwrap_or_else(|error| panic!("{}: {error}", surface.material))
                 });
-            let first = surface.base_index as usize * 2;
-            let end = first + surface.tri_count as usize * 6;
-            assert!(end <= geometry.indices.len(), "Original world index range");
-            let max_vertex = geometry.indices[first..end]
-                .chunks_exact(2)
-                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]) as u64)
-                .max();
-            if let Some(max_vertex) = max_vertex {
-                surface.vertex_reach = max_vertex + 1;
-                assert!(
-                    surface.vertex_data_offset0 + (max_vertex + 1) * 36
+            surface.vertex_reach = u64::from(
+                super::geometry::vertex_reach(
+                    &geometry.indices,
+                    surface.base_index,
+                    surface.tri_count,
+                )
+                .expect("Original world index range"),
+            );
+            assert!(
+                surface.vertex_reach == 0
+                    || surface
+                        .vertex_data_offset0
+                        .saturating_add(surface.vertex_reach * 36)
                         <= geometry.primary.len() as u64,
-                    "Original world primary vertex range"
-                );
-            }
+                "Original world primary vertex range"
+            );
             assert!(
                 surface.bounds.iter().flatten().all(|v| v.is_finite())
                     && (0..3).all(|i| surface.bounds[0][i] <= surface.bounds[1][i]),

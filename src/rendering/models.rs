@@ -144,45 +144,24 @@ impl StaticModelDefinition {
                     && (0..3).all(|axis| model.bounds[0][axis] <= model.bounds[1][axis]),
                 "Original model {name} bounds"
             );
-            let read = |path: &str| {
-                std::fs::read(root.join(path)).unwrap_or_else(|error| {
-                    panic!("Read original model {name} stream {path}: {error}")
-                })
-            };
-            let packed = NativeWorldGeometry {
-                primary: read(&model.vertex_file).into(),
-                auxiliary: Vec::new(),
-                indices: read(&model.index_file).into(),
-                vertex_stride: 32,
-            };
-            assert!(
-                !packed.primary.is_empty()
-                    && packed.primary.len().is_multiple_of(32)
-                    && !packed.indices.is_empty()
-                    && packed.indices.len().is_multiple_of(2),
-                "Original model {name} requires complete PACKED32 vertices and Uint16 indices"
-            );
+            let packed = NativeWorldGeometry::packed(root, &model.vertex_file, &model.index_file)
+                .unwrap_or_else(|error| panic!("Original model {name}: {error}"));
             for (lod_index, lod) in model.lods.iter().enumerate() {
                 assert!(
                     !lod.surfaces.is_empty(),
                     "Original model {name} LOD {lod_index} has no surfaces"
                 );
                 for surface in &lod.surfaces {
-                    let first = surface.first_index as usize * 2;
-                    let end = first + surface.tri_count as usize * 6;
                     assert!(
-                        surface.vertex_byte_offset.is_multiple_of(32)
-                            && surface.vertex_byte_offset + u64::from(surface.vertex_count) * 32
-                                <= packed.primary.len() as u64
-                            && end <= packed.indices.len(),
-                        "Original model {name} LOD {lod_index} surface stream range"
-                    );
-                    assert!(
-                        packed.indices[first..end].chunks_exact(2).all(|bytes| {
-                            u32::from(u16::from_le_bytes([bytes[0], bytes[1]]))
-                                < surface.vertex_count
-                        }),
-                        "Original model {name} LOD {lod_index} requires surface-local Uint16 indices"
+                        super::geometry::packed_surface(
+                            &packed.primary,
+                            &packed.indices,
+                            surface.vertex_byte_offset,
+                            surface.vertex_count,
+                            surface.first_index,
+                            surface.tri_count,
+                        ),
+                        "Original model {name} LOD {lod_index} surface range or non-local indices"
                     );
                     if !matches!(surface.flags, 0 | 0x82) {
                         unsupported.insert(
