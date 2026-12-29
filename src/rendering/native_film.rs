@@ -1,6 +1,5 @@
 use bevy::{
     core_pipeline::FullscreenShader,
-    platform::collections::HashMap,
     prelude::*,
     render::{
         RenderApp, RenderStartup,
@@ -13,144 +12,130 @@ use bevy::{
     },
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct NativeFilmControls {
-    pub input_black: Vec4,
-    pub input_white: Vec4,
-    pub input_gamma: Vec4,
-    pub output_black: Vec4,
-    pub output_white: Vec4,
-    pub rgb_high: Vec4,
-    pub rgb_low: Vec4,
-    pub y_high: Vec4,
-    pub y_low: Vec4,
-    pub ramp_start: Vec4,
-    pub ramp_end: Vec4,
-    pub shadow_red: Vec4,
-    pub shadow_green: Vec4,
-    pub shadow_blue: Vec4,
-    pub mid_red: Vec4,
-    pub mid_green: Vec4,
-    pub mid_blue: Vec4,
-    pub high_red: Vec4,
-    pub high_green: Vec4,
-    pub high_blue: Vec4,
-    pub film_gamma: Vec4,
-    pub film_saturation: Vec4,
-    pub film_blend: Vec4,
+fn source_vector(name: &str, line: &str) -> Result<Vec4, String> {
+    let text = line
+        .split_once('"')
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(value, _)| value)
+        .ok_or_else(|| format!("source vision {name} requires a quoted vector"))?;
+    let mut parts = text.split_whitespace();
+    let size_error = || format!("source vision {name} requires four components");
+    let mut values = [0.; 4];
+    for value in &mut values {
+        *value = parts
+            .next()
+            .ok_or_else(size_error)?
+            .parse::<f32>()
+            .map_err(|_| format!("source vision {name} has an invalid float"))?;
+    }
+    if parts.next().is_some() {
+        return Err(size_error());
+    }
+    let vector = Vec4::from_array(values);
+    require_export!(vector.is_finite(), "source vision {name} must be finite");
+    Ok(vector)
+}
+
+// Every source vector participates in both district transitions and the
+// final uniform checks. Declare its file key and field name together.
+macro_rules! film_controls {
+    ($($key:literal => $field:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub(crate) struct NativeFilmControls {
+            $($field: Vec4,)+
+        }
+
+        impl NativeFilmControls {
+            pub(super) fn parse_source(source: &str) -> Result<Self, String> {
+                $(let mut $field = None;)+
+                for line in source.lines() {
+                    let Some(name) = line.split_whitespace().next() else { continue };
+                    let slot = match name {
+                        $($key => &mut $field,)+
+                        _ => continue,
+                    };
+                    *slot = Some(source_vector(name, line)?);
+                }
+                Ok(Self {
+                    $($field: $field.ok_or_else(|| concat!("source vision is missing ",$key).to_owned())?,)+
+                })
+            }
+
+            pub(super) fn interpolate(self, target: Self, weight: f32) -> Self {
+                assert!((0.0..=1.0).contains(&weight));
+                Self { $($field: self.$field + (target.$field - self.$field) * weight,)+ }
+            }
+
+            fn is_finite(&self) -> bool {
+                $(self.$field.is_finite())&&+
+            }
+        }
+    };
+}
+
+film_controls! {
+    "vc_LIB" => input_black,
+    "vc_LIW" => input_white,
+    "vc_LIG" => input_gamma,
+    "vc_LOB" => output_black,
+    "vc_LOW" => output_white,
+    "vc_RGBH" => rgb_high,
+    "vc_RGBL" => rgb_low,
+    "vc_YH" => y_high,
+    "vc_YL" => y_low,
+    "vc_RS" => ramp_start,
+    "vc_RE" => ramp_end,
+    "vc_SMR" => shadow_red,
+    "vc_SMG" => shadow_green,
+    "vc_SMB" => shadow_blue,
+    "vc_MMR" => mid_red,
+    "vc_MMG" => mid_green,
+    "vc_MMB" => mid_blue,
+    "vc_HMR" => high_red,
+    "vc_HMG" => high_green,
+    "vc_HMB" => high_blue,
+    "vc_FGM" => film_gamma,
+    "vc_FSM" => film_saturation,
+    "vc_FBM" => film_blend,
+}
+
+#[test]
+fn source_grades_require_finite_vectors_and_preserve_override_order() {
+    let keys =
+        "LIB LIW LIG LOB LOW RGBH RGBL YH YL RS RE SMR SMG SMB MMR MMG MMB HMR HMG HMB FGM FSM FBM";
+    let source: String = keys
+        .split_whitespace()
+        .map(|key| format!("vc_{key} \"1 2 3 4\"\n"))
+        .collect();
+    let grade = NativeFilmControls::parse_source(&source).unwrap();
+    let parse = |line: &str| NativeFilmControls::parse_source(&format!("{source}{line}"));
+    let target = parse("unused 1\nvc_LIB \"3 6 9 12\"").unwrap();
+    let mixed = grade.interpolate(target, 0.5);
+    assert_eq!(mixed.input_black, Vec4::new(2., 4., 6., 8.));
+    assert_eq!(mixed.film_blend, grade.film_blend);
+    for bad in [
+        "vc_LIB 1",
+        "vc_LIB \"1 2 3\"",
+        "vc_LIB \"0 1 2 3 4\"",
+        "vc_LIB \"NaN 0 0 0\"",
+    ] {
+        assert!(parse(bad).unwrap_err().contains("vc_LIB"));
+    }
+    let incomplete = source.replace("vc_FSM", "unknown");
+    assert!(
+        NativeFilmControls::parse_source(&incomplete)
+            .unwrap_err()
+            .contains("vc_FSM")
+    );
 }
 
 impl NativeFilmControls {
-    pub fn parse_source(source: &str) -> Result<Self, String> {
-        const NAMES: [&str; 23] = [
-            "vc_LIB", "vc_LIW", "vc_LIG", "vc_LOB", "vc_LOW", "vc_RGBH", "vc_RGBL", "vc_YH",
-            "vc_YL", "vc_RS", "vc_RE", "vc_SMR", "vc_SMG", "vc_SMB", "vc_MMR", "vc_MMG", "vc_MMB",
-            "vc_HMR", "vc_HMG", "vc_HMB", "vc_FGM", "vc_FSM", "vc_FBM",
-        ];
-        let mut fields = HashMap::with_capacity(NAMES.len());
-        for line in source.lines() {
-            let mut words = line.split_whitespace();
-            let Some(name) = words.next() else { continue };
-            if !NAMES.contains(&name) {
-                continue;
-            }
-            let value = line
-                .split_once('"')
-                .and_then(|(_, rest)| rest.split_once('"'))
-                .map(|(value, _)| value)
-                .ok_or_else(|| format!("source vision {name} requires a quoted vector"))?;
-            let values = value
-                .split_whitespace()
-                .map(str::parse::<f32>)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| format!("source vision {name} has an invalid float"))?;
-            let values: [f32; 4] = values
-                .try_into()
-                .map_err(|_| format!("source vision {name} requires four components"))?;
-            let vector = Vec4::from_array(values);
-            if !vector.is_finite() {
-                return Err(format!("source vision {name} must be finite"));
-            }
-            fields.insert(name, vector);
-        }
-        let field = |name| {
-            fields
-                .get(name)
-                .copied()
-                .ok_or_else(|| format!("source vision is missing {name}"))
-        };
-        Ok(Self {
-            input_black: field("vc_LIB")?,
-            input_white: field("vc_LIW")?,
-            input_gamma: field("vc_LIG")?,
-            output_black: field("vc_LOB")?,
-            output_white: field("vc_LOW")?,
-            rgb_high: field("vc_RGBH")?,
-            rgb_low: field("vc_RGBL")?,
-            y_high: field("vc_YH")?,
-            y_low: field("vc_YL")?,
-            ramp_start: field("vc_RS")?,
-            ramp_end: field("vc_RE")?,
-            shadow_red: field("vc_SMR")?,
-            shadow_green: field("vc_SMG")?,
-            shadow_blue: field("vc_SMB")?,
-            mid_red: field("vc_MMR")?,
-            mid_green: field("vc_MMG")?,
-            mid_blue: field("vc_MMB")?,
-            high_red: field("vc_HMR")?,
-            high_green: field("vc_HMG")?,
-            high_blue: field("vc_HMB")?,
-            film_gamma: field("vc_FGM")?,
-            film_saturation: field("vc_FSM")?,
-            film_blend: field("vc_FBM")?,
-        })
-    }
-
-    pub fn interpolate(self, target: Self, weight: f32) -> Self {
-        assert!(weight.is_finite() && (0.0..=1.0).contains(&weight));
-        let mix = |a: Vec4, b: Vec4| a + (b - a) * weight;
-        Self {
-            input_black: mix(self.input_black, target.input_black),
-            input_white: mix(self.input_white, target.input_white),
-            input_gamma: mix(self.input_gamma, target.input_gamma),
-            output_black: mix(self.output_black, target.output_black),
-            output_white: mix(self.output_white, target.output_white),
-            rgb_high: mix(self.rgb_high, target.rgb_high),
-            rgb_low: mix(self.rgb_low, target.rgb_low),
-            y_high: mix(self.y_high, target.y_high),
-            y_low: mix(self.y_low, target.y_low),
-            ramp_start: mix(self.ramp_start, target.ramp_start),
-            ramp_end: mix(self.ramp_end, target.ramp_end),
-            shadow_red: mix(self.shadow_red, target.shadow_red),
-            shadow_green: mix(self.shadow_green, target.shadow_green),
-            shadow_blue: mix(self.shadow_blue, target.shadow_blue),
-            mid_red: mix(self.mid_red, target.mid_red),
-            mid_green: mix(self.mid_green, target.mid_green),
-            mid_blue: mix(self.mid_blue, target.mid_blue),
-            high_red: mix(self.high_red, target.high_red),
-            high_green: mix(self.high_green, target.high_green),
-            high_blue: mix(self.high_blue, target.high_blue),
-            film_gamma: mix(self.film_gamma, target.film_gamma),
-            film_saturation: mix(self.film_saturation, target.film_saturation),
-            film_blend: mix(self.film_blend, target.film_blend),
-        }
-    }
-
     fn bloom_constants(self, extent: UVec2) -> BloomConstants {
-        let input_white = Vec4::from_array(std::array::from_fn(|i| {
-            if self.input_white[i] <= self.input_black[i] {
-                self.input_black[i] + 0.00006103515625
-            } else {
-                self.input_white[i]
-            }
-        }));
-        let output_white = Vec4::from_array(std::array::from_fn(|i| {
-            if self.output_white[i] <= self.output_black[i] {
-                self.output_black[i] + 0.00006103515625
-            } else {
-                self.output_white[i]
-            }
-        }));
+        let white = |low: Vec4, high: Vec4| {
+            Vec4::select(high.cmple(low), low + Vec4::splat(1. / 16384.), high)
+        };
+        let input_white = white(self.input_black, self.input_white);
+        let output_white = white(self.output_black, self.output_white);
         let input_scale = Vec4::ONE / (input_white - self.input_black);
         BloomConstants {
             thresholds: Vec4::new(
@@ -709,36 +694,11 @@ fn validate_inputs(
     }
     let c = settings.lut_constants();
     let source = settings.controls;
-    let fields = [
-        source.input_black,
-        source.input_white,
-        source.input_gamma,
-        source.output_black,
-        source.output_white,
-        source.rgb_high,
-        source.rgb_low,
-        source.y_high,
-        source.y_low,
-        source.ramp_start,
-        source.ramp_end,
-        source.shadow_red,
-        source.shadow_green,
-        source.shadow_blue,
-        source.mid_red,
-        source.mid_green,
-        source.mid_blue,
-        source.high_red,
-        source.high_green,
-        source.high_blue,
-        source.film_gamma,
-        source.film_saturation,
-        source.film_blend,
-    ];
     let bloom = source.bloom_constants(scene);
     if !c.ramp_a.is_finite()
         || !c.ramp_b.is_finite()
         || !c.saturation.is_finite()
-        || fields.iter().any(|field| !field.is_finite())
+        || !source.is_finite()
         || !bloom.input_scale.is_finite()
         || !bloom.output_scale.is_finite()
         || settings.color_matrix.iter().any(|row| !row.is_finite())

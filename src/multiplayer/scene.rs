@@ -25,7 +25,7 @@ use bevy_pbr::{
     MaterialPlugin, MeshMaterial3d, StandardMaterial,
 };
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::path::Path;
 
 #[derive(Deserialize)]
 struct Placement {
@@ -130,13 +130,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
     props.retain(|prop| {
         prop.modes.is_empty() || prop.modes.iter().any(|mode| mode == config.mode.id())
     });
-    let source = fs::read_to_string(root.join("vision").join(format!("{zone}.vision")))
-        .map_err(|err| format!("Read {zone} vision: {err}"))?;
-    let vision = native_vision::multiplayer(
-        app.world().resource::<AssetServer>(),
-        &source,
-        format!("images/{zone}_lut_win.ktx2"),
-    )?;
+    let vision = native_vision::multiplayer(app.world().resource::<AssetServer>(), &root, zone)?;
     bevy::asset::embedded_asset!(app, "gear.wesl");
     bevy::asset::embedded_asset!(app, "effect.wesl");
     app.add_plugins((
