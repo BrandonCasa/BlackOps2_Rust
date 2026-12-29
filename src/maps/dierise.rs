@@ -146,7 +146,7 @@ fn setup(
         ("perk.double_tap", "doubletap", 5.),
         ("pack", "pap", 0.),
     ];
-    let split = session.random() % 2 == 0;
+    let split = session.one_in(2);
     green.swap(0, (session.random() % 2) as usize);
     for i in 1..blue.len() {
         blue.swap(i, session.random() as usize % (i + 1));

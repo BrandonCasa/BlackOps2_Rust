@@ -537,7 +537,7 @@ fn trajectory(
                 dir,
                 travel.length(),
                 true,
-                &crate::environment::solids(&actors),
+                &crate::environment::solids(actors),
                 &|hit| !sensors.contains(hit),
             ) {
                 pose.translation += *dir * hit.distance + hit.normal * (1.5 * INCH);

@@ -240,10 +240,10 @@ impl ModelLightingAtlas {
             sh: lighting.sh,
         };
         let resident = &mut self.dynamic_slots[usize::from(slot)];
-        if let Some(old) = resident {
-            if self.dynamic_handles.get(&old.owner) == Some(&slot) {
-                self.dynamic_handles.remove(&old.owner);
-            }
+        if let Some(old) = resident
+            && self.dynamic_handles.get(&old.owner) == Some(&slot)
+        {
+            self.dynamic_handles.remove(&old.owner);
         }
         *resident = Some(DynamicSlot {
             owner,

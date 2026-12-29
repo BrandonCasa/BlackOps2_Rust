@@ -558,7 +558,7 @@ fn spawn(
         return;
     }
     if !fog.outside {
-        let mut points: Vec<_> = fog.spawns.iter().copied().collect();
+        let mut points: Vec<_> = fog.spawns.to_vec();
         points.sort_unstable_by(|a, b| {
             a.distance_squared(point)
                 .total_cmp(&b.distance_squared(point))

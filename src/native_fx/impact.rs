@@ -46,7 +46,7 @@ impl super::Catalog {
         };
         let row = &self.impacts.impact_rows[row];
         let effect = if surface == 7 {
-            &row.flesh[((flags & 1) * 2 | u32::from(flags & 2 != 0)) as usize]
+            &row.flesh[(((flags & 1) * 2) | u32::from(flags & 2 != 0)) as usize]
         } else {
             row.nonflesh.get(usize::from(surface)).unwrap_or_else(|| {
                 panic!("Original ImpactFx surface {surface} exceeds its 32 surface entries")

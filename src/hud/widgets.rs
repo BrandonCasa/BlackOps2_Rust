@@ -178,7 +178,7 @@ fn setup(
                             p.spawn((
                                 MarkerLayer { number, layer },
                                 native::image(&game, &server, &name),
-                                if layer >= 2 && layer <= 3 {
+                                if (2..=3).contains(&layer) {
                                     rect(20., 20., 16., 16.)
                                 } else if layer == 4 {
                                     rect(12., 46., 32., 32.)

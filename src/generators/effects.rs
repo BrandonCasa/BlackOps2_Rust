@@ -94,31 +94,32 @@ fn generators(
         let Some(profile) = game.content.generator(&visual.id) else {
             continue;
         };
-        if fx.state != Some(site.state) && site.state == GeneratorState::Capturing {
-            if let Some(scene) = crate::assets::native_scene(&game, "p6_zm_tm_zone_capture_hole") {
-                for (index, spot) in profile.emergence.iter().enumerate() {
-                    if existing.iter().any(|hole| {
-                        hole.generator == visual.id && hole.index == index && hole.closing.is_none()
-                    }) {
-                        continue;
-                    }
-                    commands.spawn((
-                        SessionEntity,
-                        Hole {
-                            generator: visual.id.clone(),
-                            index,
-                            origin: None,
-                            effects: Vec::new(),
-                            sound: None,
-                            closing: None,
-                            delay: 0.,
-                        },
-                        WorldAssetRoot(server.load(scene.clone())),
-                        Transform::from_translation(Vec3::from_array(spot.position))
-                            .with_rotation(Quat::from_rotation_y(spot.yaw)),
-                        Visibility::Inherited,
-                    ));
+        if fx.state != Some(site.state)
+            && site.state == GeneratorState::Capturing
+            && let Some(scene) = crate::assets::native_scene(&game, "p6_zm_tm_zone_capture_hole")
+        {
+            for (index, spot) in profile.emergence.iter().enumerate() {
+                if existing.iter().any(|hole| {
+                    hole.generator == visual.id && hole.index == index && hole.closing.is_none()
+                }) {
+                    continue;
                 }
+                commands.spawn((
+                    SessionEntity,
+                    Hole {
+                        generator: visual.id.clone(),
+                        index,
+                        origin: None,
+                        effects: Vec::new(),
+                        sound: None,
+                        closing: None,
+                        delay: 0.,
+                    },
+                    WorldAssetRoot(server.load(scene.clone())),
+                    Transform::from_translation(Vec3::from_array(spot.position))
+                        .with_rotation(Quat::from_rotation_y(spot.yaw)),
+                    Visibility::Inherited,
+                ));
             }
         }
         let active = matches!(
@@ -181,15 +182,16 @@ fn generators(
                 fx.light_clock = 9.;
             }
         }
-        if fx.state != Some(site.state) && site.state == GeneratorState::Active {
-            if let Some(placement) = game.content.placement(&profile.placement) {
-                crate::native_fx::emit(
-                    &mut commands,
-                    "maps/zombie_tomb/fx_tomb_capture_complete",
-                    Transform::from_translation(Vec3::from_array(placement.position))
-                        .with_rotation(Quat::from_rotation_y(placement.yaw)),
-                );
-            }
+        if fx.state != Some(site.state)
+            && site.state == GeneratorState::Active
+            && let Some(placement) = game.content.placement(&profile.placement)
+        {
+            crate::native_fx::emit(
+                &mut commands,
+                "maps/zombie_tomb/fx_tomb_capture_complete",
+                Transform::from_translation(Vec3::from_array(placement.position))
+                    .with_rotation(Quat::from_rotation_y(placement.yaw)),
+            );
         }
         fx.phase = site.pump_clip;
         fx.state = Some(site.state);

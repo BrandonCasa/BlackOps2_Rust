@@ -781,14 +781,14 @@ fn craft_audio(
     players: Query<Entity, With<Player>>,
 ) {
     if crafting.progress > 0. {
-        if crafting.sound.is_none() {
-            if let Ok(owner) = players.single() {
-                crafting.sound = Some(crate::audio::emit_loop(
-                    &mut commands,
-                    "zmb_craftable_loop",
-                    crate::audio::SoundSource::attached(owner),
-                ));
-            }
+        if crafting.sound.is_none()
+            && let Ok(owner) = players.single()
+        {
+            crafting.sound = Some(crate::audio::emit_loop(
+                &mut commands,
+                "zmb_craftable_loop",
+                crate::audio::SoundSource::attached(owner),
+            ));
         }
     } else if let Some(sound) = crafting.sound.take() {
         commands.entity(sound).try_despawn();

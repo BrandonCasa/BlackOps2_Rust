@@ -262,7 +262,7 @@ fn roll(
         "phd_flopper",
         "electric_cherry",
     ] {
-        if session.random() % 4 == 0 {
+        if session.one_in(4) {
             state.rotation.push(PerkId(format!("perk.{id}")));
         }
     }

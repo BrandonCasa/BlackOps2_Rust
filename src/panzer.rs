@@ -1569,25 +1569,25 @@ fn feedback(
         let dead = matches!(panzer.phase, PanzerPhase::Dead(_));
         let hidden = matches!(panzer.phase, PanzerPhase::Hover { .. });
         if !dead && !hidden {
-            if state.headlamp.is_none() {
-                if let Some(owner) = socket("tag_headlamp_FX") {
-                    state.headlamp = Some(crate::native_fx::attach(
-                        &mut commands,
-                        "maps/zombie_tomb/fx_tomb_mech_head_light",
-                        owner,
-                        Transform::IDENTITY,
-                    ));
-                }
+            if state.headlamp.is_none()
+                && let Some(owner) = socket("tag_headlamp_FX")
+            {
+                state.headlamp = Some(crate::native_fx::attach(
+                    &mut commands,
+                    "maps/zombie_tomb/fx_tomb_mech_head_light",
+                    owner,
+                    Transform::IDENTITY,
+                ));
             }
-            if state.exhaust.is_none() {
-                if let Some(owner) = socket("tag_back_exhaust_FX") {
-                    state.exhaust = Some(crate::native_fx::attach(
-                        &mut commands,
-                        "maps/zombie_tomb/fx_tomb_mech_exhaust_smoke",
-                        owner,
-                        Transform::IDENTITY,
-                    ));
-                }
+            if state.exhaust.is_none()
+                && let Some(owner) = socket("tag_back_exhaust_FX")
+            {
+                state.exhaust = Some(crate::native_fx::attach(
+                    &mut commands,
+                    "maps/zombie_tomb/fx_tomb_mech_exhaust_smoke",
+                    owner,
+                    Transform::IDENTITY,
+                ));
             }
         } else {
             for emitter in [state.headlamp.take(), state.exhaust.take()]

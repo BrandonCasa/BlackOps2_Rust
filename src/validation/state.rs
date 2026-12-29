@@ -446,13 +446,12 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     if let Some(game) = world.get_resource::<crate::assets::GameDefinition>() {
         if let Some(digging) = &game.environment.digging {
             for target in result["targets"].as_array_mut().unwrap() {
-                if target["target"]["kind"] == "mound" {
-                    if let Some(site) = target["target"]["value"]
+                if target["target"]["kind"] == "mound"
+                    && let Some(site) = target["target"]["value"]
                         .as_u64()
                         .and_then(|i| digging.mounds.get(i as usize))
-                    {
-                        target["zone"] = json!(site.zone);
-                    }
+                {
+                    target["zone"] = json!(site.zone);
                 }
             }
         }

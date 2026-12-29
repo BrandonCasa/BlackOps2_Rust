@@ -199,36 +199,35 @@ fn actions(
         && !state.drone_disabled
         && state.drone.is_none()
         && state.drone_cooldown <= 0.
+        && let Some(home) = crafting.drone_home()
     {
-        if let Some(home) = crafting.drone_home() {
-            let entity = commands
-                .spawn((
-                    Drone::new(owner, home, state.drone_upgraded),
-                    SessionEntity,
-                    Transform::from_translation(pose.translation + Vec3::Y * 2.),
-                    Visibility::Inherited,
-                    Vitality::ordinary_actor(200, 200).expect("drone health"),
-                    Collider::sphere(0.4),
-                    crate::hit_regions::Hitboxes::humanoid(0.8, 0.4),
-                    RigidBody::Kinematic,
-                    CustomPositionIntegration,
-                ))
-                .id();
-            visual(
-                &mut commands,
-                entity,
-                "veh_t6_dlc_zm_quadrotor",
-                &game,
-                &server,
-            );
-            crate::audio::emit_loop(
-                &mut commands,
-                "veh_qrdrone_turbine_idle",
-                crate::audio::SoundSource::attached(entity),
-            );
-            equipment.remove_item("equip_dieseldrone_zm");
-            state.drone = Some(entity);
-        }
+        let entity = commands
+            .spawn((
+                Drone::new(owner, home, state.drone_upgraded),
+                SessionEntity,
+                Transform::from_translation(pose.translation + Vec3::Y * 2.),
+                Visibility::Inherited,
+                Vitality::ordinary_actor(200, 200).expect("drone health"),
+                Collider::sphere(0.4),
+                crate::hit_regions::Hitboxes::humanoid(0.8, 0.4),
+                RigidBody::Kinematic,
+                CustomPositionIntegration,
+            ))
+            .id();
+        visual(
+            &mut commands,
+            entity,
+            "veh_t6_dlc_zm_quadrotor",
+            &game,
+            &server,
+        );
+        crate::audio::emit_loop(
+            &mut commands,
+            "veh_qrdrone_turbine_idle",
+            crate::audio::SoundSource::attached(entity),
+        );
+        equipment.remove_item("equip_dieseldrone_zm");
+        state.drone = Some(entity);
     }
     if input.buildable && equipment.owned.contains("tomb_shield_zm") && equipment.shield_health > 0
     {
@@ -512,20 +511,20 @@ fn drones(
         }
         if drone.quest_goal.is_none() && !drone.returning {
             if drone.revive.is_some_and(|(target, _)| {
-                players
+                !players
                     .get(target)
                     .is_ok_and(|(_, _, _, v)| v.state() == LifeState::Downed)
-                    == false
             }) {
                 drone.revive = None;
             }
-            if drone.revive.is_none() && players.iter().len() > 1 {
-                if let Some((target, _, _, _)) = players.iter().find(|(_, _, p, v)| {
+            if drone.revive.is_none()
+                && players.iter().len() > 1
+                && let Some((target, _, _, _)) = players.iter().find(|(_, _, p, v)| {
                     v.state() == LifeState::Downed
                         && p.translation.distance_squared(pose.translation) < 12.7_f32.powi(2)
-                }) {
-                    drone.revive = Some((target, 0.));
-                }
+                })
+            {
+                drone.revive = Some((target, 0.));
             }
         } else {
             drone.revive = None;

@@ -108,8 +108,10 @@ impl GridDefinition {
             usize::from(self.maxs[self.row_axis] - self.mins[self.row_axis]) + 1,
             2,
         )?
-        .chunks_exact(2)
-        .map(|b| u16_at(b, 0))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&bytes| u16::from_le_bytes(bytes))
         .collect();
         let raw = read(&self.raw_row_data_file, self.raw_row_data_size, 1)?;
         let entry = |b: &[u8]| {
@@ -127,11 +129,15 @@ impl GridDefinition {
             Ok(e)
         };
         let entries = read(&self.entries_file, self.entry_count, 4)?
-            .chunks_exact(4)
-            .map(entry)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| entry(bytes))
             .collect::<Result<_, _>>()?;
         let sky = read(&self.sky_grid_volumes_file, self.sky_grid_volume_count, 40)?
-            .chunks_exact(40)
+            .as_chunks::<40>()
+            .0
+            .iter()
             .map(|b| {
                 let vector = |at| {
                     Vec3::from_array(std::array::from_fn(|i| {

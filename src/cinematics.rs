@@ -288,14 +288,14 @@ fn advance(
         }
         return;
     }
-    if video.connection.is_none() {
-        if let Ok(mut pipe) = OpenOptions::new().read(true).write(true).open(&video.pipe) {
-            send_command(
-                &mut pipe,
-                serde_json::json!(["show-text", "Loading world...", 600000]),
-            );
-            video.connection = Some(pipe);
-        }
+    if video.connection.is_none()
+        && let Ok(mut pipe) = OpenOptions::new().read(true).write(true).open(&video.pipe)
+    {
+        send_command(
+            &mut pipe,
+            serde_json::json!(["show-text", "Loading world...", 600000]),
+        );
+        video.connection = Some(pipe);
     }
     if let Some(status) = video.player.try_wait().expect("cinematic player status") {
         assert!(status.success(), "cinematic player failed: {status}");
@@ -306,20 +306,20 @@ fn advance(
         }
         return;
     }
-    if skippable != video.skip_enabled {
-        if let Some(pipe) = video.connection.as_mut() {
-            let binding = if skippable { "quit" } else { "ignore" };
-            for key in ["ESC", "SPACE"] {
-                send_command(pipe, serde_json::json!(["keybind", key, binding]));
-            }
-            let prompt = if skippable {
-                "ESC / SPACE   Skip"
-            } else {
-                "Loading world..."
-            };
-            send_command(pipe, serde_json::json!(["show-text", prompt, 600000]));
-            video.skip_enabled = skippable;
+    if skippable != video.skip_enabled
+        && let Some(pipe) = video.connection.as_mut()
+    {
+        let binding = if skippable { "quit" } else { "ignore" };
+        for key in ["ESC", "SPACE"] {
+            send_command(pipe, serde_json::json!(["keybind", key, binding]));
         }
+        let prompt = if skippable {
+            "ESC / SPACE   Skip"
+        } else {
+            "Loading world..."
+        };
+        send_command(pipe, serde_json::json!(["show-text", prompt, 600000]));
+        video.skip_enabled = skippable;
     }
     if skippable
         && windows.single().is_ok_and(|window| window.focused)

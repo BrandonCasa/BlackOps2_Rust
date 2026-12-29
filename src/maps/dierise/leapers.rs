@@ -382,7 +382,7 @@ fn chase(
         .find(|e| e.family == "leaper")
         .unwrap();
     let dt = time.delta_secs();
-    let mut filter = crate::environment::solids(&sensors);
+    let mut filter = crate::environment::solids(sensors);
     let zone_filter = SpatialQueryFilter::from_mask(ZONE_SENSOR_LAYER);
     for (entity, mut zombie, mut pose, shape, life, mut leaper, counted) in &mut actors {
         let feet = pose.translation - body_center(enemy, false);

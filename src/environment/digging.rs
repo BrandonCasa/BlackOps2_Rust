@@ -481,7 +481,7 @@ fn animate(
     for (e, mut grenade) in &mut grenades {
         grenade.remaining -= dt;
         if grenade.remaining <= 0. {
-            if session.random() % 2 == 0 {
+            if session.one_in(2) {
                 crate::equipment::dig_grenade(
                     &mut commands,
                     &server,
@@ -704,7 +704,7 @@ fn interact(
                 }
                 if session.random() % 100 > good {
                     digger.losing_streak += 1;
-                    if session.random() % 2 == 0 {
+                    if session.one_in(2) {
                         crate::equipment::dig_grenade(
                             &mut commands,
                             &server,
@@ -732,7 +732,7 @@ fn interact(
                         outcome = "zombie".into();
                         dialogue(&mut commands, owner, "dig_zombie", voice_cooldown);
                     }
-                } else if session.random() % 2 == 0 {
+                } else if session.one_in(2) {
                     outcome = powerup_loot(&mut state, &mut session, &digger, drops.count);
                     spawn_powerup(&mut commands, &server, &game, &outcome, point);
                     dialogue(
@@ -916,18 +916,13 @@ pub(crate) fn spawn_powerup(
     id: &str,
     position: Vec3,
 ) -> Option<Entity> {
-    let Some((index, definition)) = game
+    let (index, definition) = game
         .content
         .powerups
         .iter()
         .enumerate()
-        .find(|(_, p)| p.id.0 == format!("powerup.{id}"))
-    else {
-        return None;
-    };
-    let Some(presentation) = &definition.presentation else {
-        return None;
-    };
+        .find(|(_, p)| p.id.0.strip_prefix("powerup.") == Some(id))?;
+    let presentation = definition.presentation.as_ref()?;
     let entity = visual(
         commands,
         server,

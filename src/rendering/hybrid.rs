@@ -564,7 +564,7 @@ fn prepare(
                 "Origins hybrid targets {}x{}, internal history {} MiB",
                 size.x,
                 size.y,
-                history_bytes * 2 >> 20
+                (history_bytes * 2) >> 20
             );
             commands.entity(entity).insert(new);
         }

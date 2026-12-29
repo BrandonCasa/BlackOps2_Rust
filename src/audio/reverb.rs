@@ -393,7 +393,7 @@ impl Reader {
             .round_ties_even() as u32;
         #[cfg(feature = "dev-tools")]
         let mut peak = 0_f32;
-        for (output, input) in dry.chunks_exact_mut(2).zip(wet) {
+        for (output, input) in dry.as_chunks_mut::<2>().0.iter_mut().zip(wet) {
             let Some(sample) = self.sample(step, coefficients) else {
                 break;
             };
@@ -439,18 +439,16 @@ impl WetMixer {
             }
             active
         });
-        for (output, input) in output.chunks_exact_mut(2).zip(sends) {
+        for (output, input) in output.as_chunks_mut::<2>().0.iter_mut().zip(sends) {
             let wet = self.network.sample(input);
             let mixed = [
                 output[0] + wet[0] * self.gain,
                 output[1] + wet[2] * self.gain,
             ];
-            output.copy_from_slice(
-                &self
-                    .master
-                    .as_mut()
-                    .map_or(mixed, |master| master.sample(mixed)),
-            );
+            *output = self
+                .master
+                .as_mut()
+                .map_or(mixed, |master| master.sample(mixed));
         }
         // Keep voice clocks and validator peaks live, including the first audio callback.
         if self.silent {

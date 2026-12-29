@@ -663,7 +663,7 @@ fn tick(
         robots.next -= dt;
         if robots.next <= 0. {
             robots.triple_active = false;
-            let triple = session.round % 4 == 0 && robots.triple_round != session.round
+            let triple = session.round.is_multiple_of(4) && robots.triple_round != session.round
                 || quest.enabled && quest.stage == QuestStage::BreakSeal;
             let nml = access
                 .open

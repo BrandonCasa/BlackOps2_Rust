@@ -200,7 +200,7 @@ fn propagate(
                 region: HitRegion::None,
             });
             if spots.len() < 8
-                && session.random() % 6 == 0
+                && session.one_in(6)
                 && !spots.iter().any(|s| s.contains(pose.translation))
             {
                 let p = pose.translation + Vec3::Y;

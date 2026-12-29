@@ -728,7 +728,7 @@ pub(super) fn move_zombies(
             && delta.y.abs() < 74. * INCH
             && (moving || here.xz().distance_squared(open.jump.xz()) <= (16. * INCH).powi(2));
         if ram || reachable && attached < 6 && zombie.action != EnemyAnimation::Attack {
-            let side = if slot >= 5 && slot < FRONT && bus.shape.doors_open {
+            let side = if (5..FRONT).contains(&slot) && bus.shape.doors_open {
                 if slot == 5 { 'l' } else { 'r' }
             } else if session.random() % 10 > 5 {
                 'r'

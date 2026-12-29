@@ -306,11 +306,10 @@ fn progress(
         for (index, delay) in remaining.iter_mut().enumerate() {
             let before = *delay;
             *delay = (*delay - time.delta_secs()).max(0.);
-            if before >= 3. && *delay < 3. {
-                if let Some((_, pose, _)) = targets.iter().find(|(target, _, _)| matches!(target, Target::Staff { index: slot, .. } if *slot == index)) {
+            if before >= 3. && *delay < 3.
+                && let Some((_, pose, _)) = targets.iter().find(|(target, _, _)| matches!(target, Target::Staff { index: slot, .. } if *slot == index)) {
                     crate::audio::emit(&mut commands, "zmb_footprintbox_disappear", crate::audio::SoundSource::World(pose.translation));
                 }
-            }
             if *delay == 0. {
                 quest.placed.remove(&crate::staff_upgrades::ELEMENTS[index]);
             }

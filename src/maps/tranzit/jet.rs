@@ -732,7 +732,7 @@ fn loose_parts(
                 ));
             }
             if loose.age >= 354.15 {
-                let hidden = (loose.age - 354.15) as u32 % 2 == 0;
+                let hidden = ((loose.age - 354.15) as u32).is_multiple_of(2);
                 visibility.set_if_neq(if hidden {
                     Visibility::Hidden
                 } else {

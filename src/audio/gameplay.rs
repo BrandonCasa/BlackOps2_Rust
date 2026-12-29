@@ -338,15 +338,15 @@ fn trigger_audio(
 ) {
     state.clock += time.delta_secs();
     let now = state.clock;
-    if let Some((entity, until)) = state.stinger {
-        if now >= until {
-            if music.0 == Some(entity) {
-                music.0 = None;
-            }
-            if now >= until + 0.05 {
-                commands.entity(entity).try_despawn();
-                state.stinger = None;
-            }
+    if let Some((entity, until)) = state.stinger
+        && now >= until
+    {
+        if music.0 == Some(entity) {
+            music.0 = None;
+        }
+        if now >= until + 0.05 {
+            commands.entity(entity).try_despawn();
+            state.stinger = None;
         }
     }
     if now >= state.maelstrom_until
@@ -364,14 +364,14 @@ fn trigger_audio(
             .capture
             .is_some_and(|(trigger, owner)| owner != player || !touching.contains(&trigger))
         {
-            if let Some((trigger, _)) = state.capture.take() {
-                if let Ok((_, location, _)) = triggers.get(trigger) {
-                    emit(
-                        &mut commands,
-                        "zmb_zone_plate_up",
-                        SoundSource::World(location.translation),
-                    );
-                }
+            if let Some((trigger, _)) = state.capture.take()
+                && let Ok((_, location, _)) = triggers.get(trigger)
+            {
+                emit(
+                    &mut commands,
+                    "zmb_zone_plate_up",
+                    SoundSource::World(location.translation),
+                );
             }
             if let Some(entity) = state.capture_sound.take() {
                 fade_out(&mut commands, entity, 1.);

@@ -276,9 +276,9 @@ fn collect(
             let tick = ((12. - bonus.left) * 20.) as u32;
             let show = match tick {
                 0..120 => true,
-                120..160 => tick / 10 % 2 != 0,
-                160..200 => tick / 5 % 2 != 0,
-                _ => tick / 2 % 2 != 0,
+                120..160 => !(tick / 10).is_multiple_of(2),
+                160..200 => !(tick / 5).is_multiple_of(2),
+                _ => !(tick / 2).is_multiple_of(2),
             };
             visible.set_if_neq(if show {
                 Visibility::Inherited

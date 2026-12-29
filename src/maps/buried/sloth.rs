@@ -1319,12 +1319,8 @@ impl Breath {
                     Some("happy")
                 }
                 Mood::Aiming | Mood::Protect => Some("angry"),
-                Mood::Job => Some(if session.random() % 2 == 0 {
-                    "happy"
-                } else {
-                    "angry"
-                }),
-                Mood::Roam | Mood::Smell => Some(if session.random() % 2 == 0 {
+                Mood::Job => Some(if session.one_in(2) { "happy" } else { "angry" }),
+                Mood::Roam | Mood::Smell => Some(if session.one_in(2) {
                     "breathe"
                 } else {
                     "happy"

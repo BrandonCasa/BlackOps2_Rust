@@ -349,7 +349,7 @@ fn tank_rescue_checks_clearance_at_the_players_current_height() {
     app.world_mut()
         .run_system_once(
             |query: SpatialQuery, sensors: crate::environment::SceneSensors| {
-                let filter = crate::environment::player_solids(&sensors);
+                let filter = crate::environment::player_solids(sensors);
                 let destination = |height| {
                     rescue_destination(
                         &query,
@@ -838,8 +838,10 @@ fn board(
                         ));
                 }
             }
-        } else if riders && distance < 12.7 && zombie.completed_emerging() {
-            if let Some(tag) = (3..source::TAGS.len())
+        } else if riders
+            && distance < 12.7
+            && zombie.completed_emerging()
+            && let Some(tag) = (3..source::TAGS.len())
                 .filter(|i| valid_tag(&tank, *i, false) && !claimed.contains(i))
                 .min_by(|a, b| {
                     tag_pose(body, *a)
@@ -847,14 +849,13 @@ fn board(
                         .distance_squared(pose.translation)
                         .total_cmp(&tag_pose(body, *b).0.distance_squared(pose.translation))
                 })
-            {
-                commands.entity(entity).insert(TankChase {
-                    tag,
-                    remaining: 6.,
-                    onboard: false,
-                    previous: *body,
-                });
-            }
+        {
+            commands.entity(entity).insert(TankChase {
+                tag,
+                remaining: 6.,
+                onboard: false,
+                previous: *body,
+            });
         }
     }
 }

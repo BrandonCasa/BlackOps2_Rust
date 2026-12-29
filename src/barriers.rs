@@ -702,8 +702,8 @@ fn assemble(
         return;
     }
     *barriers = Barriers::default();
-    let actor_floor = crate::environment::actor_solids(&sensors);
-    let player_floor = crate::environment::player_solids(&sensors);
+    let actor_floor = crate::environment::actor_solids(sensors);
+    let player_floor = crate::environment::player_solids(sensors);
     for (window, d) in definition.content.barriers.iter().enumerate() {
         let Some(p) = definition.content.placement(&d.placement) else {
             continue;

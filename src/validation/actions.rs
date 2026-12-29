@@ -308,7 +308,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             let session = world.resource::<Session>();
             let quest = world.resource::<crate::quests::MainQuest>();
             let robots = world.resource::<crate::robots::Robots>();
-            let triple = session.round % 4 == 0 && robots.triple_round != session.round
+            let triple = session.round.is_multiple_of(4) && robots.triple_round != session.round
                 || quest.enabled && quest.stage == crate::quests::QuestStage::BreakSeal;
             let nml = world
                 .resource::<crate::access::ZoneAccess>()

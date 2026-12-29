@@ -336,13 +336,13 @@ pub(super) fn bind(
         if zone.is_none() && activation.is_none() && !interactive {
             continue;
         }
-        if let Some(source) = activation {
-            if entity.text("targetname") != Some(source.source_targetname.as_str()) {
-                return Err(format!(
-                    "Tank trigger source {} changed identity",
-                    entity.id
-                ));
-            }
+        if let Some(source) = activation
+            && entity.text("targetname") != Some(source.source_targetname.as_str())
+        {
+            return Err(format!(
+                "Tank trigger source {} changed identity",
+                entity.id
+            ));
         }
         let pose = entity.pose()?;
         let mut pieces = Vec::new();

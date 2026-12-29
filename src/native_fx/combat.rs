@@ -28,7 +28,7 @@ impl Appearance {
                 let index = poll.checked_sub(1)?;
                 let steps = (0.25 / rate).floor() as u32 + 1;
                 let amount = if index < steps * 4 {
-                    if index / steps % 2 == 0 {
+                    if (index / steps).is_multiple_of(2) {
                         0.6 + (index % steps) as f32 * rate
                     } else {
                         0.85 - (index % steps) as f32 * rate

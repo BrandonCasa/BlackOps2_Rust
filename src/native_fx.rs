@@ -792,14 +792,14 @@ fn spawn(
                 };
                 let r = channel(&catalog, particle_seed, 17);
                 let mut pose = parent;
-                if e.kind == 5 {
-                    if let Some(previous) = emitter.previous {
-                        let phase = ((born - (emitter.elapsed_ms - delta_ms))
-                            / delta_ms.max(f64::EPSILON))
-                        .clamp(0., 1.) as f32;
-                        pose.translation = previous.translation.lerp(parent.translation, phase);
-                        pose.rotation = previous.rotation.slerp(parent.rotation, phase);
-                    }
+                if e.kind == 5
+                    && let Some(previous) = emitter.previous
+                {
+                    let phase = ((born - (emitter.elapsed_ms - delta_ms))
+                        / delta_ms.max(f64::EPSILON))
+                    .clamp(0., 1.) as f32;
+                    pose.translation = previous.translation.lerp(parent.translation, phase);
+                    pose.rotation = previous.rotation.slerp(parent.rotation, phase);
                 }
                 e.apply_offsets(&mut pose, &parent, viewmodel, &catalog, particle_seed);
                 if audio && let Some(alias) = &e.spawn_sound {

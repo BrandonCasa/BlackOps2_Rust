@@ -184,7 +184,7 @@ pub(super) fn flight(
             continue;
         }
         lamp.crash = Some(30.);
-        let side = if session.random() % 2 == 0 { 1. } else { -1. };
+        let side = if session.one_in(2) { 1. } else { -1. };
         lamp.velocity += Vec3::new(0., 100., side) * INCH;
         lamp.spin = side * (180. + (session.random() % 211) as f32).to_radians();
         sound(&mut commands, "zmb_sq_glantern_impact", pose.translation);

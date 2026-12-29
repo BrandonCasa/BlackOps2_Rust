@@ -260,7 +260,7 @@ impl Maze {
         let Some((_, pose)) = self.blockers.iter().find(|(id, _)| *id == number) else {
             return lever.base;
         };
-        let flip = if session.random() % 2 == 0 { 1. } else { -1. };
+        let flip = if session.one_in(2) { 1. } else { -1. };
         let right = pose.rotation * Vec3::Z * flip;
         Transform::from_translation(pose.translation + (Vec3::Y * 48. + right * 2.) * INCH)
             .with_rotation(

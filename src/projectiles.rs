@@ -880,12 +880,10 @@ pub(crate) fn flight(
             && !whirlwind
             && matches!(projectile.flight, Flight::Standard)
             && let Some(hit) = actor
+            && (!matches!(weapon.category, DamageCategory::Fire)
+                || weapon.mechanics.explosion_radius <= 0.)
         {
-            if !matches!(weapon.category, DamageCategory::Fire)
-                || weapon.mechanics.explosion_radius <= 0.
-            {
-                damage.0.push(projectile.direct_hit(weapon, hit));
-            }
+            damage.0.push(projectile.direct_hit(weapon, hit));
         }
         // The unarmed round still delivers its direct hit, but cannot deal splash damage.
         if dud.is_some() {

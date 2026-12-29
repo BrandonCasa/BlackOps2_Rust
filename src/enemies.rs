@@ -1253,8 +1253,8 @@ pub(crate) fn lifecycle(
             positions.push((entity, pose.translation));
         }
     }
-    let sight_filter = crate::environment::solids(&sensors);
-    let mut actor_filter = crate::environment::actor_solids(&sensors);
+    let sight_filter = crate::environment::solids(sensors);
+    let mut actor_filter = crate::environment::actor_solids(sensors);
     let mut previous_body = None;
     for (
         entity,
@@ -1463,46 +1463,45 @@ pub(crate) fn lifecycle(
                     * Quat::from_array(root.rotation_at(zombie.elapsed.min(profile.seconds)))
                     * Quat::from_array(root.rotation_at(0.)).inverse();
             }
-            if zombie.elapsed >= profile.seconds {
-                if let Some(landing) = landing_position(
+            if zombie.elapsed >= profile.seconds
+                && let Some(landing) = landing_position(
                     shape,
                     motion.end,
                     half_height,
                     zombie.elapsed - profile.seconds,
-                ) {
-                    transform.translation = landing;
-                    positions.push((entity, landing));
-                    let rising = motion.alias == "rise"
-                        && (enemy.physics.is_some()
-                            || matches!(zombie.eye_spawn, eyes::EyeSpawn::Dug));
-                    if motion.alias != "rise"
-                        && zombie.source_entrance.as_ref().is_some_and(|entrance| {
-                            navigation
-                                .entry_point(&definition, &entrance.node)
-                                .is_some_and(|point| {
-                                    (point + Vec3::Y * half_height).distance_squared(motion.start)
-                                        < 0.001
-                                })
-                        })
-                    {
-                        zombie.source_entrance = None;
-                    }
-                    zombie.motion = ScriptMotion::Free;
-                    if rising {
-                        zombie.landing = 0.;
-                        let action = match zombie.gait {
-                            crate::rounds::Gait::Walk => EnemyAnimation::Walk,
-                            crate::rounds::Gait::Run => EnemyAnimation::Run,
-                            crate::rounds::Gait::Sprint => EnemyAnimation::Sprint,
-                        };
-                        zombie.transition(action);
-                    } else {
-                        zombie.landing = 0.25;
-                        zombie.transition(EnemyAnimation::Landing);
-                    }
-                    zombie.navigation = 0.;
-                    commands.entity(entity).remove::<ColliderDisabled>();
+                )
+            {
+                transform.translation = landing;
+                positions.push((entity, landing));
+                let rising = motion.alias == "rise"
+                    && (enemy.physics.is_some() || matches!(zombie.eye_spawn, eyes::EyeSpawn::Dug));
+                if motion.alias != "rise"
+                    && zombie.source_entrance.as_ref().is_some_and(|entrance| {
+                        navigation
+                            .entry_point(&definition, &entrance.node)
+                            .is_some_and(|point| {
+                                (point + Vec3::Y * half_height).distance_squared(motion.start)
+                                    < 0.001
+                            })
+                    })
+                {
+                    zombie.source_entrance = None;
                 }
+                zombie.motion = ScriptMotion::Free;
+                if rising {
+                    zombie.landing = 0.;
+                    let action = match zombie.gait {
+                        crate::rounds::Gait::Walk => EnemyAnimation::Walk,
+                        crate::rounds::Gait::Run => EnemyAnimation::Run,
+                        crate::rounds::Gait::Sprint => EnemyAnimation::Sprint,
+                    };
+                    zombie.transition(action);
+                } else {
+                    zombie.landing = 0.25;
+                    zombie.transition(EnemyAnimation::Landing);
+                }
+                zombie.navigation = 0.;
+                commands.entity(entity).remove::<ColliderDisabled>();
             }
             continue;
         }
@@ -2539,7 +2538,6 @@ fn ready(
             commands.entity(child).insert(PartialRoot);
         }
     }
-    drop(rig);
     if body {
         for mut part in &mut rigs {
             if part.owner == owner && part.socket.is_some() {

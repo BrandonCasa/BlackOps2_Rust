@@ -590,21 +590,19 @@ fn events(
             && state.intro_done
             && state.clock >= state.encourage_after
             && state.queue.is_empty()
-        {
-            if let Some(alias) =
+            && let Some(alias) =
                 choose(&mut state, &game, &mut session, "vox_sam_generic_encourage")
-            {
-                push(&mut state, &game, alias, source, None, 0.);
-                category(
-                    &mut state,
-                    &game,
-                    &mut session,
-                    "generic_encourage",
-                    source,
-                    None,
-                );
-                state.encourage_after = state.clock + 300. + (session.random() % 300) as f32;
-            }
+        {
+            push(&mut state, &game, alias, source, None, 0.);
+            category(
+                &mut state,
+                &game,
+                &mut session,
+                "generic_encourage",
+                source,
+                None,
+            );
+            state.encourage_after = state.clock + 300. + (session.random() % 300) as f32;
         }
     }
     state.wait = (state.wait - dt).max(0.);
@@ -619,12 +617,11 @@ fn events(
                 && matches!(sound.source, SoundSource::Entity { entity, .. } if entity == player)
         })
         && let Some(line) = state.queue.front()
+        && (reservation.0.is_none() || reservation.0 == state.owner)
     {
-        if reservation.0.is_none() || reservation.0 == state.owner {
-            reservation.0 = state.owner;
-            if state.owner.is_some() {
-                state.active = Some(emit(&mut commands, line.alias.clone(), line.source));
-            }
+        reservation.0 = state.owner;
+        if state.owner.is_some() {
+            state.active = Some(emit(&mut commands, line.alias.clone(), line.source));
         }
     }
     if state.opening_done

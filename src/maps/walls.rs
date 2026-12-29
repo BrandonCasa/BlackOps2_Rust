@@ -41,7 +41,7 @@ pub(crate) fn place(
     };
     crate::native_fx::emit(
         commands,
-        &format!("maps/zombie/fx_zmb_wall_buy_{suffix}"),
+        format!("maps/zombie/fx_zmb_wall_buy_{suffix}"),
         site.pose,
     );
     let target = game.site(site.get("target"));

@@ -695,8 +695,7 @@ fn setup_ice(
             .source
             .get("targetname")
             .is_some_and(|name| name == "ice_chamber_digit")
-        {
-            if let (Some(slot), Some(value)) = (
+            && let (Some(slot), Some(value)) = (
                 source
                     .source
                     .get("script_noteworthy")
@@ -705,9 +704,9 @@ fn setup_ice(
                     .source
                     .get("script_string")
                     .and_then(|s| s.parse::<i8>().ok()),
-            ) {
-                commands.entity(entity).insert(IceDigit { slot, value });
-            }
+            )
+        {
+            commands.entity(entity).insert(IceDigit { slot, value });
         }
         if source
             .source
@@ -1054,16 +1053,15 @@ fn setup_fire(
             .source
             .get("script_noteworthy")
             .is_some_and(|name| name == "fire_torch_ternary")
-        {
-            if let (Some(group), Some(value)) = (
+            && let (Some(group), Some(value)) = (
                 brush.source.get("targetname"),
                 brush
                     .source
                     .get("script_int")
                     .and_then(|s| s.parse::<u8>().ok()),
-            ) {
-                groups.entry(group.clone()).or_default().push(value);
-            }
+            )
+        {
+            groups.entry(group.clone()).or_default().push(value);
         }
     }
     for values in groups.values() {
@@ -1081,16 +1079,14 @@ fn setup_fire(
                 .source
                 .get("script_noteworthy")
                 .is_some_and(|name| name == "fire_torch_ternary")
-        {
-            if let Some(value) = source
+            && let Some(value) = source
                 .source
                 .get("script_int")
                 .and_then(|s| s.parse::<u8>().ok())
-            {
-                commands
-                    .entity(entity)
-                    .insert((FireSymbol(value), Visibility::Hidden));
-            }
+        {
+            commands
+                .entity(entity)
+                .insert((FireSymbol(value), Visibility::Hidden));
         }
     }
 }
@@ -1280,7 +1276,7 @@ fn fire(
                     if !puzzles.fire_torches.contains(number) {
                         puzzles.rejected += 1;
                     }
-                    if puzzles.torches_lit % 12 != 0
+                    if !puzzles.torches_lit.is_multiple_of(12)
                         && puzzles
                             .lit_torches
                             .keys()

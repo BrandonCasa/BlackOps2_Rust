@@ -283,33 +283,34 @@ pub(crate) fn resolve(
         {
             continue;
         }
-        if player && matches!(impact.source, ImpactSource::Enemy(_)) {
-            if let (Ok(attacker), Ok((body, pose, mut shield))) = (
+        if player
+            && matches!(impact.source, ImpactSource::Enemy(_))
+            && let (Ok(attacker), Ok((body, pose, mut shield))) = (
                 positions.get(impact.attacker),
                 shields.get_mut(impact.target),
-            ) {
-                let incoming = (attacker.translation - pose.translation)
-                    .with_y(0.)
-                    .normalize_or_zero();
-                let facing = Quat::from_rotation_y(body.yaw) * Vec3::NEG_Z;
-                let dot = incoming.dot(facing);
-                if shield.shield_health > 0
-                    && (if shield.shield_held {
-                        dot > 0.2
-                    } else {
-                        dot <= -0.2
-                    })
-                {
-                    let broken = shield.damage_shield(100);
-                    if shield.shield_held || broken {
-                        crate::actions::Rumble::shield(
-                            &mut commands,
-                            pose.translation - Vec3::Y * body.height * 0.5,
-                            broken,
-                        );
-                    }
-                    continue;
+            )
+        {
+            let incoming = (attacker.translation - pose.translation)
+                .with_y(0.)
+                .normalize_or_zero();
+            let facing = Quat::from_rotation_y(body.yaw) * Vec3::NEG_Z;
+            let dot = incoming.dot(facing);
+            if shield.shield_health > 0
+                && (if shield.shield_held {
+                    dot > 0.2
+                } else {
+                    dot <= -0.2
+                })
+            {
+                let broken = shield.damage_shield(100);
+                if shield.shield_held || broken {
+                    crate::actions::Rumble::shield(
+                        &mut commands,
+                        pose.translation - Vec3::Y * body.height * 0.5,
+                        broken,
+                    );
                 }
+                continue;
             }
         }
         if player
@@ -394,7 +395,7 @@ pub(crate) fn resolve(
                 if id.0.contains("upgraded")
                     && base_amount > 1
                     && damage > current
-                    && session.random() % 2 == 0
+                    && session.one_in(2)
                 {
                     wounds.disintegrate();
                     let _ = session.random();

@@ -1394,12 +1394,11 @@ pub(crate) fn interact(
                                 seconds,
                             ),
                         );
-                        if inventory.active().is_none() {
-                            if let Some(fists) =
+                        if inventory.active().is_none()
+                            && let Some(fists) =
                                 definition.content.weapon_named("weapon.zombie_fists_zm")
-                            {
-                                let _ = inventory.grant(fists);
-                            }
+                        {
+                            let _ = inventory.grant(fists);
                         }
                         crate::audio::emit(
                             &mut commands,

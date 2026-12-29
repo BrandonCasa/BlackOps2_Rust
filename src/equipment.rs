@@ -1147,22 +1147,23 @@ fn native_contact(
     }
     let speed = next.length();
     let resting = (speed < 1. * 0.0254 || normal.y > 0.7) && speed < native.rest_speed;
-    if !native.preserve_rotation && (resting || (!rolling && next.dot(normal) > 25. * 0.0254)) {
-        if normal.y > 0.1 {
-            let (sin, cos) = grenade.angles.y.sin_cos();
-            let pitch = ((normal.x * cos - normal.z * sin) / normal.y).atan();
-            if resting {
-                grenade.angles.x = pitch
-                    + if grenade.angles.x.sin().atan2(grenade.angles.x.cos()).abs()
-                        > std::f32::consts::FRAC_PI_2
-                    {
-                        std::f32::consts::PI
-                    } else {
-                        0.
-                    };
-                if native.rotation_mode != 0 {
-                    grenade.angles.z = std::f32::consts::FRAC_PI_2;
-                }
+    if !native.preserve_rotation
+        && (resting || (!rolling && next.dot(normal) > 25. * 0.0254))
+        && normal.y > 0.1
+    {
+        let (sin, cos) = grenade.angles.y.sin_cos();
+        let pitch = ((normal.x * cos - normal.z * sin) / normal.y).atan();
+        if resting {
+            grenade.angles.x = pitch
+                + if grenade.angles.x.sin().atan2(grenade.angles.x.cos()).abs()
+                    > std::f32::consts::FRAC_PI_2
+                {
+                    std::f32::consts::PI
+                } else {
+                    0.
+                };
+            if native.rotation_mode != 0 {
+                grenade.angles.z = std::f32::consts::FRAC_PI_2;
             }
         }
     }

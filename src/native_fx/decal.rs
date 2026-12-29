@@ -408,10 +408,10 @@ pub(super) fn fade(
         }
         let value = color.at(particle.age, particle.life);
         for draw in &draws.0 {
-            if let Ok(mut target) = colors.get_mut(*draw) {
-                if target.0 != value {
-                    target.0 = value;
-                }
+            if let Ok(mut target) = colors.get_mut(*draw)
+                && target.0 != value
+            {
+                target.0 = value;
             }
         }
     }

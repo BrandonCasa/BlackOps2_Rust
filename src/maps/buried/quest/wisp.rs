@@ -142,7 +142,7 @@ fn route(game: &GameDefinition, session: &mut Session, sign: &Sign, maxis: bool)
             .filter(|s| s.class() == class)
             .enumerate()
             .fold(None, |prior, (i, s)| {
-                if i == 0 || session.random() as usize % (i + 1) == 0 {
+                if i == 0 || (session.random() as usize).is_multiple_of(i + 1) {
                     Some(s)
                 } else {
                     prior
@@ -372,7 +372,7 @@ fn choose(
             charge(commands, e, &mut zombie, &mut life, true);
         }
         count += 1;
-        if session.random() % count == 0 {
+        if session.one_in(count) {
             result = Some(e);
         }
     }

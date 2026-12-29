@@ -170,10 +170,10 @@ fn attach_bones(
             }) {
                 commands.entity(entity).insert(RangefinderHud(owner));
             }
-        } else if name.as_str() == "j_head" {
-            if let Some(owner) = parents.iter_ancestors(entity).find(|e| actors.contains(*e)) {
-                bones.heads.insert(owner, entity);
-            }
+        } else if name.as_str() == "j_head"
+            && let Some(owner) = parents.iter_ancestors(entity).find(|e| actors.contains(*e))
+        {
+            bones.heads.insert(owner, entity);
         }
     }
 }

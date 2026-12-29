@@ -737,7 +737,7 @@ fn extract_model_surfaces(
                 }
                 ExtractedModelGeometry::Animated {
                     model: model.id(),
-                    instance: instance.into(),
+                    instance,
                     lod: *lod,
                     surface: *surface,
                 }
@@ -1232,15 +1232,15 @@ fn prepare_model_groups(
             sonar.color.id(),
             sonar.depth.id(),
         ];
-        if let Some(prepared) = groups.sonar.get_mut(&view.retained_view_entity) {
-            if prepared.key == key {
-                if prepared.source != source {
-                    prepared.source = source;
-                    prepared.frame.set(source);
-                    prepared.frame.write_buffer(&device, &queue);
-                }
-                continue;
+        if let Some(prepared) = groups.sonar.get_mut(&view.retained_view_entity)
+            && prepared.key == key
+        {
+            if prepared.source != source {
+                prepared.source = source;
+                prepared.frame.set(source);
+                prepared.frame.write_buffer(&device, &queue);
             }
+            continue;
         }
         let mut frame = UniformBuffer::from(source);
         frame.write_buffer(&device, &queue);

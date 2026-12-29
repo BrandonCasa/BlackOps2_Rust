@@ -578,7 +578,7 @@ fn extract_sonar(
     request.views.clear();
     request.draws.clear();
     for (render, view, camera) in &views {
-        request.views.insert(render.into(), *view);
+        request.views.insert(render, *view);
         let to_eye = Mat4::from_translation(
             -super::world::source_frame()
                 .inverse()
@@ -610,9 +610,9 @@ fn extract_sonar(
             };
             let world = to_eye * transform.to_matrix();
             request.draws.push(ExtractedDraw {
-                view: render.into(),
+                view: render,
                 model: model.id(),
-                instance: render_instance.into(),
+                instance: render_instance,
                 lod: *lod,
                 surface: *index,
                 first_index: source.first_index,

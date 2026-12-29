@@ -233,7 +233,7 @@ fn extract(
             continue;
         }
         scene.inputs.push(Instance {
-            entity: entity.into(),
+            entity,
             model: draw.model,
             lod: draw.lod,
             transform: transform.to_matrix(),

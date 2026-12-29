@@ -184,14 +184,13 @@ impl Default for Weather {
 pub(crate) fn reset(world: &mut World) {
     let mut weather = Weather::default();
     let mut session = world.resource_mut::<Session>();
-    weather.overrides.insert(
-        if session.random() % 2 == 0 { 2 } else { 3 },
-        WeatherKind::Snow,
-    );
+    weather
+        .overrides
+        .insert(if session.one_in(2) { 2 } else { 3 }, WeatherKind::Snow);
     for round in 4..=8 {
         weather.overrides.insert(
             round,
-            if session.random() % 2 == 0 {
+            if session.one_in(2) {
                 WeatherKind::Clear
             } else {
                 WeatherKind::Rain

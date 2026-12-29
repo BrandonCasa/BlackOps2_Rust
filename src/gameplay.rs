@@ -71,6 +71,10 @@ impl Session {
     pub fn random(&mut self) -> u32 {
         random::next(&mut self.seed)
     }
+    /// Consume exactly one draw, including when the outcome is certain.
+    pub(crate) fn one_in(&mut self, count: u32) -> bool {
+        self.random().is_multiple_of(count)
+    }
     pub(crate) fn fraction(&mut self) -> f32 {
         self.random() as f32 / u32::MAX as f32
     }
@@ -167,4 +171,18 @@ impl Plugin for GameplayPlugin {
                     .run_if(in_state(GameState::Playing)),
             );
     }
+}
+
+#[test]
+fn empty_sources_and_rejected_spawns_keep_their_distinct_random_costs() {
+    let mut session = Session::default();
+    assert_eq!(session.spawn_index(0), None);
+    assert_eq!(session.spawn_cursor, 0);
+    assert_eq!(session.draw::<u8>(&[]), None);
+    assert!(session.one_in(2));
+    assert_eq!(session.spawn_index(4), Some(0));
+    assert_eq!(session.spawn_cursor, 1);
+    assert!(session.one_in(1));
+    assert!(session.one_in(6));
+    assert_eq!(session.seed, 0x4aa9_e694_66ba_a317);
 }

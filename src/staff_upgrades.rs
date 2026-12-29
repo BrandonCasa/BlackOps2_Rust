@@ -874,14 +874,14 @@ fn progress(
             state.reload_ready[index] = true;
         }
     }
-    for index in 0..4 {
+    for (index, element) in ELEMENTS.into_iter().enumerate() {
         state.pickup_delay[index] = (state.pickup_delay[index] - dt).max(0.);
         if state.readiness[index] > 0. {
             state.readiness[index] = (state.readiness[index] - dt).max(0.);
             if state.readiness[index] == 0. {
                 state.charged[index] = true;
                 state.pickup_delay[index] = 0.65;
-                quest.upgraded.insert(ELEMENTS[index]);
+                quest.upgraded.insert(element);
                 if let Some((entity, _, _)) = targets
                     .iter()
                     .find(|(_, t, _)| matches!(t,Target::Charger(i) if *i==index))

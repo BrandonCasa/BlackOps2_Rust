@@ -426,7 +426,7 @@ pub(crate) fn advance(
             .clone();
         let base = admission.position;
         let lift = definition.tuning.step_height + definition.tuning.physics.ground_probe;
-        let solids = crate::environment::actor_solids(&sensors);
+        let solids = crate::environment::actor_solids(sensors);
         let floor = query
             .cast_ray_predicate(
                 base + Vec3::Y * lift,
