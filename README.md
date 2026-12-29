@@ -114,6 +114,8 @@ put Python on your PATH and run the following from the repository root.
 ```powershell
 cargo test --locked --no-default-features --test shaders -- --include-ignored
 python -m unittest discover -s tools
+python -m unittest discover -s tools/ee_validator
+python -m unittest discover -s tools/mp_validator
 ```
 
 To run one complete assisted route, use a standalone dev-tools build.

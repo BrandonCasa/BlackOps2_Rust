@@ -1,6 +1,8 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from subprocess import TimeoutExpired
 from unittest.mock import patch
 
 import run
@@ -15,16 +17,30 @@ class Runner(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
             create.assert_not_called()
 
-    def test_wrong_endpoint_never_receives_recovery_commands(self):
+    def run_with_foreign_endpoint(self, *options):
         with tempfile.TemporaryDirectory() as root, \
-                patch("sys.argv", ["run.py", "--report", str(Path(root) / "report")]), \
-                patch("run.socket.socket"), \
-                patch("run.subprocess.check_output", return_value=""), \
-                patch("run.subprocess.Popen") as launch, \
-                patch.object(run.Client, "beat_start"), \
+                patch("sys.argv", ["run.py", "--report", str(Path(root) / "report"), *options]), \
+                patch("run.socket.socket"), patch("run.subprocess.check_output", return_value=""), \
+                patch("run.subprocess.Popen") as launch, patch.object(run.Client, "beat_start"), \
                 patch.object(run.Client, "rpc", return_value={"process_id": 42, "session": 1}) as rpc:
-            launch.return_value.pid = 41
-            launch.return_value.poll.return_value = None
+            process = launch.return_value
+            process.pid = 41
+            process.poll.return_value = None
+            process.wait.side_effect = [TimeoutExpired("origins", 10), -9]
+            process.returncode = -9
             self.assertEqual(run.main(), 1)
-            self.assertTrue(rpc.called)
             self.assertEqual({call.args[0] for call in rpc.call_args_list}, {"origins/validator/state"})
+            summary = json.loads((Path(root) / "report/summary.json").read_text(encoding="utf-8"))
+            self.assertIn("different game process", summary["error"])
+            return process, summary
+
+    def test_wrong_endpoint_never_receives_recovery_commands(self):
+        process, _ = self.run_with_foreign_endpoint()
+        process.terminate.assert_not_called()
+
+    def test_stalled_game_is_reaped_and_reported_even_if_the_endpoint_changed(self):
+        process, summary = self.run_with_foreign_endpoint("--quit")
+        process.terminate.assert_called_once_with()
+        process.kill.assert_called_once_with()
+        self.assertEqual(process.wait.call_count, 2)
+        self.assertEqual(summary["exit_code"], -9)

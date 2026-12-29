@@ -27,6 +27,8 @@ graphics require a local export. Arena runs reject `--map` and other suites.
 The default run selects all suites. Use `--exe` to select a different dev-tools build,
 `--log-dir` for a separate result folder or `--stop-on-failure` for a quick diagnosis.
 Map filters use multiplayer zone IDs for multiplayer checks and Zombies names for survival.
+For example, `--suite maps zombies --map mp_raid origins` checks Raid in multiplayer
+and Origins in survival. Each selected map suite needs a matching filter.
 The modes suite uses Nuketown and accepts `--mode tdm dom` to select scenarios.
 
 | Suite | What the check exercises |
