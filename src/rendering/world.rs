@@ -94,46 +94,45 @@ impl WorldDrawDefinition {
         &self.reflection.probes
     }
 
-    pub(crate) fn load(mut self, root: &Path) -> LoadedWorld {
-        self.reflection.validate();
+    pub(crate) fn placement_count(&self) -> usize {
+        self.static_model_count
+    }
+
+    pub(crate) fn load(mut self, root: &Path) -> Result<LoadedWorld, String> {
+        self.reflection.validate()?;
         let visibility = super::culling::VisibilityWorld::load(
             root,
             self.surfaces.len(),
             self.static_model_count,
             self.reflection.cell_count(),
-        );
-        let read = |path: &str| {
-            std::fs::read(root.join(path))
-                .unwrap_or_else(|error| panic!("Read original world stream {path}: {error}"))
-        };
+        )?;
+        let read = |path: &str| crate::origins::read_bytes(&root.join(path));
         let geometry = NativeWorldGeometry {
-            primary: read(&self.vertex_data_file0).into(),
-            auxiliary: read(&self.vertex_data_file1),
-            indices: read(&self.index_file).into(),
+            primary: read(&self.vertex_data_file0)?.into(),
+            auxiliary: read(&self.vertex_data_file1)?,
+            indices: read(&self.index_file)?.into(),
             vertex_stride: 36,
         };
-        assert_eq!(geometry.indices.len(), self.index_count * 2);
+        require_export!(
+            self.index_count.checked_mul(2) == Some(geometry.indices.len()),
+            "Original world index count"
+        );
         let mut materials = BTreeMap::new();
         for (index, surface) in self.surfaces.iter_mut().enumerate() {
-            assert_eq!(
-                surface.source_surface_index as usize, index,
+            require_export!(
+                surface.source_surface_index as usize == index,
                 "Original shadow lists address source surface order"
             );
-            materials
-                .entry(surface.material_file.clone())
-                .or_insert_with(|| {
-                    MaterialDefinition::read(&root.join(&surface.material_file))
-                        .unwrap_or_else(|error| panic!("{}: {error}", surface.material))
-                });
+            MaterialDefinition::cache(&mut materials, root, &surface.material_file)?;
             surface.vertex_reach = u64::from(
                 super::geometry::vertex_reach(
                     &geometry.indices,
                     surface.base_index,
                     surface.tri_count,
                 )
-                .expect("Original world index range"),
+                .ok_or_else(|| format!("Invalid world surface {index} index range"))?,
             );
-            assert!(
+            require_export!(
                 surface.vertex_reach == 0
                     || surface
                         .vertex_data_offset0
@@ -141,12 +140,14 @@ impl WorldDrawDefinition {
                         <= geometry.primary.len() as u64,
                 "Original world primary vertex range"
             );
-            assert!(
-                surface.bounds.iter().flatten().all(|v| v.is_finite())
-                    && (0..3).all(|i| surface.bounds[0][i] <= surface.bounds[1][i]),
+            require_export!(
+                super::culling::valid_bounds(&surface.bounds),
                 "Original world surface bounds"
             );
-            assert!(surface.reflection_probe_index < self.reflection.probes.len());
+            require_export!(
+                surface.reflection_probe_index < self.reflection.probes.len(),
+                "Invalid reflection probe on surface {index}"
+            );
         }
         let mut owned = vec![false; self.surfaces.len()];
         for model in &self.models {
@@ -154,34 +155,33 @@ impl WorldDrawDefinition {
                 continue;
             }
             let first = usize::try_from(model.start_surf_index)
-                .expect("Original world model surface start");
+                .map_err(|_| "Original world model surface start")?;
             let range = owned
-                .get_mut(first..first + model.surface_count)
-                .expect("Original world model surface range");
-            assert!(
+                .get_mut(first..first.saturating_add(model.surface_count))
+                .ok_or("Original world model surface range")?;
+            require_export!(
                 range.iter().all(|owned| !*owned),
                 "Overlapping world models"
             );
             range.fill(true);
         }
-        assert!(
+        require_export!(
             owned.into_iter().all(|owned| owned),
             "Unowned world surfaces"
         );
-        assert_eq!(
-            self.shadow_geometry.len(),
-            self.primary_lights.len(),
+        require_export!(
+            self.shadow_geometry.len() == self.primary_lights.len(),
             "Original primary-light shadow geometry count"
         );
         for geometry in &self.shadow_geometry {
-            assert!(
+            require_export!(
                 geometry
                     .surface_indices
                     .iter()
                     .all(|&index| usize::from(index) < self.surfaces.len()),
                 "Original primary-light shadow surface range"
             );
-            assert!(
+            require_export!(
                 geometry
                     .static_model_indices
                     .iter()
@@ -189,7 +189,7 @@ impl WorldDrawDefinition {
                 "Original primary-light shadow static-model range"
             );
         }
-        self.shadow_volumes.validate();
+        self.shadow_volumes.validate()?;
         let shadow_only = self
             .surfaces
             .iter()
@@ -206,17 +206,17 @@ impl WorldDrawDefinition {
             shadow_only,
             sun_casters, "Validated original world shadow inputs"
         );
-        let sky = self.sky.load(root);
+        let sky = self.sky.load(root)?;
         let projectors =
-            super::projectors::Masks::load(root, &self.primary_lights, &self.light_definitions);
-        LoadedWorld {
+            super::projectors::Masks::load(root, &self.primary_lights, &self.light_definitions)?;
+        Ok(LoadedWorld {
             definition: self,
             projectors,
             sky,
             geometry,
             materials,
             visibility,
-        }
+        })
     }
 }
 

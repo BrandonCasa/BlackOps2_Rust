@@ -12,6 +12,15 @@ macro_rules! shader_entry {
     }};
 }
 
+// A broken export must reach the caller even from an IO task.
+macro_rules! require_export {
+    ($valid:expr, $($message:tt)+) => {
+        if !$valid {
+            return Err(format!($($message)+));
+        }
+    };
+}
+
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;

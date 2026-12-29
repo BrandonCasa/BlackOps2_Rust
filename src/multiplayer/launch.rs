@@ -24,6 +24,17 @@ use std::{
 
 const STEP: Duration = Duration::from_nanos(16_666_667);
 
+#[derive(Resource)]
+struct MenuSession;
+
+pub(crate) fn load_failed(world: &mut World, reason: String) {
+    if world.contains_resource::<MenuSession>() {
+        world.write_message(Launch::Disconnected(reason));
+    } else {
+        world.write_message(AppExit::error());
+    }
+}
+
 pub fn run(args: Vec<OsString>) -> Result<AppExit, String> {
     if legacy(&args) {
         return Ok(crate::solo_app(LaunchOptions::try_parse(args.into_iter())?)?.run());
@@ -48,6 +59,9 @@ pub fn run(args: Vec<OsString>) -> Result<AppExit, String> {
     };
     let (sender, receiver) = mpsc::channel();
     app.add_message::<Launch>();
+    if from_menu {
+        app.insert_resource(MenuSession);
+    }
     #[cfg(feature = "dev-tools")]
     super::validation::install(&mut app);
     app.add_systems(
@@ -469,6 +483,34 @@ mod tests {
 
     fn parse(input: &str) -> Result<Options, String> {
         Options::parse(args(&format!("--asset-root . {input}")))
+    }
+
+    #[test]
+    fn background_failure_returns_to_the_menu_only_for_menu_sessions() {
+        let mut app = App::new();
+        app.add_message::<Launch>();
+        let world = app.world_mut();
+        let fail = || crate::assets::LoadFailure("truncated world.json".into());
+        world.commands().queue(fail());
+        world.flush();
+        assert!(
+            world
+                .resource_mut::<Messages<AppExit>>()
+                .drain()
+                .next()
+                .unwrap()
+                .is_error()
+        );
+        assert!(world.resource::<Messages<Launch>>().is_empty());
+
+        world.insert_resource(MenuSession);
+        world.commands().queue(fail());
+        world.flush();
+        assert!(world.resource::<Messages<AppExit>>().is_empty());
+        assert!(
+            matches!(world.resource_mut::<Messages<Launch>>().drain().next(),
+            Some(Launch::Disconnected(reason)) if reason == "truncated world.json")
+        );
     }
 
     #[test]

@@ -51,13 +51,9 @@ impl LightingCoefficients {
             * 0.017857144
     }
 
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
-        assert!(
-            !bytes.is_empty() && bytes.len().is_multiple_of(54),
-            "Origins requires complete 54-byte GfxCompressedLightGridCoeffs records"
-        );
+    pub(super) fn from_bytes(bytes: &[[u8; 54]]) -> Self {
         let coefficients = bytes
-            .chunks_exact(54)
+            .iter()
             .map(|record| {
                 std::array::from_fn(|i| u16::from_le_bytes([record[i * 2], record[i * 2 + 1]]))
             })

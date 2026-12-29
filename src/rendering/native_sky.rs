@@ -63,40 +63,43 @@ struct Surface {
 }
 
 impl SkyDefinition {
-    pub(crate) fn load(&self, root: &Path) -> LoadedSky {
-        let read = |path: &str| {
-            std::fs::read(root.join(path))
-                .unwrap_or_else(|error| panic!("Read original sky {path}: {error}"))
+    pub(crate) fn load(&self, root: &Path) -> Result<LoadedSky, String> {
+        let model: Model = crate::origins::try_read(
+            &root.join(format!("model_export/{}.native_model", self.model)),
+        )?;
+        let [lod] = model.lods.as_slice() else {
+            return Err("Expected one sky LOD".into());
         };
-        let model: Model =
-            serde_json::from_slice(&read(&format!("model_export/{}.native_model", self.model)))
-                .expect("Original sky model metadata");
-        assert_eq!(model.bone_names, ["t6_skybox"], "Original sky rigid root");
-        assert_eq!(model.lods.len(), 1, "Original sky LOD count");
-        assert_eq!(
-            model.lods[0].surfaces.len(),
-            1,
-            "Original sky surface count"
+        let [surface] = lod.surfaces.as_slice() else {
+            return Err("Expected one sky surface".into());
+        };
+        require_export!(
+            model.bone_names == ["t6_skybox"] && surface.blend_vertex_counts == [0; 4],
+            "Expected a rigid sky model"
         );
-        let surface = &model.lods[0].surfaces[0];
-        assert_eq!(surface.blend_vertex_counts, [0; 4], "Original sky is rigid");
-        let bind = read(&model.bind_file);
-        let bind: Vec<_> = bind
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
-            .collect();
-        assert_eq!(
-            bind,
-            [0., 0., 0., 1., 0., 0., 0., 2.],
-            "Original sky bind pose is identity"
+        let bind = crate::origins::read_bytes(&root.join(&model.bind_file))?;
+        let identity = [0., 0., 0., 1., 0., 0., 0., 2.];
+        require_export!(
+            bind.len() == 32
+                && bind
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&v| f32::from_le_bytes(v))
+                    .eq(identity),
+            "Original sky bind pose must be identity"
         );
-        let material: serde_json::Value = serde_json::from_slice(&read(&surface.material_file))
-            .expect("Original sky material metadata");
-        assert_eq!(material["techniqueSet"], "mc_skycubemaphdr_1f117w7u");
-        assert_eq!(material["cameraRegion"], "emissiveOpaque");
-        assert_eq!(material["sortKey"], 4);
-        assert_eq!(material["stateBitsEntry"][2], 0);
-        assert_eq!(material["stateBitsEntry"][3], 0);
+        let material: serde_json::Value =
+            crate::origins::try_read(&root.join(&surface.material_file))?;
+        require_export!(
+            material["techniqueSet"] == "mc_skycubemaphdr_1f117w7u"
+                && material["cameraRegion"] == "emissiveOpaque"
+                && material["sortKey"] == 4
+                && material["stateBitsEntry"][2] == 0
+                && material["stateBitsEntry"][3] == 0,
+            "Unsupported sky material in {}",
+            surface.material_file
+        );
         let state = &material["stateBits"][0];
         for (field, value) in [
             ("srcBlendRgb", "one"),
@@ -110,37 +113,48 @@ impl SkyDefinition {
             ("depthTest", "less_equal"),
             ("polygonOffset", "offset0"),
         ] {
-            assert_eq!(state[field], value, "Original sky {field}");
+            require_export!(state[field] == value, "Original sky {field}");
         }
-        assert_eq!(state["depthWrite"], true);
-        assert_eq!(state["colorWriteRgb"], true);
-        assert_eq!(state["colorWriteAlpha"], true);
-        assert_eq!(state["polymodeLine"], false);
-        let constant = |name| {
-            let matches: Vec<_> = material["constants"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|constant| constant["name"] == name)
-                .collect();
-            assert_eq!(matches.len(), 1, "Original sky constant {name}");
-            let values: [f32; 4] =
-                serde_json::from_value(matches[0]["literal"].clone()).expect("Original sky float4");
-            assert!(values.iter().all(|value| value.is_finite()));
-            Vec4::from_array(values)
+        require_export!(
+            state["depthWrite"] == true
+                && state["colorWriteRgb"] == true
+                && state["colorWriteAlpha"] == true
+                && state["polymodeLine"] == false,
+            "Invalid sky render state"
+        );
+        let constants = material["constants"]
+            .as_array()
+            .ok_or("Missing sky constants")?;
+        let constant = |name: &str| -> Result<Vec4, String> {
+            let mut matches = constants.iter().filter(|constant| constant["name"] == name);
+            let value = matches
+                .next()
+                .ok_or_else(|| format!("Missing sky constant {name}"))?;
+            let literal: [f32; 4] = serde_json::from_value(value["literal"].clone())
+                .map_err(|e| format!("Invalid sky constant {name}: {e}"))?;
+            let vector = Vec4::from_array(literal);
+            require_export!(
+                matches.next().is_none() && vector.is_finite(),
+                "Invalid or duplicate sky constant {name}"
+            );
+            Ok(vector)
         };
-        let textures = material["textures"].as_array().unwrap();
-        assert_eq!(textures.len(), 1, "Original sky cube binding");
-        assert_eq!(textures[0]["name"], "colorMap");
-        let sampler = &textures[0]["samplerState"];
-        for field in ["clampU", "clampV", "clampW"] {
-            assert_eq!(sampler[field], true);
-        }
-        assert_eq!(sampler["filter"], "linear");
-        assert_eq!(sampler["mipMap"], "disabled");
-        let geometry = NativeWorldGeometry::packed(root, &model.vertices_file, &model.indices_file)
-            .expect("Original sky geometry");
-        assert!(
+        let Some([texture]) = material["textures"].as_array().map(Vec::as_slice) else {
+            return Err("Expected one sky cube binding".into());
+        };
+        let sampler = &texture["samplerState"];
+        require_export!(
+            texture["name"] == "colorMap"
+                && ["clampU", "clampV", "clampW"]
+                    .iter()
+                    .all(|&field| sampler[field] == true)
+                && sampler["filter"] == "linear"
+                && sampler["mipMap"] == "disabled",
+            "Invalid sky cube binding"
+        );
+        let geometry =
+            NativeWorldGeometry::packed(root, &model.vertices_file, &model.indices_file)?;
+        require_export!(
             super::geometry::packed_surface(
                 &geometry.primary,
                 &geometry.indices,
@@ -151,18 +165,18 @@ impl SkyDefinition {
             ),
             "Original sky surface range or non-local indices"
         );
-        LoadedSky {
+        Ok(LoadedSky {
             geometry,
-            image: textures[0]["image"]
+            image: texture["image"]
                 .as_str()
-                .expect("Original sky cube name")
+                .ok_or("Original sky cube name")?
                 .to_owned(),
-            rotation_size: constant("skyBoxRotationSize"),
-            color_parms: constant("skyColorParms"),
+            rotation_size: constant("skyBoxRotationSize")?,
+            color_parms: constant("skyColorParms")?,
             vertex_byte_offset: surface.vertex_byte_offset,
             first_index: surface.first_index,
             index_count: surface.tri_count * 3,
-        }
+        })
     }
 }
 

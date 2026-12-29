@@ -118,15 +118,29 @@ pub(crate) struct LoadedModels {
 }
 
 impl StaticModelDefinition {
-    pub(crate) fn load(self, root: &Path, probes: &[ReflectionProbe]) -> LoadedModels {
-        let vertex_lighting = std::fs::read(root.join(&self.model_vertex_lighting_file))
-            .expect("Read original per-placement model vertex lighting");
-        assert!(vertex_lighting.len().is_multiple_of(4));
+    pub(crate) fn load(
+        self,
+        root: &Path,
+        probes: &[ReflectionProbe],
+        placements: usize,
+    ) -> Result<LoadedModels, String> {
+        require_export!(
+            placements != 0 && self.static_models.len() == placements,
+            "Static model placements disagree with the visibility table"
+        );
+        let vertex_lighting =
+            crate::origins::read_bytes(&root.join(&self.model_vertex_lighting_file))?;
+        require_export!(
+            vertex_lighting.len().is_multiple_of(4),
+            "Partial model vertex color"
+        );
+        let mut lighting_ranges =
+            bevy::platform::collections::HashMap::with_capacity(self.model_geometry.len());
         let mut geometry = BTreeMap::new();
         let mut materials = BTreeMap::new();
         let mut unsupported = BTreeMap::new();
         for (name, model) in &self.model_geometry {
-            assert!(
+            require_export!(
                 !model.lods.is_empty()
                     && model.lods.len() <= 4
                     && model
@@ -139,20 +153,20 @@ impl StaticModelDefinition {
                         .all(|pair| pair[0].dist <= pair[1].dist),
                 "Original model {name} requires its ordered source LOD distances"
             );
-            assert!(
-                model.bounds.iter().flatten().all(|value| value.is_finite())
-                    && (0..3).all(|axis| model.bounds[0][axis] <= model.bounds[1][axis]),
+            require_export!(
+                super::culling::valid_bounds(&model.bounds),
                 "Original model {name} bounds"
             );
             let packed = NativeWorldGeometry::packed(root, &model.vertex_file, &model.index_file)
-                .unwrap_or_else(|error| panic!("Original model {name}: {error}"));
+                .map_err(|error| format!("Original model {name}: {error}"))?;
+            let mut minimum = [0u64; 4];
             for (lod_index, lod) in model.lods.iter().enumerate() {
-                assert!(
+                require_export!(
                     !lod.surfaces.is_empty(),
                     "Original model {name} LOD {lod_index} has no surfaces"
                 );
                 for surface in &lod.surfaces {
-                    assert!(
+                    require_export!(
                         super::geometry::packed_surface(
                             &packed.primary,
                             &packed.indices,
@@ -172,27 +186,26 @@ impl StaticModelDefinition {
                             ),
                         );
                     }
-                    materials
-                        .entry(surface.material_file.clone())
-                        .or_insert_with(|| {
-                            MaterialDefinition::read(&root.join(&surface.material_file))
-                                .unwrap_or_else(|error| panic!("Original model {name}: {error}"))
-                        });
+                    let material =
+                        MaterialDefinition::cache(&mut materials, root, &surface.material_file)?;
+                    // The same surfaces may be placed thousands of times. Compute
+                    // the lighting extent per LOD once, before visiting placements.
+                    if material.technique_set().starts_with("mlv_") {
+                        minimum[lod_index] = minimum[lod_index].max(
+                            u64::from(surface.base_vert_index) + u64::from(surface.vertex_count),
+                        );
+                    }
                 }
             }
+            lighting_ranges.insert(name.as_str(), (model.lods.len(), minimum));
             geometry.insert(name.clone(), packed);
         }
-        assert!(
-            !self.static_models.is_empty(),
-            "Origins requires its original static model placements"
-        );
         for placement in &self.static_models {
-            assert!(
-                self.model_geometry.contains_key(&placement.model),
-                "Missing original model {}",
-                placement.model
-            );
-            assert!(
+            let name = placement.model.as_str();
+            let &(lods, minimum) = lighting_ranges
+                .get(name)
+                .ok_or_else(|| format!("Missing original model {name}"))?;
+            require_export!(
                 placement.origin.vector().is_finite()
                     && placement
                         .axis
@@ -206,60 +219,32 @@ impl StaticModelDefinition {
                 "Original static placement {} requires its finite source pose and cullDist",
                 placement.model
             );
-            assert!(
+            require_export!(
                 usize::from(placement.reflection_probe_index) < probes.len(),
                 "Original static placement {} reflectionProbeIndex",
                 placement.model
             );
-        }
-        for placement in &self.static_models {
-            let model = &self.model_geometry[&placement.model];
-            for (lod_index, range) in placement.vertex_lighting.iter().enumerate() {
-                assert!(
+            for (lod, range) in placement.vertex_lighting.iter().enumerate() {
+                let count = u64::from(range.vertex_count);
+                require_export!(
                     range.byte_offset.is_multiple_of(4)
-                        && range.byte_offset + u64::from(range.vertex_count) * 4
-                            <= vertex_lighting.len() as u64,
-                    "Original model {} vertex lighting range",
-                    placement.model
+                        && range.byte_offset.saturating_add(count * 4)
+                            <= vertex_lighting.len() as u64
+                        && (count == 0 || lod < lods)
+                        && count >= minimum[lod],
+                    "Invalid vertex lighting for model {name} LOD {lod}"
                 );
-                if range.vertex_count > 0 {
-                    assert!(
-                        lod_index < model.lods.len(),
-                        "Lighting references missing LOD"
-                    );
-                }
-                if let Some(lod) = model.lods.get(lod_index) {
-                    for surface in &lod.surfaces {
-                        if materials[&surface.material_file]
-                            .technique_set()
-                            .starts_with("mlv_")
-                        {
-                            assert!(
-                                u64::from(surface.base_vert_index)
-                                    + u64::from(surface.vertex_count)
-                                    <= u64::from(range.vertex_count),
-                                "Original model {} LOD {lod_index} lacks authored vertex lighting",
-                                placement.model
-                            );
-                        }
-                    }
-                }
             }
         }
-        for probe in probes {
-            assert!(
-                probe.lighting_sh.iter().all(|value| value.is_finite()),
-                "Original reflection probe SH"
-            );
-        }
-        LoadedModels {
+        drop(lighting_ranges);
+        Ok(LoadedModels {
             vertex_lighting: ModelVertexLighting(vertex_lighting),
             definition: self,
             geometry,
             materials,
             probes: probes.to_vec(),
             unsupported,
-        }
+        })
     }
 }
 

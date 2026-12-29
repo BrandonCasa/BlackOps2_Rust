@@ -42,14 +42,14 @@ impl Volume {
 }
 
 impl ShadowWorld {
-    pub(crate) fn validate(&self) {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         let min = self.bounds.mins.vector();
         let max = self.bounds.maxs.vector();
-        assert!(
+        require_export!(
             min.is_finite() && max.is_finite() && min.cmple(max).all(),
             "Original world shadow bounds"
         );
-        assert!(
+        require_export!(
             self.shadow_map_volume_planes
                 .iter()
                 .flatten()
@@ -57,12 +57,13 @@ impl ShadowWorld {
             "Original shadow volume planes must be finite"
         );
         for volume in &self.shadow_map_volumes {
-            assert!(
+            require_export!(
                 self.shadow_map_volume_planes
                     .get(volume.plane_range())
                     .is_some(),
                 "Original shadow volume plane range"
             );
         }
+        Ok(())
     }
 }

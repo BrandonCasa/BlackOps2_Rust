@@ -66,6 +66,18 @@ pub(crate) struct StateDefinition {
 }
 
 impl MaterialDefinition {
+    pub(super) fn cache<'a>(
+        materials: &'a mut std::collections::BTreeMap<String, Self>,
+        root: &Path,
+        file: &str,
+    ) -> Result<&'a Self, String> {
+        use std::collections::btree_map::Entry;
+        Ok(match materials.entry(file.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Self::read(&root.join(file))?),
+        })
+    }
+
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path)
             .map_err(|error| format!("Read original material {}: {error}", path.display()))?;

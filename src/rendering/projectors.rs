@@ -37,25 +37,30 @@ impl Masks {
         root: &Path,
         primary: &[PrimaryLightDefinition],
         definitions: &BTreeMap<String, LightDefinition>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut masks = Self::default();
         let mut layers = BTreeMap::new();
         for (index, light) in primary.iter().enumerate() {
             if light.kind != 2 || light.use_cookie == 0 {
                 continue;
             }
+            require_export!(
+                index <= u8::MAX as usize,
+                "Projected light {index} exceeds the primary light table"
+            );
             let name = light
                 .def_name
                 .as_deref()
-                .expect("projected light definition");
-            let image = definitions[name]
-                .attenuation_image
-                .as_deref()
-                .unwrap_or_else(|| panic!("Missing attenuation texture for {name}"));
-            let layer = *layers.entry(image).or_insert_with(|| {
+                .ok_or("Missing projected light definition")?;
+            let image = definitions
+                .get(name)
+                .and_then(|light| light.attenuation_image.as_deref())
+                .ok_or_else(|| format!("Missing attenuation texture for {name}"))?;
+            let layer = if let Some(&layer) = layers.get(image) {
+                layer
+            } else {
                 let path = root.join("images").join(format!("{image}.ktx2"));
-                let data = std::fs::read(&path)
-                    .unwrap_or_else(|e| panic!("Projector {}: {e}", path.display()));
+                let data = crate::origins::read_bytes(&path)?;
                 let texture = Image::from_buffer(
                     &data,
                     ImageType::Extension("ktx2"),
@@ -64,26 +69,24 @@ impl Masks {
                     default(),
                     default(),
                 )
-                .unwrap_or_else(|e| panic!("Projector {}: {e}", path.display()));
+                .map_err(|e| format!("Projector {}: {e}", path.display()))?;
                 let extent = texture.size();
-                assert_eq!(
-                    texture.texture_descriptor.format,
-                    TextureFormat::Bc1RgbaUnorm,
-                    "{image}"
+                let desc = &texture.texture_descriptor;
+                require_export!(
+                    desc.format == TextureFormat::Bc1RgbaUnorm
+                        && desc.dimension == TextureDimension::D2
+                        && desc.size.depth_or_array_layers == 1
+                        && extent.x.is_power_of_two()
+                        && extent.y.is_power_of_two()
+                        && desc.mip_level_count == extent.max_element().ilog2() + 1,
+                    "Expected 2D BC1 projector {image} with a complete mip chain"
                 );
-                assert!(
-                    extent.x.is_power_of_two() && extent.y.is_power_of_two(),
-                    "{image}"
-                );
-                assert_eq!(
-                    texture.texture_descriptor.mip_level_count,
-                    extent.max_element().ilog2() + 1,
-                    "{image}"
-                );
+                let layer = masks.layers.len();
+                layers.insert(image, layer);
                 masks.side = masks.side.max(extent.max_element());
                 masks.layers.push(texture);
-                masks.layers.len() - 1
-            });
+                layer
+            };
             masks.animated |=
                 light.cookie_control1.zw() != Vec2::ZERO || light.cookie_control2.w != 0.;
             masks.lights.push(Projection {
@@ -95,7 +98,7 @@ impl Masks {
         for entry in &mut masks.lights {
             entry.scale /= masks.side as f32;
         }
-        masks
+        Ok(masks)
     }
 
     // The native cookie sampler repeats. Tile each layer's authored BC1

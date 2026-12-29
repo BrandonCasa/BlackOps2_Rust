@@ -73,98 +73,123 @@ pub(crate) enum BspSurface {
     Model(u32),
 }
 
+pub(super) fn valid_bounds(bounds: &Bounds) -> bool {
+    bounds.iter().flatten().all(|v| v.is_finite())
+        && (0..3).all(|axis| bounds[0][axis] <= bounds[1][axis])
+}
+
 impl VisibilityWorld {
-    pub(crate) fn load(root: &Path, surfaces: usize, models: usize, cells: usize) -> Self {
+    pub(crate) fn load(
+        root: &Path,
+        surfaces: usize,
+        models: usize,
+        cells: usize,
+    ) -> Result<Self, String> {
         let path = root.join("world_visibility.json");
-        let bytes = std::fs::read(&path).unwrap_or_else(|error| {
-            panic!("Read original DPVS {}: {error}. Run tools/native_visibility.py or the asset export.", path.display())
-        });
-        let world: Self = serde_json::from_slice(&bytes).expect("Original DPVS definitions");
-        assert_eq!(world.surface_count, surfaces, "Original DPVS surface count");
-        assert_eq!(world.model_count, models, "Original DPVS model count");
-        assert_eq!(world.cells.len(), cells, "Original DPVS BSP cell count");
-        world.validate();
-        world
+        let world: Self = crate::origins::try_read(&path)
+            .map_err(|e| format!("{e}. Run tools/native_visibility.py or the asset export."))?;
+        require_export!(
+            world.surface_count == surfaces
+                && world.model_count == models
+                && world.cells.len() == cells,
+            "DPVS counts in {} disagree with the world export",
+            path.display()
+        );
+        world.validate()?;
+        Ok(world)
     }
 
-    fn validate(&self) {
-        assert!(!self.cells.is_empty(), "Missing source visibility cells");
-        assert_eq!(self.surface_bounds.len(), self.surface_count);
-        assert_eq!(self.model_bounds.len(), self.model_count);
-        let valid_bounds = |b: &Bounds| {
-            b.iter().flatten().all(|v| v.is_finite()) && (0..3).all(|axis| b[0][axis] <= b[1][axis])
-        };
-        assert!(
-            self.surface_bounds
-                .iter()
-                .chain(&self.model_bounds)
-                .all(valid_bounds)
-        );
-        assert!(
-            self.sorted_surfaces
-                .iter()
-                .all(|&i| usize::from(i) < self.surface_count)
+    fn validate(&self) -> Result<(), String> {
+        require_export!(!self.cells.is_empty(), "Missing source visibility cells");
+        require_export!(
+            self.surface_bounds.len() == self.surface_count
+                && self.model_bounds.len() == self.model_count
+                && self
+                    .surface_bounds
+                    .iter()
+                    .chain(&self.model_bounds)
+                    .all(valid_bounds),
+            "Invalid DPVS surface or model bounds"
         );
         let mut surfaces = vec![false; self.surface_count];
         let mut models = vec![false; self.model_count];
-        for cell in &self.cells {
-            assert!(valid_bounds(&cell.bounds) && !cell.trees.is_empty());
-            let mut pending = vec![0];
-            let mut seen = vec![false; cell.trees.len()];
-            while let Some(index) = pending.pop() {
-                assert!(
-                    !seen[index],
-                    "Original DPVS tree must not cycle or share children"
+        let mut seen = Vec::new();
+        for (id, cell) in self.cells.iter().enumerate() {
+            require_export!(
+                valid_bounds(&cell.bounds) && !cell.trees.is_empty(),
+                "Invalid DPVS cell {id}"
+            );
+            // Children always follow their parent in the export. Mark each
+            // range once, in source order, without a separate traversal stack.
+            seen.clear();
+            seen.resize(cell.trees.len(), false);
+            seen[0] = true;
+            for (index, node) in cell.trees.iter().enumerate() {
+                require_export!(
+                    seen[index] && valid_bounds(&node.bounds),
+                    "Invalid or unreachable DPVS node {index} in cell {id}"
                 );
-                seen[index] = true;
-                let node = &cell.trees[index];
-                assert!(valid_bounds(&node.bounds));
                 let [first, count] = node.children;
-                assert!(count == 0 || first > index && first + count <= cell.trees.len());
-                pending.extend(first..first + count);
+                if count != 0 {
+                    let children = seen
+                        .get_mut(first..first.saturating_add(count))
+                        .ok_or("DPVS child range")?;
+                    require_export!(
+                        first > index && !children.contains(&true),
+                        "Cyclic or shared DPVS subtree in cell {id}"
+                    );
+                    children.fill(true);
+                }
                 let [first, count] = node.surfaces;
-                assert!(first + count <= self.sorted_surfaces.len());
-                for &i in &self.sorted_surfaces[first..first + count] {
-                    surfaces[usize::from(i)] = true;
+                let sorted = self
+                    .sorted_surfaces
+                    .get(first..first.saturating_add(count))
+                    .ok_or("DPVS surface range")?;
+                for &i in sorted {
+                    *surfaces
+                        .get_mut(usize::from(i))
+                        .ok_or("Invalid DPVS surface")? = true;
                 }
                 for &i in &node.models {
-                    assert!(usize::from(i) < self.model_count);
-                    models[usize::from(i)] = true;
+                    *models.get_mut(usize::from(i)).ok_or("Invalid DPVS model")? = true;
                 }
             }
-            assert!(
-                seen.iter().all(|v| *v),
-                "Unreachable original DPVS tree nodes"
-            );
             for portal in &cell.portals {
-                assert!(portal.cell < self.cells.len());
-                assert!((3..=255).contains(&portal.vertices.len()));
-                assert!(portal.plane.is_finite() && portal.vertices.iter().all(|v| v.is_finite()));
-                assert!(portal.hull_axes.iter().all(|v| v.is_finite()));
-                assert!(valid_bounds(&portal.bounds));
+                require_export!(
+                    portal.cell < self.cells.len()
+                        && (3..=255).contains(&portal.vertices.len())
+                        && portal.plane.is_finite()
+                        && portal.vertices.iter().all(|v| v.is_finite())
+                        && portal.hull_axes.iter().all(|v| v.is_finite())
+                        && valid_bounds(&portal.bounds),
+                    "Invalid DPVS portal in cell {id}"
+                );
             }
         }
-        assert!(
+        require_export!(
             self.sorted_surfaces
                 .iter()
-                .all(|&i| surfaces[usize::from(i)])
+                .all(|&i| surfaces.get(usize::from(i)) == Some(&true)),
+            "Unlinked or invalid DPVS surface"
         );
         // A BSP can retain props outside all its leaf lists (four in zm_highrise).
         // Like unsorted world surfaces, these never acquire a DPVS visibility bit.
         let unlinked = models.iter().filter(|&&linked| !linked).count();
-        assert!(
+        require_export!(
             models.is_empty() || unlinked < models.len(),
             "No original static models in DPVS trees"
         );
         if unlinked != 0 {
             debug!("{unlinked} static models outside the source DPVS trees");
         }
-        assert!(
+        require_export!(
             self.occluders
                 .iter()
                 .flat_map(|o| &o.points)
-                .all(|p| p.is_finite())
+                .all(|p| p.is_finite()),
+            "Invalid DPVS occluder"
         );
+        Ok(())
     }
 }
 
@@ -777,6 +802,37 @@ mod tests {
     }
 
     #[test]
+    fn visibility_trees_reject_unreachable_shared_and_overflowing_ranges() {
+        let mut world = test_world(1);
+        let bounds = [[0.; 3]; 2];
+        world.surface_bounds.push(bounds);
+        world.model_bounds.push(bounds);
+        world.sorted_surfaces.push(0);
+        let node = |children| Tree {
+            bounds,
+            children,
+            surfaces: [0, 1],
+            models: vec![0],
+        };
+        world.cells.push(Cell {
+            bounds,
+            trees: vec![node([1, 2]), node([3, 1]), node([0, 0]), node([0, 0])],
+            portals: vec![],
+        });
+        world.validate().unwrap();
+        for children in [[3, 1], [2, 1], [usize::MAX, 2], [1, usize::MAX]] {
+            world.cells[0].trees[2].children = children;
+            assert!(world.validate().is_err());
+        }
+        world.cells[0].trees[2].children = [0, 0];
+        world.cells[0].trees[1].children = [0, 0];
+        assert!(world.validate().is_err());
+        world.cells[0].trees[1].children = [3, 1];
+        world.cells[0].trees[0].surfaces = [1, usize::MAX];
+        assert!(world.validate().is_err());
+    }
+
+    #[test]
     fn die_rise_keeps_the_rooftop_signs_and_their_tower_in_the_same_view() {
         let world = test_world(0);
         let eye = Vec3::new(2482.68, 339.37, 3080.59);
@@ -832,7 +888,7 @@ mod tests {
                 link(2, cell, 5.);
             }
         }
-        world.validate();
+        world.validate().unwrap();
         let mut visible = SourceVisibility::default();
         for _ in 0..2 {
             visible.update(

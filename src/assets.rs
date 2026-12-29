@@ -452,7 +452,7 @@ pub(crate) fn install_preview(app: &mut App) {
 }
 
 #[derive(Resource)]
-struct DefinitionTask(bevy::tasks::Task<(GameDefinition, WorldGraphics)>);
+struct DefinitionTask(bevy::tasks::Task<Result<(GameDefinition, WorldGraphics), String>>);
 
 pub(crate) struct WorldGraphics {
     models: crate::rendering::models::LoadedModels,
@@ -462,42 +462,27 @@ pub(crate) struct WorldGraphics {
 }
 
 impl WorldGraphics {
-    pub(crate) fn load(root: &std::path::Path, file: &str, zone: &str) -> Self {
-        let metadata: WorldMetadata = crate::origins::read(&root.join(file));
-        assert_eq!(
-            metadata.zone,
-            zone,
-            "World and gameplay exports disagree at {}",
-            root.display()
-        );
-        metadata.fog.validate();
-        let coefficient_path = root.join(&metadata.light_grid.coefficients_file);
-        let coefficient_bytes = std::fs::read(&coefficient_path).unwrap_or_else(|error| {
-            panic!(
-                "Read original model lighting {}: {error}",
-                coefficient_path.display()
-            )
-        });
-        assert_eq!(
-            coefficient_bytes.len(),
-            metadata.light_grid.coeff_count * 54,
-            "Original model-lighting coefficient count"
-        );
-        let lighting = crate::rendering::model_lighting::ModelLightingSource {
-            coefficients: std::sync::Arc::new(
-                crate::rendering::lighting::LightingCoefficients::from_bytes(&coefficient_bytes),
-            ),
-            grid: std::sync::Arc::new(metadata.light_grid.load(root)),
-        };
-        let models = metadata
-            .models
-            .load(root, metadata.draws.reflection_probes());
-        Self {
+    pub(crate) fn load(root: &Path, file: &str, zone: &str) -> Result<Self, String> {
+        let metadata: WorldMetadata = crate::origins::try_read(&root.join(file))?;
+        if metadata.zone != zone {
+            return Err(format!(
+                "World and gameplay exports disagree at {}",
+                root.display()
+            ));
+        }
+        metadata.fog.validate()?;
+        let lighting = metadata.light_grid.load(root)?;
+        let models = metadata.models.load(
+            root,
+            metadata.draws.reflection_probes(),
+            metadata.draws.placement_count(),
+        )?;
+        Ok(Self {
             models,
             fog: metadata.fog,
-            draws: metadata.draws.load(root),
+            draws: metadata.draws.load(root)?,
             lighting,
-        }
+        })
     }
 }
 
@@ -575,10 +560,10 @@ pub(crate) fn begin_load(
     let root = options.asset_root.clone();
     let task = bevy::tasks::IoTaskPool::get().spawn(async move {
         info!("Zombies asset root: {}", root.display());
-        let definition = GameDefinition::load_from_root(&root);
+        let definition = GameDefinition::try_load_from_root(&root)?;
         let graphics =
-            WorldGraphics::load(&root, &definition.world_metadata, definition.map.zone());
-        (definition, graphics)
+            WorldGraphics::load(&root, &definition.world_metadata, definition.map.zone())?;
+        Ok((definition, graphics))
     });
     commands.insert_resource(DefinitionTask(task));
 }
@@ -595,7 +580,10 @@ fn poll_definition(
         return;
     };
     commands.remove_resource::<DefinitionTask>();
-    let (definition, graphics) = definition;
+    let (definition, graphics) = match definition {
+        Ok(loaded) => loaded,
+        Err(reason) => return commands.queue(LoadFailure(reason)),
+    };
     assets.spawn(&mut commands, graphics, &definition.environment);
     spawn_collision(&mut commands, &assets.server, &definition);
     commands.insert_resource(definition);
@@ -716,9 +704,28 @@ fn scene_ready(
     }
 }
 
-fn asset_failures(mut failures: MessageReader<bevy::asset::UntypedAssetLoadFailedEvent>) {
+/// Preview failures stay in the editor. The standalone host can hand a
+/// failed menu session back to the launcher or fail a direct command.
+pub(crate) struct LoadFailure(pub String);
+
+impl Command for LoadFailure {
+    type Out = ();
+    fn apply(self, _world: &mut World) {
+        error!("Cannot load level: {}", self.0);
+        #[cfg(not(feature = "renzora"))]
+        crate::multiplayer::load_failed(_world, self.0);
+    }
+}
+
+pub(crate) fn asset_failures(
+    mut commands: Commands,
+    mut failures: MessageReader<bevy::asset::UntypedAssetLoadFailedEvent>,
+) {
     if let Some(failure) = failures.read().next() {
-        panic!("Required asset {}: {}", failure.path, failure.error);
+        commands.queue(LoadFailure(format!(
+            "Required asset {}: {}",
+            failure.path, failure.error
+        )));
     }
 }
 
@@ -952,9 +959,9 @@ fn load_each_zombie_world_with_its_own_lighting_and_brushes() {
         });
         world.run_system_once(begin_load).unwrap();
         let task = world.remove_resource::<DefinitionTask>().unwrap();
-        let (definition, graphics) = bevy::tasks::block_on(task.0);
+        let (definition, graphics) = bevy::tasks::block_on(task.0).unwrap();
         assert_eq!(definition.map, map);
         assert!(!definition.environment.brush_entities.is_empty());
-        graphics.fog.validate();
+        graphics.fog.validate().unwrap();
     }
 }

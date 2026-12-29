@@ -38,7 +38,7 @@ struct Placement {
 
 #[derive(Resource)]
 struct Scene {
-    task: bevy::tasks::Task<WorldGraphics>,
+    task: bevy::tasks::Task<Result<WorldGraphics, String>>,
     environment: EnvironmentDefinition,
     props: Vec<Placement>,
 }
@@ -89,6 +89,7 @@ fn load(
         Update,
         (
             spawn.run_if(resource_exists::<Scene>),
+            crate::assets::asset_failures.run_if(not(resource_exists::<LevelReady>)),
             reveal.run_if(not(resource_exists::<LevelReady>)),
         )
             .chain(),
@@ -167,6 +168,11 @@ fn spawn(mut commands: Commands, mut scene: ResMut<Scene>, mut assets: WorldAsse
     let Some(graphics) = bevy::tasks::futures::check_ready(&mut scene.task) else {
         return;
     };
+    commands.remove_resource::<Scene>();
+    let graphics = match graphics {
+        Ok(graphics) => graphics,
+        Err(reason) => return commands.queue(crate::assets::LoadFailure(reason)),
+    };
     assets.spawn(&mut commands, graphics, &scene.environment);
     for prop in scene.props.drain(..) {
         commands.spawn((
@@ -184,7 +190,6 @@ fn spawn(mut commands: Commands, mut scene: ResMut<Scene>, mut assets: WorldAsse
             },
         ));
     }
-    commands.remove_resource::<Scene>();
 }
 
 fn reveal(
