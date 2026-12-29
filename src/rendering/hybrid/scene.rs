@@ -525,6 +525,7 @@ pub(in crate::rendering) struct RayScene {
     meshes: HashMap<MeshId, (Blas, u32)>,
     pub(super) rigid_material_count: usize,
     pub(super) rigid_revision: u32,
+    pub(super) animated_revision: Option<u64>,
     instance_count: usize,
     #[cfg(feature = "dev-tools")]
     pub(super) stats: super::SceneStats,
@@ -536,7 +537,7 @@ struct TriangleUvs {
     words: Vec<[u8; 4]>,
     rigid_words: usize,
     header_words: usize,
-    lods: Vec<Arc<[Vec<u32>]>>,
+    animated_revision: u64,
 }
 
 impl TriangleUvs {
@@ -552,7 +553,6 @@ impl TriangleUvs {
     ) {
         self.words.truncate(self.rigid_words);
         self.offsets.truncate(rigid_materials);
-        self.lods.clear();
         let mut ranges = HashMap::new();
         for lod in lods {
             let key = Arc::as_ptr(lod);
@@ -564,7 +564,6 @@ impl TriangleUvs {
                     self.append(surface);
                 }
             }
-            self.lods.push(lod.clone());
         }
     }
 }
@@ -577,21 +576,12 @@ impl RayScene {
         animated: &AnimatedBlas,
     ) {
         let uvs = &mut self.uvs;
-        if self.triangles.is_some()
-            && uvs.lods.len() == animated.instances.len()
-            && uvs
-                .lods
-                .iter()
-                .zip(&animated.instances)
-                .all(|(old, (_, _, _, lod))| Arc::ptr_eq(old, lod))
-        {
+        if self.triangles.is_some() && uvs.animated_revision == animated.uv_revision {
             return;
         }
+        uvs.animated_revision = animated.uv_revision;
         uvs.pack_animated(
-            animated.instances.iter().map(|(_, _, materials, lod)| {
-                debug_assert_eq!(materials.len(), lod.len());
-                lod
-            }),
+            animated.instances.iter().map(|instance| &instance.uvs),
             self.rigid_material_count,
         );
         debug_assert_eq!(self.materials.len(), uvs.offsets.len());
@@ -694,6 +684,7 @@ impl RayScene {
         self.triangles = None;
         self.uvs = TriangleUvs::default();
         self.materials.clear();
+        self.animated_revision = None;
         for (id, (_, offset)) in &mut self.meshes {
             *offset = self.materials.len() as u32;
             for surface in rigid.meshes[id].surfaces() {
@@ -745,15 +736,25 @@ pub(super) fn build(
     {
         return;
     }
-    scene.materials.truncate(scene.rigid_material_count);
     if count == 0 {
+        scene.materials.truncate(scene.rigid_material_count);
+        scene.animated_revision = None;
         scene.tlas = None;
         scene.instance_count = 0;
         rigid.dirty = false;
         return;
     }
-    let material_count =
-        scene.rigid_material_count + animated.instances.iter().map(|i| i.2.len()).sum::<usize>();
+    let refresh_materials = scene.animated_revision != Some(animated.material_revision);
+    let material_count = if refresh_materials {
+        scene.rigid_material_count
+            + animated
+                .instances
+                .iter()
+                .map(|i| i.materials.len())
+                .sum::<usize>()
+    } else {
+        scene.materials.len()
+    };
     if material_count >= 1 << 24
         || material_count as u64 * RECORD_SIZE > super::storage_limit(&limits)
     {
@@ -804,11 +805,20 @@ pub(super) fn build(
         }
     }
     rigid.moved.clear();
-    for (i, (blas, transform, materials, _)) in animated.instances.iter().enumerate() {
-        let offset = scene.materials.len() as u32;
-        scene.materials.extend_from_slice(materials);
-        tlas[rigid.instances.len() + i] = Some(instance(blas, rows(*transform), offset, 1));
+    let mut offset = scene.rigid_material_count as u32;
+    if refresh_materials {
+        scene.materials.truncate(scene.rigid_material_count);
+        scene.animated_revision = Some(animated.material_revision);
     }
+    for (i, model) in animated.instances.iter().enumerate() {
+        if refresh_materials {
+            scene.materials.extend_from_slice(&model.materials);
+        }
+        tlas[rigid.instances.len() + i] =
+            Some(instance(&model.blas, rows(model.transform), offset, 1));
+        offset += model.materials.len() as u32;
+    }
+    debug_assert_eq!(scene.materials.len(), offset as usize);
     if !recreate && scene.instance_count > count {
         tlas[count..scene.instance_count].fill(None);
     }
@@ -870,6 +880,24 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_actor_lods_keep_one_uv_payload_and_distinct_material_addresses() {
+        let mut uvs = TriangleUvs::default();
+        uvs.append(&[1; 4]);
+        uvs.rigid_words = uvs.words.len();
+        let a: Arc<[Vec<u32>]> = Arc::from([vec![2; 8], vec![3; 4]]);
+        let b: Arc<[Vec<u32>]> = Arc::from([vec![4; 4]]);
+        uvs.pack_animated([&a, &b, &a].into_iter(), 1);
+        assert_eq!(uvs.offsets, [0, 4, 12, 16, 4, 12]);
+        assert_eq!(uvs.words.len(), 20);
+
+        uvs.pack_animated([&b].into_iter(), 1);
+        assert_eq!(uvs.offsets, [0, 4]);
+        assert_eq!(uvs.words.len(), 8);
+        assert_eq!(uvs.words[0], 1u32.to_le_bytes());
+        assert_eq!(uvs.words[4], 4u32.to_le_bytes());
+    }
 
     #[test]
     fn flag_wind_weights_do_not_punch_holes_in_ray_coverage() {
