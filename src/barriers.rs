@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::gameplay::random::NativeRandom;
 use crate::{
     GameState,
@@ -818,14 +819,7 @@ fn assemble(
                     _handles: clips
                         .map(|clip| server.load(definition.content.animations[clip].path.clone())),
                 },
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
+                RetainMaterials.root(&server, scene),
                 Transform::from_translation(origin).with_rotation(rotation),
                 if d.initially_open {
                     Visibility::Hidden

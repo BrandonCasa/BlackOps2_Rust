@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -400,14 +401,7 @@ fn setup(
                     handles,
                     warnings,
                 },
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
+                RetainMaterials.root(&server, scene),
                 Transform::from_translation(Vec3::from_array(source::ALIGNMENT[i])),
                 Visibility::Hidden,
                 RigidBody::Kinematic,
@@ -524,14 +518,9 @@ fn ready(
             if let Some(scene) =
                 crate::assets::native_scene(&game, "veh_t6_dlc_zm_robot_foot_hatch_lights")
             {
-                commands.entity(light).insert(WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ));
+                commands
+                    .entity(light)
+                    .insert(RetainMaterials.root(&server, scene));
             }
             commands.entity(root).insert((
                 SessionEntity,
@@ -562,14 +551,7 @@ fn ready(
                     }),
                     impact,
                 },
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
+                RetainMaterials.root(&server, scene),
                 FootSocket(socket),
                 Transform::IDENTITY,
                 Visibility::Hidden,

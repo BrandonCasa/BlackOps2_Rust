@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     GameState,
     access::ZoneAccess,
@@ -178,21 +179,9 @@ fn setup(
                         effect: None,
                         sound: None,
                         phase: 0,
-                        source: server
-                            .load_builder()
-                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                settings.load_animations = false;
-                            })
-                            .load(scene.split('#').next().unwrap_or(scene).to_owned()),
+                        source: RetainMaterials.source(&server, scene),
                     },
-                    WorldAssetRoot(
-                        server
-                            .load_builder()
-                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                settings.load_animations = false;
-                            })
-                            .load(scene.clone()),
-                    ),
+                    RetainMaterials.root(&server, scene),
                     Transform::from_translation(Vec3::from_array(pose.feet)).with_rotation(
                         Quat::from_rotation_y(pose.yaw + std::f32::consts::FRAC_PI_2),
                     ),

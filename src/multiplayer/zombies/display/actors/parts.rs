@@ -73,11 +73,15 @@ pub(super) fn held_weapons(
                     Transform::IDENTITY,
                 ))
                 .id();
-            commands.spawn((ChildOf(entity), load(&server, path), Transform::IDENTITY));
+            commands.spawn((
+                ChildOf(entity),
+                RenderOnly.root(&server, path),
+                Transform::IDENTITY,
+            ));
             for part in &weapon.pickup_parts {
                 commands.spawn((
                     ChildOf(entity),
-                    load(&server, &part.scene),
+                    RenderOnly.root(&server, &part.scene),
                     Transform::from_translation(Vec3::from_array(part.translation)),
                 ));
             }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::ModelLoad::RenderOnly;
 use crate::{
     animation::{AnimationPoseModifiers, SceneClips},
     assets::native_scene,
@@ -6,7 +7,6 @@ use crate::{
     origins::content::{ContentId, EnemyDefinition},
     weapons::WeaponSignal,
 };
-use bevy::world_serialization::WorldAssetRoot;
 use std::f32::consts::FRAC_PI_2;
 
 mod clips;
@@ -126,18 +126,6 @@ fn scene<'a>(game: &'a GameDefinition, id: &ContentId) -> Option<&'a str> {
         .filter(|path| !path.is_empty())
 }
 
-fn load(server: &AssetServer, path: &str) -> WorldAssetRoot {
-    WorldAssetRoot(
-        server
-            .load_builder()
-            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                settings.load_animations = false;
-                settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-            })
-            .load(path.to_owned()),
-    )
-}
-
 fn spawn(
     mut commands: Commands,
     server: Res<AssetServer>,
@@ -170,7 +158,7 @@ fn spawn(
         let body = commands
             .spawn((
                 ChildOf(anchor),
-                load(&server, &path),
+                RenderOnly.root(&server, &path),
                 clips::Rig::human(&game, &cast, &path),
                 Transform::IDENTITY,
                 Visibility::Inherited,
@@ -202,7 +190,7 @@ fn spawn(
         let body = commands
             .spawn((
                 ChildOf(anchor),
-                load(&server, path),
+                RenderOnly.root(&server, path),
                 clips::Rig::walker(&game, enemy, path),
                 Transform::IDENTITY,
                 Visibility::Inherited,
@@ -214,7 +202,7 @@ fn spawn(
             };
             commands.spawn((
                 ChildOf(anchor),
-                load(&server, path),
+                RenderOnly.root(&server, path),
                 clips::Rig::walker(&game, enemy, path),
                 parts::Mount {
                     body,

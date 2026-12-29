@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RenderOnly;
 use crate::hit_regions::SkeletalReady as ActorReady;
 use crate::{
     GameState,
@@ -1114,31 +1115,17 @@ pub(crate) fn spawn_visual_clone(
         let Some(scene) = game.content.presentation(id).and_then(|p| p.scene.as_ref()) else {
             continue;
         };
-        let source: Handle<Gltf> = server
-            .load_builder()
-            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                settings.load_animations = false;
-                settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-            })
-            .load(scene.split('#').next().unwrap_or(scene).to_owned());
+        let source: Handle<Gltf> = RenderOnly.source(server, scene);
         let body = socket.is_none();
         commands.spawn((
             ChildOf(owner),
-            WorldAssetRoot(
-                server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                        settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                    })
-                    .load(scene.to_owned()),
-            ),
+            RenderOnly.root(server, scene),
             ActorRig {
                 presentation: id.clone(),
                 replacement: false,
                 primary: body,
                 owner,
-                source: source.clone(),
+                source,
                 socket,
                 socket_entity: None,
                 partial_root,
@@ -2442,23 +2429,9 @@ fn spawn_actors(
                 continue;
             };
             let body = socket.is_none();
-            let source = server
-                .load_builder()
-                .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                    settings.load_animations = false;
-                    settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                })
-                .load(scene.split('#').next().unwrap_or(scene).to_owned());
+            let source = RenderOnly.source(&server, scene);
             pending.push((
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                            settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                        })
-                        .load(scene.to_owned()),
-                ),
+                RenderOnly.root(&server, scene),
                 ActorRig {
                     presentation: id.clone(),
                     replacement,

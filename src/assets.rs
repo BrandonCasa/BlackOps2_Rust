@@ -589,6 +589,39 @@ fn poll_definition(
     commands.insert_resource(definition);
 }
 
+/// Our rigs play separately exported animation clips. Keep the same loader settings
+/// for the glTF and its labeled scene, whichever the asset server sees first.
+#[derive(Clone, Copy)]
+pub(crate) enum ModelLoad {
+    RetainMaterials,
+    RenderOnly,
+}
+
+impl ModelLoad {
+    fn builder(self, server: &AssetServer) -> bevy::asset::LoadBuilder<'_> {
+        server
+            .load_builder()
+            .with_settings(move |settings: &mut bevy::gltf::GltfLoaderSettings| {
+                settings.load_animations = false;
+                if matches!(self, Self::RenderOnly) {
+                    settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                }
+            })
+    }
+
+    pub(crate) fn root(self, server: &AssetServer, path: &str) -> WorldAssetRoot {
+        WorldAssetRoot(
+            self.builder(server)
+                .load(bevy::asset::AssetPath::parse(path)),
+        )
+    }
+
+    pub(crate) fn source(self, server: &AssetServer, path: &str) -> Handle<Gltf> {
+        self.builder(server)
+            .load(bevy::asset::AssetPath::parse(path).without_label())
+    }
+}
+
 pub(crate) fn native_scene<'a>(game: &'a GameDefinition, model: &str) -> Option<&'a String> {
     let actor = format!("actor.{model}");
     game.content

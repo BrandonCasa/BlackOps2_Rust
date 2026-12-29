@@ -1,4 +1,5 @@
 use crate::animation::{BlendGraphHandle, BlendNodeIndex};
+use crate::assets::ModelLoad::RenderOnly;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -320,25 +321,10 @@ fn spawn_viewmodels(
                 let Some(scene) = scene else {
                     continue;
                 };
-                let source = server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                        settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                    })
-                    .load(scene.split('#').next().unwrap_or(scene).to_owned());
+                let source = RenderOnly.source(&server, scene);
                 let rig = commands
                     .spawn((
-                        WorldAssetRoot(
-                            server
-                                .load_builder()
-                                .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                    settings.load_animations = false;
-                                    settings.load_materials =
-                                        bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                                })
-                                .load(scene.to_owned()),
-                        ),
+                        RenderOnly.root(&server, scene),
                         Rig {
                             owner,
                             weapon: weapon.id.clone(),
@@ -648,16 +634,7 @@ fn attachment_visuals(
                     .and_then(|p| p.scene.as_ref())
             {
                 holder.insert((
-                    WorldAssetRoot(
-                        server
-                            .load_builder()
-                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                settings.load_animations = false;
-                                settings.load_materials =
-                                    bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                            })
-                            .load(scene.clone()),
-                    ),
+                    RenderOnly.root(&server, scene),
                     Transform::from_translation(Vec3::new(a.offset[0], a.offset[2], -a.offset[1]))
                         .with_rotation(Quat::from_euler(
                             EulerRot::YXZ,

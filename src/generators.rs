@@ -1,4 +1,5 @@
 use crate::animation::{BlendGraphHandle, BlendNodeIndex};
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -387,12 +388,7 @@ fn assemble(
             SessionEntity,
             GeneratorVisual {
                 id: d.id.clone(),
-                source: server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                    })
-                    .load(scene.split('#').next().unwrap_or(scene).to_owned()),
+                source: RetainMaterials.source(&server, scene),
                 nodes: None,
                 fluid_joints: Vec::new(),
                 weights: default(),
@@ -403,14 +399,7 @@ fn assemble(
                 voice_then: None,
                 capture_voice: None,
             },
-            WorldAssetRoot(
-                server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                    })
-                    .load(scene.clone()),
-            ),
+            RetainMaterials.root(&server, scene),
             Transform::from_translation(Vec3::from_array(d.model_position))
                 .with_rotation(Quat::from_rotation_y(p.yaw)),
             Visibility::Inherited,

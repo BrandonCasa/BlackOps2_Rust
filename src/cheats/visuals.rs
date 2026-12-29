@@ -1,9 +1,10 @@
 use super::{Cheats, Gun, physics::PhysicsGun};
+use crate::assets::ModelLoad::RenderOnly;
 use crate::{GameState, gameplay::SessionEntity, player::Player};
 use bevy::{
     camera::visibility::{NoFrustumCulling, RenderLayers},
     prelude::*,
-    world_serialization::{WorldAssetRoot, WorldInstanceReady},
+    world_serialization::WorldInstanceReady,
 };
 
 #[derive(Component)]
@@ -126,15 +127,7 @@ fn models(
         .spawn((
             GunModel(cheats.gun),
             SessionEntity,
-            WorldAssetRoot(
-                server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                        settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                    })
-                    .load(scene.clone()),
-            ),
+            RenderOnly.root(&server, scene),
             crate::rendering::native_weapon_view::NativeWeaponViewOwner(owner),
             pose,
             Visibility::Inherited,

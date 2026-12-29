@@ -1,4 +1,5 @@
 use super::{GameDefinition, LifeState, Player, Portals, SessionEntity, Vitality};
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     crafting::CraftTarget,
     environment::parts::{PartState, Parts},
@@ -95,14 +96,7 @@ pub(super) fn spawn(commands: &mut Commands, game: &GameDefinition, server: &Ass
                 .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
         ));
         if let Some(scene) = crate::assets::native_scene(game, model) {
-            plinth.insert(WorldAssetRoot(
-                server
-                    .load_builder()
-                    .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                        settings.load_animations = false;
-                    })
-                    .load(scene.clone()),
-            ));
+            plinth.insert(RetainMaterials.root(server, scene));
         }
     }
 }

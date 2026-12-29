@@ -1,4 +1,5 @@
 use crate::animation::BlendGraphHandle;
+use crate::assets::ModelLoad::RetainMaterials;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -244,26 +245,14 @@ fn setup(
                 SessionEntity,
                 Chest {
                     kind,
-                    source: server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.split('#').next().unwrap_or(scene).to_owned()),
+                    source: RetainMaterials.source(&server, scene),
                     origin_tag: None,
                     glow: None,
                     sound: None,
                     glow_ramps: Vec::new(),
                 },
                 crate::presentation::cues::CueParameters::default(),
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
+                RetainMaterials.root(&server, scene),
                 Transform::from_translation(position)
                     .with_rotation(Quat::from_rotation_y(reward.yaw)),
             ));
@@ -346,14 +335,7 @@ fn tick(
                     .spawn((
                         SessionEntity,
                         Reward { kind },
-                        WorldAssetRoot(
-                            server
-                                .load_builder()
-                                .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                    settings.load_animations = false;
-                                })
-                                .load(scene.clone()),
-                        ),
+                        RetainMaterials.root(&server, scene),
                         Transform::from_translation(Vec3::from_array(profile.position))
                             .with_rotation(Quat::from_rotation_y(
                                 profile.yaw + std::f32::consts::PI,

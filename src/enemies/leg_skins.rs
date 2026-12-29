@@ -2,6 +2,7 @@
 //! Loading separate animation players here leaves the lower mesh without
 //! movement clips and loses its pose if the actor already became a ragdoll.
 use super::{ActorRig, Zombie};
+use crate::assets::ModelLoad::RenderOnly;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -117,16 +118,7 @@ fn request(
                 .spawn((
                     ChildOf(root),
                     ActorSkin::new(root, rig),
-                    WorldAssetRoot(
-                        server
-                            .load_builder()
-                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                                settings.load_animations = false;
-                                settings.load_materials =
-                                    bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                            })
-                            .load(scene.to_owned()),
-                    ),
+                    RenderOnly.root(&server, scene),
                     Transform::IDENTITY,
                     Visibility::Hidden,
                 ))
