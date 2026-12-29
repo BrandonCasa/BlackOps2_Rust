@@ -364,7 +364,6 @@ fn play(
     damage: u32,
     queue: &mut DamageQueue,
     dt: f32,
-    barriers: &mut Barriers,
     roof_free: bool,
 ) {
     let open = &w.slots[r.slot];
@@ -393,7 +392,6 @@ fn play(
                 if piece.state == BoardState::Closed {
                     piece.state = BoardState::Opening(0.);
                     w.pulled += 1;
-                    barriers.destroyed += 1;
                     sound(
                         commands,
                         "zmb_break_boards",
@@ -462,7 +460,6 @@ fn play(
         Phase::Idle => r.gate(open, zombie, session, player),
         Phase::Climb | Phase::ThroughDoor | Phase::Drop => {
             w.boarded += 1;
-            barriers.entries += 1;
             r.walk(Phase::Inside, commands, entity, zombie);
         }
         Phase::ClimbRoof | Phase::Ascend => {
@@ -522,7 +519,6 @@ pub(super) fn move_zombies(
     )>,
     on: Res<OnBus>,
     mut queue: ResMut<DamageQueue>,
-    mut barriers: ResMut<Barriers>,
 ) {
     let (Ok((mut bus, body, mut windows)), Ok((owner, player, pose, life))) =
         (buses.single_mut(), players.single())
@@ -652,7 +648,6 @@ pub(super) fn move_zombies(
                     enemy.damage,
                     &mut queue,
                     dt,
-                    &mut barriers,
                     roof_free,
                 );
                 if r.phase == Phase::ClimbRoof {

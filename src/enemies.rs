@@ -2028,11 +2028,9 @@ pub(crate) fn lifecycle(
                         zombie.velocity = Vec3::ZERO;
                         commands.entity(entity).insert(ColliderDisabled);
                         barriers.release(entity);
-                        barriers.entries += 1;
                         continue;
                     }
                     barriers.release(entity);
-                    barriers.entries += 1;
                 }
             }
             if !approaching_barrier {

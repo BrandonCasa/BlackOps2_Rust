@@ -378,23 +378,15 @@ fn repair(
             opening.wait = 0.;
         }
         let choice = if active {
-            let missing = opening
-                .pieces
-                .iter()
-                .filter(|p| p.state == BoardState::Missing)
-                .count();
-            if missing > 0 {
-                let n = session.random() as usize % missing;
+            session.choose(
                 opening
                     .pieces
                     .iter()
                     .enumerate()
-                    .filter(|(_, p)| p.state == BoardState::Missing)
-                    .nth(n)
-                    .map(|(i, _)| i)
-            } else {
-                None
-            }
+                    .filter_map(|(index, piece)| {
+                        (piece.state == BoardState::Missing).then_some(index)
+                    }),
+            )
         } else {
             None
         };
@@ -426,14 +418,8 @@ fn repair(
                     );
                     Rumble::explosion(&mut commands, point, [0.25, 0.2, 150. * INCH]);
                     w.repaired += 1;
-                    barriers.repaired += 1;
                     if piece.reward {
-                        barriers.reward_counter = barriers.reward_counter.saturating_add(10);
-                        if barriers.reward_counter < session.round.saturating_mul(50).min(500) {
-                            let points = 10 * effects.multiplier();
-                            session.award(points);
-                            barriers.awarded += points;
-                        }
+                        barriers.award_repair(&mut session, 10, effects.multiplier());
                     }
                 }
                 _ => {}

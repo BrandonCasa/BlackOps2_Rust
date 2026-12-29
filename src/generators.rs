@@ -187,12 +187,6 @@ pub struct Generators {
     pub sites: BTreeMap<ContentId, Capture>,
     pub activations: u32,
     pub completions: u32,
-    pub abandoned: u32,
-    pub rewards: u32,
-    pub refunds: u32,
-    pub animated: u32,
-    pub playing_sounds: u32,
-    pub playback: BTreeSet<String>,
     pub defenders_admitted: u32,
     pub defender_failures: u32,
     pub defenders_cleared: u32,
@@ -372,11 +366,7 @@ impl Plugin for GeneratorPlugin {
                 .before(crate::enemies::EnemyRetirement)
                 .run_if(in_state(GameState::Playing)),
         )
-        .add_systems(Update, presentation.run_if(in_state(GameState::Playing)))
-        .add_systems(
-            PostUpdate,
-            audio_evidence.after(crate::audio::AudioPlayback),
-        );
+        .add_systems(Update, presentation.run_if(in_state(GameState::Playing)));
         app.add_systems(
             FixedUpdate,
             raids::attack_state
@@ -885,7 +875,6 @@ fn tick(
         let mut reward = 0;
         let mut refund = 0;
         let mut completed = false;
-        let mut abandoned = false;
         if site.state == GeneratorState::Capturing {
             site.advance(dt, d.capture_seconds, d.decay_seconds, inside(None));
             let pump_clip = if site.progress <= 0. {
@@ -911,7 +900,6 @@ fn tick(
                 site.state = GeneratorState::Disabled;
                 site.age = 0.;
                 site.purchaser = None;
-                abandoned = true;
             }
         }
         if site.progress >= 1. && previous_progress < 1. {
@@ -941,23 +929,9 @@ fn tick(
             }
         }
         generators.completions += u32::from(completed);
-        generators.abandoned += u32::from(abandoned);
         reward *= effects.multiplier();
-        generators.rewards += reward;
-        generators.refunds += refund;
         session.award(reward.saturating_add(refund));
     }
-}
-fn audio_evidence(
-    mut playback: MessageReader<crate::audio::PlaybackEvent>,
-    sounds: Query<(), With<GeneratorAudio>>,
-    mut generators: ResMut<Generators>,
-) {
-    generators.playing_sounds += playback
-        .read()
-        .filter(|event| event.status == crate::audio::PlaybackStatus::Accepted)
-        .filter(|event| sounds.contains(event.entity))
-        .count() as u32;
 }
 fn presentation(
     mut commands: Commands,

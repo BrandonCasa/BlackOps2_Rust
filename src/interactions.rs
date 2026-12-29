@@ -744,24 +744,14 @@ pub(crate) fn interact(
         }
         focus.rejection = None;
         focus.progress = barriers.use_progress();
-        if barrier_use_held {
-            let Some(source_barrier) = definition.content.barrier(barrier) else {
-                return;
-            };
-            if barriers
-                .repair(
-                    barrier,
-                    player_entity,
-                    &mut session,
-                    source_barrier.repair_interval,
-                )
+        if barrier_use_held
+            && barriers
+                .repair(barrier, player_entity, &mut session)
                 .is_some()
-            {
-                focus.accepted += 1;
-                focus.rejection = None;
-                if !barriers.repairable(barrier) {
-                    focus.cancel();
-                }
+        {
+            focus.accepted += 1;
+            if !barriers.repairable(barrier) {
+                focus.cancel();
             }
         }
         return;

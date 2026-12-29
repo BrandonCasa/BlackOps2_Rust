@@ -77,6 +77,16 @@ impl Session {
         items.get(self.random() as usize % items.len().max(1))
     }
 
+    /// Select from a filtered list without allocating or advancing the RNG
+    /// when the action cannot proceed. Intended for small, repeatable scans.
+    pub(crate) fn choose<T>(&mut self, mut options: impl Iterator<Item = T> + Clone) -> Option<T> {
+        let count = options.clone().count();
+        if count == 0 {
+            return None;
+        }
+        options.nth(self.random() as usize % count)
+    }
+
     pub fn spawn_index(&mut self, count: usize) -> Option<usize> {
         if count == 0 {
             return None;
