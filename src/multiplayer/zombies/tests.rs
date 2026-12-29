@@ -258,6 +258,27 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
 }
 
 #[test]
+fn survival_aim_button_fires_the_left_pistol_without_spending_right_ammo() {
+    let game = crate::test_support::armed_game();
+    let gun = crate::test_support::weapon("weapon.fivesevendw_zm");
+    let mut world = World::new();
+    world.init_resource::<ColliderTrees>();
+    world.init_resource::<Time<Fixed>>();
+    world.init_resource::<Survival>();
+    let mut player = world.spawn(Survivor::spawn(0, "Guest".into(), &game));
+    player.get_mut::<Input>().unwrap().0.ads = true;
+    player.get_mut::<Survivor>().unwrap().inventory = WeaponInventory::temporary(gun, 2);
+    let id = player.id();
+    world.insert_resource(game);
+    world.run_system_once(survivors::shoot).unwrap();
+    let inventory = &world.get::<Survivor>(id).unwrap().inventory;
+    let held = inventory.active().unwrap();
+    assert_eq!(held.left_magazine, Some(gun.magazine - 1));
+    assert_eq!(held.magazine, gun.magazine);
+    assert_eq!(inventory.ads, 0.);
+}
+
+#[test]
 fn one_shell_can_hit_a_walker_four_times_but_only_kill_it_once() {
     let gun = crate::test_support::weapons()
         .iter()

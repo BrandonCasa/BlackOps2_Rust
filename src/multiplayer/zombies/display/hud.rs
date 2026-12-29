@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     hud::native::{self, Canvas, NativeText, Opacity, SafeAnchor, rect},
+    input::Action,
     maps::MapId,
     multiplayer::{
         network::MAX_ZOMBIES_PLAYERS,

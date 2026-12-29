@@ -1,4 +1,4 @@
-use super::{Control, Input, REVIVE_SECONDS, Survival, Survivor, Walker};
+use super::{Input, REVIVE_SECONDS, Survival, Survivor, Walker};
 use crate::{
     access::{DoorBlocker, ZoneAccess},
     assets::GameDefinition,
@@ -12,7 +12,7 @@ use crate::{
     },
     origins::{ContentId, InteractionAction, WeaponDelivery},
     player_health::Recovery,
-    weapons::{self, WeaponEmission, WeaponIntent},
+    weapons::{self, WeaponEmission},
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -297,28 +297,13 @@ pub(super) fn shoot(
         if life.state() != LifeState::Standing {
             continue;
         }
-        let Control {
-            fire,
-            ads,
-            melee,
-            cycle,
-            reload,
-            slot,
-            ..
-        } = input.0;
         let inventory = &mut survivor.inventory;
-        let intent = WeaponIntent {
-            suspended: mobility.busy(),
-            sprint: sprint.sprinting,
-            pressed: fire && !prev.fire,
-            held: fire,
-            reload: reload && !prev.reload,
-            melee: melee && !prev.melee,
-            cycle: cycle && !prev.cycle,
-            slot: slot.filter(|_| slot != prev.slot),
-            ads: ads && !sprint.sprinting,
-            ..default()
-        };
+        let intent = input.0.weapon_intent(
+            prev,
+            inventory.dual_wielding(),
+            sprint.sprinting,
+            mobility.busy(),
+        );
         let events = inventory.tick(time.delta_secs(), intent, weapons);
         let player = &survivor.player;
         inventory.update_spread(

@@ -303,11 +303,9 @@ pub(crate) fn collect(
         actions.event(binding, false);
     }
     actions.suppressed.retain(|b| b.held(&keys, &mouse));
-    let dual = inventories.single().is_ok_and(|inventory| {
-        inventory
-            .active()
-            .is_some_and(|weapon| weapon.left_magazine.is_some())
-    });
+    let dual = inventories
+        .single()
+        .is_ok_and(crate::weapons::WeaponInventory::dual_wielding);
     write_actions(&mut actions, &mut input, dual);
     for event in motion.read() {
         input.look += event.delta;
@@ -353,11 +351,7 @@ pub(crate) fn scripted_tick(world: &mut World, held: &[Action], look: Vec2) {
     let dual = world
         .query_filtered::<&crate::weapons::WeaponInventory, With<crate::player::Player>>()
         .single(world)
-        .is_ok_and(|inventory| {
-            inventory
-                .active()
-                .is_some_and(|weapon| weapon.left_magazine.is_some())
-        });
+        .is_ok_and(crate::weapons::WeaponInventory::dual_wielding);
     world.resource_scope(|world, mut actions: Mut<Actions>| {
         for action in Action::ALL {
             actions.transition(action, held.contains(&action));
@@ -421,6 +415,23 @@ pub(crate) fn finish_tick(mut actions: ResMut<Actions>, mut input: ResMut<GameIn
         state.pressed = false;
         state.released = false;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_left_trigger_tap_never_toggles_aim_on_the_next_weapon() {
+    use crate::{multiplayer::combat::Control, test_support::weapon, weapons::WeaponInventory};
+    let mut actions = Actions::default();
+    actions.settings.aim_mode = PressMode::Toggle;
+    let mut input = GameInput::default();
+    let dual = WeaponInventory::temporary(weapon("weapon.fivesevendw_zm"), 2);
+    actions.transition(Action::Aim, true);
+    actions.transition(Action::Aim, false);
+    // A multiplayer world can have several inventories in the input query.
+    write_actions(&mut actions, &mut input, false);
+    assert!(Control::sample(&mut input, &mut actions, &dual, 0., 0.).ads);
+    assert!(!actions.active(Action::Aim));
+    assert!(!input.ads);
 }
 
 pub(crate) fn pause_and_restart(

@@ -163,6 +163,9 @@ impl WeaponInventory {
     pub fn active(&self) -> Option<&OwnedWeapon> {
         self.slots[self.active].as_ref()
     }
+    pub(crate) fn dual_wielding(&self) -> bool {
+        self.active().is_some_and(|gun| gun.left_magazine.is_some())
+    }
     pub fn attachment(&self) -> &str {
         self.active()
             .map_or("defaultattachment", OwnedWeapon::attachment_name)

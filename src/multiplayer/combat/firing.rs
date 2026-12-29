@@ -15,7 +15,7 @@ use crate::{
     },
     origins::WeaponDelivery,
     player::Player,
-    weapons::{self, WeaponEmission, WeaponIntent, WeaponInventory},
+    weapons::{self, WeaponEmission, WeaponInventory},
 };
 use avian3d::prelude::SpatialQuery;
 use bevy::prelude::*;
@@ -85,7 +85,6 @@ pub(super) fn fire(
         }
         let dual = weapon.dual_weapon.is_some();
         let hand_weapon = weapon.mechanics.delivery == WeaponDelivery::Melee;
-        let melee = (now.melee && !previous.melee) || (hand_weapon && now.fire && !previous.fire);
         let sprint_out = weapon.mechanics.sprint_seconds[2];
         let requires_lock = weapon.id.0 == "weapon.fhj18_mp";
         let can_lock = requires_lock || weapon.id.0 == "weapon.smaw_mp";
@@ -134,19 +133,16 @@ pub(super) fn fire(
         soldier.status.locked = locked.map(Entity::to_bits);
         let ready =
             !hand_weapon && soldier.status.sprint_out == 0. && (!requires_lock || locked.is_some());
-        let intent = WeaponIntent {
-            suspended,
-            sprint: sprint.sprinting,
-            pressed: ready && now.fire && (!previous.fire || was_sprinting),
-            held: ready && now.fire,
-            secondary_pressed: ready && dual && now.ads && (!previous.ads || was_sprinting),
-            secondary_held: ready && dual && now.ads,
-            reload: now.reload && !previous.reload,
-            melee,
-            cycle: now.cycle && !previous.cycle,
-            slot: now.slot.filter(|_| now.slot != previous.slot),
-            ads: now.ads && !dual && !hand_weapon && !sprint.sprinting,
-        };
+        let mut intent = now.weapon_intent(previous, dual, sprint.sprinting, suspended);
+        if hand_weapon {
+            intent.melee |= intent.pressed;
+            intent.ads = false;
+        }
+        intent.held &= ready;
+        intent.secondary_held &= ready;
+        intent.pressed = intent.held && (intent.pressed || was_sprinting);
+        intent.secondary_pressed =
+            intent.secondary_held && (intent.secondary_pressed || was_sprinting);
         let events = inventory.tick(dt, intent, &soldier.weapons);
         inventory.update_spread(
             player,

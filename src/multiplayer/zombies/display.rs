@@ -1,7 +1,7 @@
 use super::{Input, Survival, Survivor, Walker};
 use crate::{
     assets::GameDefinition,
-    input::{self, Action, Actions, ControlSettings, GameInput},
+    input::{self, Actions, ControlSettings, GameInput},
     life::{LifeState, Vitality},
     multiplayer::{Launch, combat::Control, network::Client},
     rendering::{self, GameCamera},
@@ -124,18 +124,11 @@ fn sample(
         input.clear();
         return;
     };
-    if input.prone || input.jump || actions.state(Action::Sprint).pressed {
-        actions.clear_toggle(Action::Crouch);
-        input.crouch = false;
-    }
-    let mut next = Control::from_input(&mut input, command.0.yaw, command.0.pitch);
-    next.slot = next.slot.filter(|&slot| slot < 2);
-    if s.inventory
-        .active()
-        .is_some_and(|gun| gun.left_magazine.is_some())
-    {
-        let aim = actions.state(Action::Aim);
-        next.ads = aim.held || aim.pressed;
-    }
-    command.0 = next;
+    command.0 = Control::sample(
+        &mut input,
+        &mut actions,
+        &s.inventory,
+        command.0.yaw,
+        command.0.pitch,
+    );
 }

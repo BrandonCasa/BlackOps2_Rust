@@ -223,10 +223,7 @@ impl WeaponInventory {
             burst_shots: self.shots_in_run,
             cooldown: self.cooldown,
             shot: self.shot,
-            hands: self
-                .active()
-                .is_some_and(|gun| gun.left_magazine.is_some())
-                .then_some(self.hands),
+            hands: self.dual_wielding().then_some(self.hands),
         }
     }
 
@@ -740,25 +737,21 @@ impl WeaponInventory {
         }
     }
     pub fn hand_signal(&self, left: bool) -> WeaponSignal {
-        if self.active().is_some_and(|w| w.left_magazine.is_some())
-            && self.action == WeaponAction::Ready
-        {
+        if self.dual_wielding() && self.action == WeaponAction::Ready {
             self.hands[usize::from(left)].signal
         } else {
             self.signal
         }
     }
     pub fn hand_sequence(&self, left: bool) -> u64 {
-        if self.active().is_some_and(|w| w.left_magazine.is_some())
-            && self.action == WeaponAction::Ready
-        {
+        if self.dual_wielding() && self.action == WeaponAction::Ready {
             self.hands[usize::from(left)].sequence
         } else {
             self.sequence
         }
     }
     fn hand_shot(&self, left: bool) -> Option<FiredRound> {
-        if self.active().is_some_and(|w| w.left_magazine.is_some()) {
+        if self.dual_wielding() {
             self.hands[usize::from(left)].shot
         } else {
             self.shot

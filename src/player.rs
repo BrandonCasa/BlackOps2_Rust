@@ -319,10 +319,7 @@ pub(crate) fn move_player(
     else {
         return;
     };
-    if inventory
-        .active()
-        .is_some_and(|w| w.left_magazine.is_some())
-    {
+    if inventory.dual_wielding() {
         let trigger = controls.state(crate::input::Action::Aim);
         actions.secondary_fire = trigger.pressed;
         actions.secondary_fire_held = trigger.held || trigger.pressed;
