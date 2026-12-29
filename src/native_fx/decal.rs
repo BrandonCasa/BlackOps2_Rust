@@ -318,20 +318,14 @@ pub(super) fn spawn_world(
             let mut indices = Vec::new();
             let mut minimum = Vec3::splat(f32::INFINITY);
             let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-            for triangle in world.indices
-                [receiver.first_index * 2..(receiver.first_index + receiver.index_count) * 2]
-                .chunks_exact(6)
-            {
-                let source = std::array::from_fn(|i| {
-                    source_vertex(
-                        &world.primary,
-                        receiver.vertex_offset
-                            + usize::from(u16::from_le_bytes([
-                                triangle[i * 2],
-                                triangle[i * 2 + 1],
-                            ])) * 36,
-                    )
-                });
+            for triangle in crate::rendering::geometry::triangle_offsets(
+                &world.indices,
+                receiver.first_index,
+                receiver.index_count,
+                receiver.vertex_offset,
+                36,
+            ) {
+                let source = triangle.map(|offset| source_vertex(&world.primary, offset));
                 let clipped = projection.clip(source);
                 let polygon = &clipped.vertices[..clipped.count];
                 if polygon.len() < 3 {

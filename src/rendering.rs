@@ -24,7 +24,7 @@ macro_rules! require_export {
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
-mod geometry;
+pub(crate) mod geometry;
 pub(crate) use dlss::{GraphicsSupport, reset_history};
 pub(crate) mod fog;
 pub(crate) mod frame;

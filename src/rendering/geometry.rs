@@ -24,6 +24,21 @@ impl NativeWorldGeometry {
     }
 }
 
+/// Resolve surface-local indices to buffer byte offsets in a validated draw.
+/// The base includes BSP padding or the start of a model slice.
+pub(crate) fn triangle_offsets(
+    indices: &[u8],
+    first: usize,
+    count: usize,
+    base: usize,
+    stride: usize,
+) -> impl ExactSizeIterator<Item = [usize; 3]> + '_ {
+    let entries = &indices.as_chunks::<2>().0[first..first + count];
+    entries.as_chunks::<3>().0.iter().map(move |triangle| {
+        triangle.map(|entry| base + usize::from(u16::from_le_bytes(entry)) * stride)
+    })
+}
+
 /// One past the highest referenced vertex, or zero for an empty draw.
 /// A maximum lets the compiler vectorize the scan on valid exports.
 pub(super) fn vertex_reach(indices: &[u8], first: u32, count: u32) -> Option<u32> {
@@ -68,4 +83,18 @@ fn packed_surfaces_cannot_address_another_surface_or_wrap_the_draw_range() {
     assert!(!valid(u64::MAX - 31, 3, 0, 2));
     assert!(!valid(0, 3, u32::MAX - 2, 1));
     assert!(!valid(0, 3, 0, u32::MAX / 3 + 1));
+}
+
+#[test]
+fn triangle_offsets_start_at_the_surface_even_when_the_first_index_is_unaligned() {
+    let indices = [255, 255, 0, 1, 0, 0, 1, 0, 2, 0, 0, 0, 5, 0];
+    for (padding, stride) in [(8, 36), (32, 32)] {
+        assert_eq!(
+            triangle_offsets(&indices, 1, 6, padding, stride).collect::<Vec<_>>(),
+            [
+                [padding + 256 * stride, padding, padding + stride],
+                [padding + 2 * stride, padding, padding + 5 * stride],
+            ]
+        );
+    }
 }

@@ -128,28 +128,27 @@ impl Mesh {
         }
         // BSP padding breaks wgpu's stride alignment for first_vertex.
         let first_vertex = self.world_positions.len() as u32 / 12;
-        let first = first_index as usize * 2;
-        let end = first + index_count as usize * 2;
+        let triangles = crate::rendering::geometry::triangle_offsets(
+            indices,
+            first_index as usize,
+            index_count as usize,
+            vertex_offset as usize,
+            36,
+        );
+        self.world_positions.reserve(index_count as usize * 12);
         let textured = material.is_some_and(|(key, _)| !matches!(key, MaterialKey::Water(_)));
         let mut uvs = if textured {
-            Vec::with_capacity(index_count as usize / 3 * 4)
+            Vec::with_capacity(triangles.len() * 4)
         } else {
             Vec::new()
         };
-        let mut alpha = [0u8; 4];
-        for index in indices[first..end].chunks_exact(2) {
-            let vertex = u16::from_le_bytes([index[0], index[1]]) as usize;
-            let offset = vertex_offset as usize + vertex * 36;
-            self.world_positions
-                .extend_from_slice(&primary[offset..offset + 12]);
-            if !textured {
-                continue;
+        for offsets in triangles {
+            for offset in offsets {
+                self.world_positions
+                    .extend_from_slice(&primary[offset..offset + 12]);
             }
-            let corner = uvs.len() % 4;
-            alpha[corner] = primary[offset + 19];
-            uvs.push(packed_uv(primary, offset));
-            if corner == 2 {
-                uvs.push(u32::from_le_bytes(alpha));
+            if textured {
+                uvs.extend_from_slice(&triangle_uvs(primary, offsets, false));
             }
         }
         self.surfaces.push(Surface {
@@ -260,9 +259,18 @@ impl MeshBatch {
     }
 }
 
-fn packed_uv(primary: &[u8], offset: usize) -> u32 {
-    // Both layouts store Float16x2 at byte 20.
-    u32::from_le_bytes(primary[offset + 20..offset + 24].try_into().unwrap())
+// Shared hit-shader layout: three Float16x2 UVs followed by corner opacity.
+// Both BSP and model vertices store alpha at byte 19 and UV at byte 20.
+fn triangle_uvs(vertices: &[u8], offsets: [usize; 3], wind: bool) -> [u32; 4] {
+    let mut alpha = [0; 4];
+    let mut words = [0; 4];
+    for (corner, offset) in offsets.into_iter().enumerate() {
+        let vertex = &vertices[offset + 19..offset + 24];
+        words[corner] = u32::from_le_bytes(vertex[1..].try_into().unwrap());
+        alpha[corner] = if wind { 255 } else { vertex[0] };
+    }
+    words[3] = u32::from_le_bytes(alpha);
+    words
 }
 
 pub(super) fn packed_model_uvs(
@@ -277,20 +285,17 @@ pub(super) fn packed_model_uvs(
     // texture opacity. Pinned edges should cast the same shadow as loose ones.
     let wind =
         technique.starts_with("mc_lit_sm_flag_") || technique.starts_with("mlv_lit_sm_flag_");
-    let first = first_index as usize * 2;
-    let end = first + index_count as usize * 2;
-    let mut words = Vec::with_capacity(index_count as usize / 3 * 4);
-    for tri in indices[first..end].chunks_exact(6) {
-        let mut alpha = [0u8; 4];
-        for (i, pair) in tri.chunks_exact(2).enumerate() {
-            let vertex = u16::from_le_bytes([pair[0], pair[1]]) as usize;
-            let offset = vertex_offset as usize + vertex * 32;
-            words.push(packed_uv(vertices, offset));
-            alpha[i] = if wind { 255 } else { vertices[offset + 19] };
-        }
-        words.push(u32::from_le_bytes(alpha));
-    }
-    words
+    let triangles = crate::rendering::geometry::triangle_offsets(
+        indices,
+        first_index as usize,
+        index_count as usize,
+        vertex_offset as usize,
+        32,
+    );
+    let words: Vec<_> = triangles
+        .map(|offsets| triangle_uvs(vertices, offsets, wind))
+        .collect();
+    words.into_flattened()
 }
 
 struct BuildInput {
