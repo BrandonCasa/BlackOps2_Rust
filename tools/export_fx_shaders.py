@@ -3,7 +3,6 @@ import ctypes as C
 import hashlib
 import json
 import re
-import struct
 from pathlib import Path
 
 import dxbc_to_wesl as dxbc
@@ -16,33 +15,16 @@ def disassemble(path):
     function.argtypes = [C.c_void_p, C.c_size_t, C.c_uint, C.c_char_p, C.POINTER(C.c_void_p)]
     function.restype = C.c_long
     blob = C.c_void_p()
-    assert function(raw, len(raw), 0, None, C.byref(blob)) == 0, path
+    status = function(raw, len(raw), 0, None, C.byref(blob))
+    if status or not blob.value:
+        raise ValueError(f"Cannot disassemble {path} (HRESULT {status:#x})")
     table = C.cast(blob, C.POINTER(C.POINTER(C.c_void_p))).contents
-    pointer = C.WINFUNCTYPE(C.c_void_p, C.c_void_p)(table[3])(blob)
-    size = C.WINFUNCTYPE(C.c_size_t, C.c_void_p)(table[4])(blob)
-    text = C.string_at(pointer, size).decode().rstrip("\0")
-    C.WINFUNCTYPE(C.c_ulong, C.c_void_p)(table[2])(blob)
-    return text
-
-
-def icb(path):
-    data = path.read_bytes()
-    for offset in struct.unpack_from("<" + "I" * struct.unpack_from("<I", data, 28)[0], data, 32):
-        if data[offset:offset + 4] not in (b"SHDR", b"SHEX"):
-            continue
-        size = struct.unpack_from("<I", data, offset + 4)[0]
-        words = struct.unpack_from("<" + "I" * (size // 4), data, offset + 8)
-        i = 2
-        while i < len(words):
-            if words[i] & 0x7ff == 53:
-                length = words[i + 1]
-                if words[i] >> 11 == 3:
-                    return [dxbc.literal(words[j:j + 4]) for j in range(i + 2, i + length, 4)]
-            else:
-                length = words[i] >> 24 & 127
-            assert length
-            i += length
-    return []
+    try:
+        pointer = C.WINFUNCTYPE(C.c_void_p, C.c_void_p)(table[3])(blob)
+        size = C.WINFUNCTYPE(C.c_size_t, C.c_void_p)(table[4])(blob)
+        return C.string_at(pointer, size).decode().rstrip("\0")
+    finally:
+        C.WINFUNCTYPE(C.c_ulong, C.c_void_p)(table[2])(blob)
 
 
 class ParticlePort(dxbc.Port):
@@ -54,63 +36,36 @@ class ParticlePort(dxbc.Port):
         **{i: f'frame.scene.view_projection_rows[{i-36}]' for i in range(36,40)},
     }
 
-    def operand(self, arg, integer=False):
-        match = re.fullmatch(r"(-?)(\|?)(icb\[r(\d+)\.([xyzw]) \+ (\d+)\])\.([xyzw]+)(\|?)", arg)
-        if match:
-            neg, absolute, _, index, component, offset, swizzle, _ = match.groups()
-            value = f"original_icb[i32(bitcast<u32>(r{index}.{component})) + {offset}]"
-            value = f"({value}).{swizzle.ljust(4, swizzle[-1])}"
-            if integer:
-                value = f"bitcast<vec4<i32>>({value})"
-            if absolute:
-                value = f"abs({value})"
-            return f"-({value})" if neg else value
-        match = re.fullmatch(r"(-?)(\|?)cb1\[(\d+)\](?:\.([xyzw]+))?(\|?)", arg)
-        if match:
-            neg, absolute, index, swizzle, _ = match.groups()
-            index = int(index)
-            if 4 <= index <= 7:
-                value = f"source_clip_row({index - 4}u)"
-            elif index == 16:
-                value = "vec4<f32>(0.5, -0.5, 1.0, 1.0)"
-            elif index == 17:
-                value = "vec4<f32>(0.5, 0.5, 0.0, 0.0)"
+    dynamic = {
+        **{(1, i + 4): f"source_clip_row({i}u)" for i in range(4)},
+        (1, 16): "vec4<f32>(0.5, -0.5, 1.0, 1.0)",
+        (1, 17): "vec4<f32>(0.5, 0.5, 0.0, 0.0)",
+        **{(1, i + 46): f"material.source[{i}]" for i in range(8)},
+        **{(2, i): f"material.source[{8 + i}]" for i in range(8)},
+        (2, 4): "frame.scene.game_time",
+        **{(3, i): f"transform.world_rows[{i}]" for i in range(4)},
+    }
+
+    def register(self, name):
+        if name.startswith("icb["):
+            index, offset = name[4:-1].split(" + ")
+            return f"original_icb[i32(bitcast<u32>({index})) + {offset}]"
+        return super().register(name)
+
+    def vertex_fields(self, technique):
+        destinations = re.findall(r"vertex\.(\w+)(?:\[(\d+)\])?\s*=\s*code\.(\w+);", technique)
+        fields = {(dest.upper(), int(index or 0)): field for dest, index, field in destinations}
+        defaults = {"POSITION": "position", "COLOR": "color", "NORMAL": "normal", "TEXCOORD": "uv"}
+        self.fields = {}
+        for name, number, _, _ in self.inputs.values():
+            field = fields.get((name, number)) or defaults[name]
+            if field in ("uv", "texcoord"):
+                value = "vec4<f32>(input.uv, 0.0, 0.0)"
+            elif field in ("position", "color"):
+                value = "input." + field
             else:
-                assert 46 <= index <= 53, (self.stage, arg)
-                value = f"material.source[{index - 46}]"
-            if swizzle:
-                value = f"({value}).{swizzle.ljust(4, swizzle[-1])}"
-            if integer:
-                value = f"bitcast<vec4<i32>>({value})"
-            if absolute:
-                value = f"abs({value})"
-            return f"-({value})" if neg else value
-        match = re.fullmatch(r"(-?)(\|?)cb2\[(\d+)\](?:\.([xyzw]+))?(\|?)", arg)
-        if match:
-            neg, absolute, index, swizzle, _ = match.groups()
-            index = int(index)
-            value = "frame.scene.game_time" if index == 4 else f"material.source[{8 + index}]"
-            assert index <= 7, arg
-            if swizzle:
-                value = f"({value}).{swizzle.ljust(4, swizzle[-1])}"
-            if integer:
-                value = f"bitcast<vec4<i32>>({value})"
-            if absolute:
-                value = f"abs({value})"
-            return f"-({value})" if neg else value
-        if arg.lstrip("-|").startswith("v") and self.stage == "vs":
-            match = re.fullmatch(r"(-?)(\|?)v(\d+)(?:\.([xyzw]+))?(\|?)", arg)
-            if match:
-                neg, absolute, index, swizzle, _ = match.groups()
-                name, number, _, _ = self.inputs[int(index)]
-                field = self.input_fields[(name, number)]
-                value = f"input.{field}" if field in ("position", "color") else f"vec4<f32>(input.uv, 0.0, 0.0)" if field == "uv" else f"source_normal(input.{field})"
-                if swizzle:
-                    value = f"({value}).{swizzle.ljust(4, swizzle[-1])}"
-                if absolute:
-                    value = f"abs({value})"
-                return f"-({value})" if neg else value
-        return super().operand(arg, integer)
+                value = f"source_normal(input.{field})"
+            self.fields[name, number] = value
 
 
 HEADER = """// Generated by tools/export_fx_shaders.py.
@@ -146,6 +101,26 @@ fn source_clip_row(index: u32) -> vec4<f32> {
 """
 
 
+def material_constants(technique, stages, family):
+    """Pack both stages into the two eight-vector regions of SourceConstants."""
+    assignments = re.findall(r"\b(\w+)\s*=\s*material\.(\w+);", technique)
+    constants = []
+    for stage in stages:
+        fields = {name: (cb, start, width) for name, cb, start, width in dxbc.registers(stage.text)}
+        for shader_name, material_name in assignments:
+            if shader_name not in fields:
+                continue
+            cb, start, width = fields[shader_name]
+            if cb == 1:
+                start -= 46 * 4
+            if cb not in (1, 2) or not (1 <= width <= 4 and 0 <= start <= 32 - width):
+                raise ValueError(f"{family}: invalid particle constant {shader_name} in cb{cb}")
+            value = {"offset": start + (32 if cb == 2 else 0), "width": width, "name": material_name}
+            if value not in constants:
+                constants.append(value)
+    return constants
+
+
 def export(roots, output, families, zones=None):
     """Translate local programs and check the embedded Origins shader against its source."""
     checkout = Path(__file__).resolve().parents[1]
@@ -174,25 +149,22 @@ def export(roots, output, families, zones=None):
     contracts = []
     for index, family in enumerate(selected):
         techset = find("techsets", family + ".techset").read_text()
-        technique_name = re.search(r'"emissive":\s*(?:"[^"\n]+":\s*)*(\w+);', techset)[1]
-        technique = find("techniques", technique_name + ".tech").read_text()
+        emissive = re.search(r'"emissive":\s*(?:"[^"\n]+":\s*)*(\w+);', techset)
+        if not emissive:
+            raise ValueError(f"{family}: no emissive technique")
+        technique = find("techniques", emissive[1] + ".tech").read_text()
         records = {}
-        constants = []
         for stage, name in re.findall(r'(vertex|pixel)Shader\s+4.0\s+"([^"]+)"', technique):
             prefix = "vs" if stage == "vertex" else "ps"
             path = find("shader_bin", prefix + "_" + name + ".cso")
             asm = output / (prefix + "_" + name + ".asm")
             asm.write_text(disassemble(path))
             records[prefix] = {"path": str(path), "asm": str(asm), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        if records.keys() != {"vs", "ps"}:
+            raise ValueError(f"{family}: expected a vertex and a pixel shader")
         vertex, pixel = (ParticlePort(records[s], s) for s in ("vs", "ps"))
         vertex.body = re.sub(r'dcl_immediateConstantBuffer\s*\{.*?(?=\ndcl_)', '', vertex.body, flags=re.S)
-        vertex.input_fields = {}
-        for destination, component, field in re.findall(r'vertex\.(\w+)(?:\[(\d+)\])?\s*=\s*code\.(\w+);', technique):
-            vertex.input_fields[(destination.upper(), int(component or 0))] = {"texcoord":"uv"}.get(field, field)
-        # DXBC expects NORMAL0 for the packed normal.
-        for register, (name, number, _, _) in vertex.inputs.items():
-            if (name, number) not in vertex.input_fields:
-                vertex.input_fields[(name, number)] = {"POSITION":"position", "COLOR":"color", "NORMAL":"normal", "TEXCOORD":"uv"}[name]
+        vertex.vertex_fields(technique)
         textures = []
         pixel.texture_vars, pixel.sampler_vars = {}, {}
         for register, (name, _) in pixel.resources.items():
@@ -204,33 +176,17 @@ def export(roots, output, families, zones=None):
             elif assignment and assignment.groups() == ("sampler", "resolvedPostSun"):
                 texture, sampler = "resolved_scene", "resolved_sampler"
             else:
-                assert assignment and assignment[1] == "material", (family, name)
+                if not assignment or assignment[1] != "material":
+                    raise ValueError(f"{family}: missing material texture {name}")
                 textures.append(assignment[2])
-                assert len(textures) <= 2, family
                 texture, sampler = ("color_map", "color_sampler") if len(textures) == 1 else ("secondary_map", "secondary_sampler")
             pixel.texture_vars[register] = texture
             for sr, (sn, _) in pixel.resources.items():
                 if sr.startswith("s") and sn == name:
                     pixel.sampler_vars[sr] = sampler
-        for stage in (vertex, pixel):
-            for shader_name, material_name in re.findall(r'\b(\w+)\s*=\s*material\.(\w+);', technique):
-                declaration = re.search(r'//\s+float(\d?)\s+' + re.escape(shader_name) + r';\s*// Offset:\s*(\d+) Size:\s*(\d+)([^\n]*)', stage.text)
-                if not declaration or "unused" in declaration[4]:
-                    continue
-                before = stage.text[:declaration.start()]
-                buffer = re.findall(r'// cbuffer ([\w$]+)', before)[-1]
-                binding = re.search(r'^//\s+' + re.escape(buffer) + r'\s+cbuffer\s+\w+\s+\w+\s+cb(\d+)', stage.text, re.M)
-                assert binding, (family, buffer)
-                cb, offset, width = int(binding[1]), int(declaration[2]), int(declaration[3]) // 4
-                if cb == 1:
-                    offset -= 46 * 16
-                else:
-                    assert cb == 2, (family, buffer)
-                    offset += 8 * 16
-                assert 0 <= offset < 16 * 16 and 1 <= width <= 4, (family, offset, width)
-                value = {"offset": offset // 4, "width": width, "name": material_name}
-                if value not in constants:
-                    constants.append(value)
+        if not 1 <= len(textures) <= 2:
+            raise ValueError(f"{family}: expected one or two material textures, got {textures}")
+        constants = material_constants(technique, (vertex, pixel), family)
         varying = f"struct SourceVaryings{index} {{\n    @builtin(position) position: vec4<f32>,\n"
         for i in vertex.outputs:
             if i != vertex.output_builtin and re.search(r'\bv' + str(i) + r'\b', pixel.body):
@@ -239,7 +195,7 @@ def export(roots, output, families, zones=None):
             varying += "    @location(4) flare_uv: vec2<f32>,\n"
         varying += "}\n"
         body = vertex.translate()
-        values = icb(Path(records["vs"]["path"]))
+        values = vertex.icb
         if values:
             body = "    let original_icb = array<vec4<f32>, " + str(len(values)) + ">(" + ", ".join(values) + ");\n" + body
         body += f"\n    var result: SourceVaryings{index};\n    result.position = o{vertex.output_builtin};"
@@ -247,7 +203,8 @@ def export(roots, output, families, zones=None):
             if f" v{i}:" in varying:
                 body += f"\n    result.v{i} = o{i};"
         if "superflare" in family:
-            assert "(input.color).wwww" in body, family
+            if "(input.color).wwww" not in body:
+                raise ValueError(f"{family}: missing flare visibility input")
             # Some programs use alpha twice. Run the depth kernel once per vertex.
             visibility = "    let visible = native_flare_alpha(input.color.w, transform.world_rows, frame, float_z);\n"
             body = visibility + body.replace("(input.color).wwww", "visible")
@@ -256,12 +213,14 @@ def export(roots, output, families, zones=None):
         pixel_body = pixel.translate()
         if "resolved_scene" in pixel.texture_vars.values():
             sample = "textureSample(resolved_scene, resolved_sampler, ((r0).zwzz).xy)"
-            assert pixel_body.count(sample) == 1, family
+            if pixel_body.count(sample) != 1:
+                raise ValueError(f"{family}: expected one refraction sample")
             start = pixel_body.rfind("\n", 0, pixel_body.index(sample)) + 1
             pixel_body = pixel_body[:start] + "    r0 = vec4<f32>(refracted_uv(r0.zw, r0.xy, frame), r0.zw);\n" + pixel_body[start:]
         if "superflare" in family:
             original_sample = "textureSample(secondary_map, secondary_sampler, ((input.v3).xyxx).xy)"
-            assert pixel_body.count(original_sample) == 1, family
+            if pixel_body.count(original_sample) != 1:
+                raise ValueError(f"{family}: expected one flare sprite sample")
             pixel_body = pixel_body.replace(
                 original_sample, "soft_flare_sprite(secondary_map, secondary_sampler, input.v3.xy, input.flare_uv)"
             )
@@ -273,16 +232,15 @@ def export(roots, output, families, zones=None):
         contracts.append({"family": family, "textures": textures, "constants": constants, "shaders": provenance,
                           "distortion": "resolved_scene" in pixel.texture_vars.values(), "superflare": "superflare" in family})
         print(index, family, len(body.splitlines()), textures, constants)
+    if zones is None:
+        for contract, reference in zip(contracts, expected, strict=True):
+            for record in reference["shaders"].values():
+                # Tracked provenance may include the directory of the original dump.
+                record["source"] = "/".join(record["source"].split("/")[-3:])
+            if contract != reference:
+                raise ValueError(f"FX shader contract differs for {contract['family']}, see {output}")
+        if shader != (checkout / "src/rendering/native_fx_source.wesl").read_text(encoding="utf-8"):
+            raise ValueError(f"Generated FX shader differs from the embedded renderer source, see {output}")
     (output / "native_fx_source.wesl").write_text(shader, encoding="utf-8")
     (output / "fx_shaders.json").write_text(json.dumps(contracts, indent=2) + "\n", encoding="utf-8")
-    if zones is not None:
-        return len(contracts)
-    for contract, reference in zip(contracts, expected, strict=True):
-        for stage, record in reference["shaders"].items():
-            # Tracked provenance may include the directory of the original dump.
-            record["source"] = "/".join(record["source"].split("/")[-3:])
-        if contract != reference:
-            raise ValueError(f"FX shader contract differs for {contract['family']}, see {output}")
-    if shader != (checkout / "src/rendering/native_fx_source.wesl").read_text(encoding="utf-8"):
-        raise ValueError(f"Generated FX shader differs from the embedded renderer source, see {output}")
     return len(contracts)

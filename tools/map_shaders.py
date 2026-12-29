@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import dxbc_to_wesl as dxbc
+from dxbc_to_wesl import registers
 from export_fx_shaders import disassemble
 
 
@@ -55,18 +56,6 @@ def named(entries, name):
     if len(choices) != 1:
         raise ValueError(f"Expected one {name} binding, found {len(choices)}")
     return choices[0]
-
-
-def registers(asm):
-    buffers = dict(re.findall(r"^//\s+([\w$]+)\s+cbuffer\s+\w+\s+\w+\s+cb(\d+)", asm, re.M))
-    for group, body in re.findall(r"// cbuffer ([\w$]+)\n(.*?)(?=// \})", asm, re.S):
-        if group not in buffers:
-            continue
-        for name, offset, size, tail in re.findall(
-            r"//\s+float\d?\s+(\w+);\s*// Offset:\s*(\d+) Size:\s*(\d+)(.*)", body
-        ):
-            if "unused" not in tail:
-                yield name, int(buffers[group]), int(offset) // 4, int(size) // 4
 
 
 class MapPort(dxbc.Port):
@@ -251,27 +240,7 @@ class MapPort(dxbc.Port):
             index, component, mask = spring.groups()
             phase = f"f32(bitcast<u32>(r{index}.{component})) * 0.3926990817"
             return f"sin(vec4<f32>({self.scene}.game_time.w + {phase}) + vec4<f32>(0.0, 1.57079633, 0.0, 3.14159265)).{mask}"
-        match = re.fullmatch(r"(-?)(\|?)(?:cb(\d+)\[(\d+)\]|v(\d+))(?:\.([xyzw]+))?(\|?)", arg)
-        if not match:
-            return super().operand(arg, integer)
-        neg, absolute, buffer, index, slot, swizzle, _ = match.groups()
-        if buffer:
-            if buffer == "0":
-                value = self.code_constants[int(index)]
-            else:
-                value = self.dynamic[int(buffer), int(index)]
-        elif self.stage == "vs":
-            semantic, number, _, _ = self.inputs[int(slot)]
-            value = self.fields[semantic, number]
-        else:
-            value = "input.position" if int(slot) == self.input_builtin else "input.v" + slot
-        if swizzle:
-            value = f"({value}).{swizzle.ljust(4, swizzle[-1])}"
-        if integer:
-            value = f"bitcast<vec4<i32>>({value})"
-        if absolute:
-            value = f"abs({value})"
-        return f"-({value})" if neg else value
+        return super().operand(arg, integer)
 
     def write(self, dest, expression):
         # Only authored 2D material reads use the renderer's mip-scale override.
