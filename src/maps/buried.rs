@@ -164,51 +164,6 @@ fn feet(player: &Player, pose: &Transform) -> Vec3 {
     pose.translation - Vec3::Y * player.height * 0.5
 }
 
-fn vector(site: &Site, key: &str) -> Vec3 {
-    let mut source = site
-        .get(key)
-        .split_whitespace()
-        .map(|s| s.parse::<f32>().expect("native coordinate"));
-    let (x, y, z) = (
-        source.next().unwrap(),
-        source.next().unwrap(),
-        source.next().unwrap(),
-    );
-    Vec3::new(x, z, -y) * INCH
-}
-
-#[derive(Clone)]
-struct Volume {
-    pose: Transform,
-    shape: Collider,
-}
-
-impl Volume {
-    fn new(site: &Site) -> Self {
-        Self {
-            pose: site.pose,
-            shape: site.collider.clone().unwrap_or_else(|| {
-                panic!(
-                    "Missing Buried brush {} ({})",
-                    site.id,
-                    site.get("targetname")
-                )
-            }),
-        }
-    }
-    fn touches(&self, pose: &Transform, shape: &Collider) -> bool {
-        contact_query::intersection_test(
-            &self.shape,
-            self.pose.translation,
-            self.pose.rotation,
-            shape,
-            pose.translation,
-            pose.rotation,
-        )
-        .unwrap_or(false)
-    }
-}
-
 fn damage_volume(site: &Site) -> impl Bundle {
     damage_shape(site.pose, Volume::new(site).shape, site)
 }
@@ -261,23 +216,12 @@ fn bind_brushes(
     )>,
     solid: Query<(), With<crate::assets::WorldContents>>,
 ) {
-    let names: BTreeMap<_, _> = game
-        .sites
-        .iter()
-        .map(|site| (site.id, site.get("targetname")))
-        .collect();
     index.0.clear();
     for (root, brush, pose, visibility, children) in &roots {
-        let Some(id) = brush
-            .id
-            .strip_prefix("brush.native.")
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
+        let Some(site) = brush.native_id().and_then(|id| game.sites.by_id(id)) else {
             continue;
         };
-        let Some(&name) = names.get(&id) else {
-            continue;
-        };
+        let name = site.get("targetname");
         if name.is_empty() {
             continue;
         }

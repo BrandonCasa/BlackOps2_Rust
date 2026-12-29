@@ -1,6 +1,7 @@
 //! Script entities from the exported map. Build lookup tables once the
 //! collision data is attached, then share the immutable rows across sessions.
-use super::{GameDefinition, prop};
+use super::{GameDefinition, INCH, prop};
+use avian3d::{collision::collider::contact_query, prelude::Collider};
 use bevy::{platform::collections::HashMap, prelude::*};
 
 #[derive(Clone)]
@@ -8,10 +9,24 @@ pub(crate) struct Site {
     pub id: u32,
     pub pose: Transform,
     pub fields: std::collections::BTreeMap<String, String>,
-    pub collider: Option<avian3d::prelude::Collider>,
+    pub collider: Option<Collider>,
+}
+
+pub(crate) fn source_vector(text: &str) -> Option<Vec3> {
+    let mut fields = text.split_whitespace();
+    let mut next = || fields.next()?.parse::<f32>().ok();
+    let value = Vec3::new(next()?, next()?, next()?);
+    (fields.next().is_none() && value.is_finite()).then_some(value)
 }
 
 impl Site {
+    pub(super) fn script_offset(&self) -> Vec3 {
+        let raw = self.get("script_vector");
+        let v = source_vector(raw)
+            .unwrap_or_else(|| panic!("Invalid script_vector on site {} ({raw})", self.id));
+        Vec3::new(v.x, v.z, -v.y) * INCH
+    }
+
     pub(super) fn get(&self, key: &str) -> &str {
         self.fields.get(key).map_or("", String::as_str)
     }
@@ -91,6 +106,75 @@ impl std::ops::Deref for Sites {
 
     fn deref(&self) -> &Self::Target {
         &self.rows
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Volume {
+    pub(super) shape: Collider,
+    pub(super) pose: Transform,
+}
+
+impl Volume {
+    pub(super) fn new(site: &Site) -> Self {
+        Self {
+            shape: site.collider.clone().unwrap_or_else(|| {
+                panic!(
+                    "Missing brush for site {} ({} {})",
+                    site.id,
+                    site.get("targetname"),
+                    site.model()
+                )
+            }),
+            pose: site.pose,
+        }
+    }
+
+    pub(super) fn touches(&self, pose: &Transform, shape: &Collider) -> bool {
+        contact_query::intersection_test(
+            &self.shape,
+            self.pose.translation,
+            self.pose.rotation,
+            shape,
+            pose.translation,
+            pose.rotation,
+        )
+        .unwrap_or(false)
+    }
+
+    pub(super) fn contains(&self, point: Vec3) -> bool {
+        self.shape
+            .contains_point(self.pose.translation, self.pose.rotation, point)
+    }
+}
+
+#[test]
+fn source_coordinates_have_three_finite_components() {
+    assert_eq!(
+        source_vector("  3.5 -2\t0  "),
+        Some(Vec3::new(3.5, -2., 0.))
+    );
+    for bad in ["", "1 2", "1 2 3 4", "1 -inf 3", "x 2 3", "0 0 NaN"] {
+        assert!(source_vector(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn rotated_trigger_distinguishes_body_contact_from_center_containment() {
+    let volume = Volume {
+        shape: Collider::cuboid(6., 2., 1.),
+        pose: Transform::from_xyz(3., 2., 1.)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+    };
+    let player = Collider::capsule(0.3, 1.);
+    for (offset, inside, touches) in [
+        (Vec3::Z * 2.5, true, true),
+        (Vec3::X * 2.5, false, false),
+        (Vec3::X * 0.6, false, true),
+    ] {
+        let pose = Transform::from_translation(volume.pose.translation + offset);
+        assert_eq!(volume.contains(pose.translation), inside);
+        assert_eq!(volume.touches(&pose, &player), touches);
     }
 }
 

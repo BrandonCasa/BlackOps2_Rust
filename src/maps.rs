@@ -45,7 +45,8 @@ fn native_angles(text: &str) -> Quat {
 }
 
 mod sites;
-pub(crate) use sites::{Site, Sites};
+use sites::Volume;
+pub(crate) use sites::{Site, Sites, source_vector};
 
 fn prop(
     commands: &mut Commands,

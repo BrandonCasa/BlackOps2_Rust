@@ -20,8 +20,7 @@ const LEDGE: &str = "dierise.zombie_fell_off";
 struct Triggers(Vec<Trap>);
 
 struct Trap {
-    pose: Transform,
-    shape: Collider,
+    volume: Volume,
     kind: TrapKind,
 }
 
@@ -66,11 +65,7 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, mut traps: ResMut<Tr
             _ => continue,
         };
         traps.0.push(Trap {
-            pose: site.pose,
-            shape: site
-                .collider
-                .clone()
-                .unwrap_or_else(|| panic!("Missing death-trigger hull for {}", site.id)),
+            volume: Volume::new(site),
             kind,
         });
     }
@@ -89,9 +84,11 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, mut traps: ResMut<Tr
     ] {
         let size = size * INCH;
         traps.0.push(Trap {
-            pose: Transform::from_translation(origin * INCH)
-                .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
-            shape: Collider::cuboid(size.x, size.y, size.z),
+            volume: Volume {
+                pose: Transform::from_translation(origin * INCH)
+                    .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
+                shape: Collider::cuboid(size.x, size.y, size.z),
+            },
             kind: TrapKind::Kill,
         });
     }
@@ -131,16 +128,7 @@ fn contact(
             {
                 continue;
             }
-            if avian3d::collision::collider::contact_query::intersection_test(
-                &trap.shape,
-                trap.pose.translation,
-                trap.pose.rotation,
-                shape,
-                pose.translation,
-                pose.rotation,
-            )
-            .unwrap_or(false)
-            {
+            if trap.volume.touches(pose, shape) {
                 queue.0.push(Impact {
                     attacker: owner,
                     target: entity,

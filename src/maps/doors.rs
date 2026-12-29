@@ -10,14 +10,8 @@ impl Site {
         if let Some(angles) = self.fields.get("script_angles") {
             end.rotation = native_angles(angles);
         }
-        if let Some(offset) = self.fields.get("script_vector") {
-            let mut values = offset.split_whitespace().map(|s| s.parse::<f32>().unwrap());
-            let (x, y, z) = (
-                values.next().unwrap(),
-                values.next().unwrap(),
-                values.next().unwrap(),
-            );
-            end.translation += Vec3::new(x, z, -y) * INCH;
+        if self.fields.contains_key("script_vector") {
+            end.translation += self.script_offset();
         }
         end
     }

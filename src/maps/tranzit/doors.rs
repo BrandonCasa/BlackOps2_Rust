@@ -75,17 +75,10 @@ fn setup(
 ) {
     let mut owners = BTreeMap::new();
     for (entity, brush, mut pose, children) in &mut brushes {
-        let Some(index) = brush
-            .id
-            .strip_prefix("brush.native.")
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
+        let Some(site) = brush.native_id().and_then(|id| game.sites.by_id(id)) else {
             continue;
         };
-        let Some(site) = game.sites.by_id(index) else {
-            continue;
-        };
-        owners.insert(index, entity);
+        owners.insert(site.id, entity);
         if site.named("bridge_section") {
             *pose = site.pose;
         }

@@ -49,19 +49,12 @@ impl EntityRecord {
         let text = self
             .text(key)
             .ok_or_else(|| format!("Source entity {} lacks {key}", self.id))?;
-        let values = text
-            .split_whitespace()
-            .map(str::parse::<f32>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("Source entity {} invalid {key}: {error}", self.id))?;
-        let [x, y, z]: [f32; 3] = values
-            .try_into()
-            .map_err(|_| format!("Source entity {} {key} is not a vector", self.id))?;
-        let value = Vec3::new(x, y, z);
-        if !value.is_finite() {
-            return Err(format!("Source entity {} {key} is nonfinite", self.id));
-        }
-        Ok(value)
+        crate::maps::source_vector(text).ok_or_else(|| {
+            format!(
+                "Source entity {} requires three finite numbers for {key}, got {text:?}",
+                self.id
+            )
+        })
     }
     fn pose(&self) -> Result<Transform, String> {
         let source = self.vector("origin")?;

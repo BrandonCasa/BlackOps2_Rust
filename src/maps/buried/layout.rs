@@ -360,7 +360,7 @@ fn setup(
                     trigger: Volume::new(trigger),
                     openings: 0,
                     closed: wall.pose.translation,
-                    delta: vector(trigger, "script_vector"),
+                    delta: trigger.script_offset(),
                     opening: false,
                     moving: None,
                     check: 0.,

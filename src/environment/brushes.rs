@@ -103,6 +103,12 @@ pub struct MapBrush {
     pub visual_meshes: usize,
 }
 
+impl MapBrush {
+    pub(crate) fn native_id(&self) -> Option<u32> {
+        self.id.strip_prefix("brush.native.")?.parse().ok()
+    }
+}
+
 pub(crate) fn bind(
     commands: &mut Commands,
     entity: Entity,
