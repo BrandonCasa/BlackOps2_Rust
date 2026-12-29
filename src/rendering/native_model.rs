@@ -1,4 +1,5 @@
 mod layout;
+use super::uniform_group::{Bindings, Group};
 
 use super::animated_models::{AnimatedModel, DynamicLightingOrigin};
 use super::material::MaterialTexture;
@@ -2093,13 +2094,13 @@ fn extract_script_owners(
 
 #[derive(Resource, Default)]
 struct ModelBindGroups {
-    scene: Option<(BufferId, BindGroup)>,
-    scripted_scene: Option<((BufferId, BufferId), BindGroup)>,
-    object: Option<(BufferId, BindGroup)>,
-    draw_matrices: Option<((BufferId, BufferId), BindGroup)>,
-    scripted_object: Option<((BufferId, BufferId), BindGroup)>,
-    lighting: Option<(TextureViewId, BindGroup)>,
-    ui3d: Option<(TextureViewId, BindGroup)>,
+    scene: Group,
+    scripted_scene: Group<(BufferId, BufferId)>,
+    object: Group,
+    draw_matrices: Group<(BufferId, BufferId)>,
+    scripted_object: Group<(BufferId, BufferId)>,
+    lighting: Group<TextureViewId>,
+    ui3d: Group<TextureViewId>,
     sonar: HashMap<RetainedViewEntity, ModelSonarGroup>,
 }
 
@@ -2187,24 +2188,12 @@ fn prepare_model_groups(
             },
         );
     }
-    if let Some(ui3d) = ui3d {
-        if groups
-            .ui3d
-            .as_ref()
-            .is_none_or(|(id, _)| *id != ui3d.view.id())
-        {
-            groups.ui3d = Some((
-                ui3d.view.id(),
-                device.create_bind_group(
-                    "native rangefinder generated UI3D",
-                    &cache.get_bind_group_layout(&pipeline.ui3d_view_layout),
-                    &BindGroupEntries::sequential((&ui3d.view, &ui3d.sampler)),
-                ),
-            ));
-        }
-    } else {
-        groups.ui3d = None;
-    }
+    let bindings = Bindings(&device, &cache);
+    bindings.sampled(
+        &mut groups.ui3d,
+        &pipeline.ui3d_view_layout,
+        ui3d.as_ref().map(|image| (&image.view, &image.sampler)),
+    );
     if uniforms.objects.is_empty() {
         groups.scene = None;
         groups.scripted_scene = None;
@@ -2219,163 +2208,69 @@ fn prepare_model_groups(
     uniforms.scripted_scenes.write_buffer(&device, &queue);
     uniforms.scripts.write_buffer(&device, &queue);
     uniforms.draw_matrices.write_buffer(&device, &queue);
-    let scene_buffer = uniforms
-        .scenes
-        .buffer()
-        .expect("uploaded native model scenes");
-    if masks.is_changed()
-        || groups
-            .scene
-            .as_ref()
-            .is_none_or(|(id, _)| *id != scene_buffer.id())
-    {
-        groups.scene = Some((
-            scene_buffer.id(),
-            device.create_bind_group(
-                "native model scene uniforms",
-                &cache.get_bind_group_layout(&pipeline.scene_layout),
-                &BindGroupEntries::with_indices((
-                    (
-                        0,
-                        uniforms
-                            .scenes
-                            .binding()
-                            .expect("uploaded native model scene binding"),
-                    ),
-                    (16, &masks.view),
-                    (17, &masks.sampler),
-                    (18, masks.table.binding().unwrap()),
-                )),
-            ),
-        ));
-    }
-    let object_buffer = uniforms
-        .objects
-        .buffer()
-        .expect("uploaded native model objects");
-    if groups
-        .object
-        .as_ref()
-        .is_none_or(|(id, _)| *id != object_buffer.id())
-    {
-        groups.object = Some((
-            object_buffer.id(),
-            device.create_bind_group(
-                "native model object uniforms",
-                &cache.get_bind_group_layout(&pipeline.object_layout),
-                &BindGroupEntries::single(
-                    uniforms
-                        .objects
-                        .binding()
-                        .expect("uploaded native model object binding"),
-                ),
-            ),
-        ));
-    }
-    if let (Some(objects), Some(draw_matrices)) =
-        (uniforms.objects.buffer(), uniforms.draw_matrices.buffer())
-    {
-        let key = (objects.id(), draw_matrices.id());
-        if groups
-            .draw_matrices
-            .as_ref()
-            .is_none_or(|(current, _)| *current != key)
-        {
-            groups.draw_matrices = Some((
-                key,
-                device.create_bind_group(
-                    "native model source view matrices",
-                    &cache.get_bind_group_layout(&pipeline.draw_matrix_object_layout),
-                    &BindGroupEntries::with_indices((
-                        (0, uniforms.objects.binding().unwrap()),
-                        (2, uniforms.draw_matrices.binding().unwrap()),
-                    )),
-                ),
-            ));
-        }
-    }
-    if let Some(atlas) = atlas {
-        if groups
-            .lighting
-            .as_ref()
-            .is_none_or(|(id, _)| *id != atlas.view.id())
-        {
-            groups.lighting = Some((
-                atlas.view.id(),
-                device.create_bind_group(
-                    "native model atlas",
-                    &cache.get_bind_group_layout(&pipeline.lighting_layout),
-                    &BindGroupEntries::sequential((&atlas.view, &atlas.sampler)),
-                ),
-            ));
-        }
-    } else {
-        groups.lighting = None;
-    }
-    if uniforms.scripted_scenes.is_empty() {
+    bindings.scene(
+        &mut groups.scene,
+        &pipeline.scene_layout,
+        &uniforms.scenes,
+        &masks,
+    );
+    bindings.uniform(
+        &mut groups.object,
+        &pipeline.object_layout,
+        &uniforms.objects,
+    );
+    bindings.sampled(
+        &mut groups.lighting,
+        &pipeline.lighting_layout,
+        atlas.as_ref().map(|image| (&image.view, &image.sampler)),
+    );
+    // An empty DynamicUniformBuffer can still own the previous frame's allocation.
+    let objects = uniforms.objects.buffer().unwrap().id();
+    bindings.update(
+        &mut groups.draw_matrices,
+        &pipeline.draw_matrix_object_layout,
+        (!uniforms.draw_matrices.is_empty())
+            .then(|| (objects, uniforms.draw_matrices.buffer().unwrap().id())),
+        || {
+            BindGroupEntries::with_indices((
+                (0, uniforms.objects.binding().unwrap()),
+                (2, uniforms.draw_matrices.binding().unwrap()),
+            ))
+        },
+    );
+    bindings.update(
+        &mut groups.scripted_object,
+        &pipeline.scripted_object_layout,
+        (!uniforms.scripts.is_empty()).then(|| (objects, uniforms.scripts.buffer().unwrap().id())),
+        || {
+            BindGroupEntries::sequential((
+                uniforms.objects.binding().unwrap(),
+                uniforms.scripts.binding().unwrap(),
+            ))
+        },
+    );
+    if masks.is_changed() {
         groups.scripted_scene = None;
-    } else {
-        let key = (
-            scene_buffer.id(),
-            uniforms
-                .scripted_scenes
-                .buffer()
-                .expect("scripted scene upload")
-                .id(),
-        );
-        if masks.is_changed()
-            || groups
-                .scripted_scene
-                .as_ref()
-                .is_none_or(|(id, _)| *id != key)
-        {
-            groups.scripted_scene = Some((
-                key,
-                device.create_bind_group(
-                    "original scripted model scene uniforms",
-                    &cache.get_bind_group_layout(&pipeline.scripted_scene_layout),
-                    &BindGroupEntries::with_indices((
-                        (0, uniforms.scenes.binding().expect("model scene upload")),
-                        (
-                            1,
-                            uniforms
-                                .scripted_scenes
-                                .binding()
-                                .expect("scripted scene upload"),
-                        ),
-                        (16, &masks.view),
-                        (17, &masks.sampler),
-                        (18, masks.table.binding().unwrap()),
-                    )),
-                ),
-            ));
-        }
     }
-    if uniforms.scripts.is_empty() {
-        groups.scripted_object = None;
-    } else {
-        let key = (
-            object_buffer.id(),
-            uniforms.scripts.buffer().expect("script input upload").id(),
-        );
-        if groups
-            .scripted_object
-            .as_ref()
-            .is_none_or(|(id, _)| *id != key)
-        {
-            groups.scripted_object = Some((
-                key,
-                device.create_bind_group(
-                    "original model object and script vectors",
-                    &cache.get_bind_group_layout(&pipeline.scripted_object_layout),
-                    &BindGroupEntries::sequential((
-                        uniforms.objects.binding().expect("model object upload"),
-                        uniforms.scripts.binding().expect("script input upload"),
-                    )),
-                ),
-            ));
-        }
-    }
+    bindings.update(
+        &mut groups.scripted_scene,
+        &pipeline.scripted_scene_layout,
+        (!uniforms.scripted_scenes.is_empty()).then(|| {
+            (
+                uniforms.scenes.buffer().unwrap().id(),
+                uniforms.scripted_scenes.buffer().unwrap().id(),
+            )
+        }),
+        || {
+            BindGroupEntries::with_indices((
+                (0, uniforms.scenes.binding().unwrap()),
+                (1, uniforms.scripted_scenes.binding().unwrap()),
+                (16, &masks.view),
+                (17, &masks.sampler),
+                (18, masks.table.binding().unwrap()),
+            ))
+        },
+    );
 }
 
 fn queue_models(

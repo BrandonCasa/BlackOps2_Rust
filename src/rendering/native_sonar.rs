@@ -1,3 +1,4 @@
+use super::uniform_group::{Bindings, Group};
 use super::{
     animated_models::{AnimatedModel, AnimatedModelInstance},
     frame::{NATIVE_DEPTH_FORMAT, NativeRenderView},
@@ -352,7 +353,7 @@ pub(crate) struct PreparedSonarView {
     scene_group: BindGroup,
     draws: Vec<PreparedDraw>,
     draw_uniforms: DynamicUniformBuffer<SonarDraw>,
-    draw_group: Option<(BufferId, BindGroup)>,
+    draw_group: Group,
 }
 
 pub(crate) struct NativeSonarPlugin;
@@ -789,21 +790,11 @@ fn prepare_draws(
     }
     if !prepared.draws.is_empty() {
         prepared.draw_uniforms.write_buffer(device, queue);
-        let buffer = prepared.draw_uniforms.buffer().unwrap().id();
-        if prepared
-            .draw_group
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != buffer)
-        {
-            prepared.draw_group = Some((
-                buffer,
-                device.create_bind_group(
-                    "MMS actor draws",
-                    &cache.get_bind_group_layout(&pipeline.draw),
-                    &BindGroupEntries::single(prepared.draw_uniforms.binding().unwrap()),
-                ),
-            ));
-        }
+        Bindings(device, cache).uniform(
+            &mut prepared.draw_group,
+            &pipeline.draw,
+            &prepared.draw_uniforms,
+        );
     }
 }
 fn render_sonar(

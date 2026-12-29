@@ -1,3 +1,4 @@
+use super::uniform_group::{Bindings, Group};
 use std::{collections::BTreeMap, sync::Arc};
 
 use super::material::MaterialTexture;
@@ -683,7 +684,7 @@ impl RenderAsset for PreparedWaterMaterial {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct WaterObjectGroup(Option<(BufferId, BindGroup)>);
+pub(crate) struct WaterObjectGroup(Group);
 
 struct PreparedWaterLight {
     buffer: UniformBuffer<WaterLightConstants>,
@@ -772,13 +773,10 @@ fn prepare_water(
     surfaces: Query<&NativeWaterSurface, With<NativeWorldObject>>,
     mut object_group: ResMut<WaterObjectGroup>,
 ) {
-    let (Some(scene_buffer), Some(scene_binding), Some(object_buffer), Some(object_binding)) = (
-        scenes.buffer(),
-        scenes.binding(),
-        objects.buffer(),
-        objects.binding(),
-    ) else {
-        object_group.0 = None;
+    Bindings(&device, &cache).uniform(&mut object_group.0, &pipeline.object_layout, &objects);
+    let (Some(scene_buffer), Some(scene_binding), Some(_)) =
+        (scenes.buffer(), scenes.binding(), &object_group.0)
+    else {
         for (entity, _, _, _, _, previous) in &mut views {
             if previous.is_some() {
                 commands.entity(entity).remove::<PreparedWaterView>();
@@ -786,20 +784,6 @@ fn prepare_water(
         }
         return;
     };
-    if object_group
-        .0
-        .as_ref()
-        .is_none_or(|(id, _)| *id != object_buffer.id())
-    {
-        object_group.0 = Some((
-            object_buffer.id(),
-            device.create_bind_group(
-                "T6 water object",
-                &cache.get_bind_group_layout(&pipeline.object_layout),
-                &BindGroupEntries::single(object_binding),
-            ),
-        ));
-    }
     for (entity, view, visible, _target, msaa, previous) in &mut views {
         let (Some(depth), Some(scene)) =
             (images.get(view.float_z), images.get(view.resolved_post_sun))

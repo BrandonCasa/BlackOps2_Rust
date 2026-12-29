@@ -1,4 +1,5 @@
 use super::native::NativeWorldScene;
+use super::uniform_group::{Bindings, Group};
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::{self, VisibilityClass},
@@ -887,8 +888,8 @@ impl RenderAsset for PreparedEffectMaterial {
 
 #[derive(Resource, Default)]
 struct EffectObjectGroup {
-    packed: Option<(BufferId, BindGroup)>,
-    cloud: Option<(BufferId, BindGroup)>,
+    packed: Group,
+    cloud: Group,
 }
 
 #[derive(Component)]
@@ -897,7 +898,7 @@ pub struct PreparedEffectView {
     depth_view: TextureViewId,
     sampler: SamplerDescriptor<'static>,
     pub(crate) bind_group: BindGroup,
-    resolved_scene: Option<(TextureViewId, BindGroup)>,
+    resolved_scene: Group<TextureViewId>,
 }
 
 #[derive(Component)]
@@ -926,38 +927,13 @@ fn prepare_effect_groups(
     )>,
     mut object_group: ResMut<EffectObjectGroup>,
 ) {
-    if let (Some(buffer), Some(binding)) = (objects.buffer(), objects.binding()) {
-        if object_group
-            .packed
-            .as_ref()
-            .is_none_or(|(id, _)| *id != buffer.id())
-        {
-            object_group.packed = Some((
-                buffer.id(),
-                device.create_bind_group(
-                    "native effect transforms",
-                    &cache.get_bind_group_layout(&pipeline.object_layout),
-                    &BindGroupEntries::single(binding),
-                ),
-            ));
-        }
-    }
-    if let (Some(buffer), Some(binding)) = (clouds.buffer(), clouds.binding()) {
-        if object_group
-            .cloud
-            .as_ref()
-            .is_none_or(|(id, _)| *id != buffer.id())
-        {
-            object_group.cloud = Some((
-                buffer.id(),
-                device.create_bind_group(
-                    "native cloud constants",
-                    &cache.get_bind_group_layout(&pipeline.cloud_object_layout),
-                    &BindGroupEntries::single(binding),
-                ),
-            ));
-        }
-    }
+    let bindings = Bindings(&device, &cache);
+    bindings.uniform(&mut object_group.packed, &pipeline.object_layout, &objects);
+    bindings.uniform(
+        &mut object_group.cloud,
+        &pipeline.cloud_object_layout,
+        &clouds,
+    );
     let (Some(buffer), Some(binding)) = (frames.buffer(), frames.binding()) else {
         return;
     };

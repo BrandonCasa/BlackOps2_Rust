@@ -1,4 +1,5 @@
 use super::material::MaterialTexture;
+use super::uniform_group::{Bindings, Group};
 use bevy::{
     asset::{RenderAssetUsages, UntypedAssetId},
     camera::visibility::{self, VisibilityClass},
@@ -1655,8 +1656,8 @@ fn prepare_object_uniforms(
 
 #[derive(Resource, Default)]
 pub(crate) struct NativeUniformGroups {
-    scene: Option<(BufferId, BindGroup)>,
-    object: Option<(BufferId, BindGroup)>,
+    scene: Group,
+    object: Group,
 }
 
 fn prepare_uniform_groups(
@@ -1668,44 +1669,9 @@ fn prepare_uniform_groups(
     masks: Res<super::projectors::Prepared>,
     mut groups: ResMut<NativeUniformGroups>,
 ) {
-    if let (Some(buffer), Some(binding)) = (scenes.buffer(), scenes.binding()) {
-        if masks.is_changed()
-            || groups
-                .scene
-                .as_ref()
-                .is_none_or(|(id, _)| *id != buffer.id())
-        {
-            groups.scene = Some((
-                buffer.id(),
-                device.create_bind_group(
-                    "native scene uniforms",
-                    &cache.get_bind_group_layout(&pipeline.scene_layout),
-                    &BindGroupEntries::with_indices((
-                        (0, binding),
-                        (16, &masks.view),
-                        (17, &masks.sampler),
-                        (18, masks.table.binding().unwrap()),
-                    )),
-                ),
-            ));
-        }
-    }
-    if let (Some(buffer), Some(binding)) = (objects.buffer(), objects.binding()) {
-        if groups
-            .object
-            .as_ref()
-            .is_none_or(|(id, _)| *id != buffer.id())
-        {
-            groups.object = Some((
-                buffer.id(),
-                device.create_bind_group(
-                    "native object uniforms",
-                    &cache.get_bind_group_layout(&pipeline.object_layout),
-                    &BindGroupEntries::single(binding),
-                ),
-            ));
-        }
-    }
+    let bindings = Bindings(&device, &cache);
+    bindings.scene(&mut groups.scene, &pipeline.scene_layout, &scenes, &masks);
+    bindings.uniform(&mut groups.object, &pipeline.object_layout, &objects);
 }
 
 // Bevy retains non-mesh bins between frames. Only the draw identity lives

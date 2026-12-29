@@ -45,6 +45,7 @@ mod projectors;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
 pub(crate) mod skinning;
+mod uniform_group;
 mod vertex;
 pub(crate) mod world;
 pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
