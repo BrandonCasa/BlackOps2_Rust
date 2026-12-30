@@ -9,7 +9,7 @@ import socket
 import subprocess
 import time
 
-from client import Client, ValidationFailure
+from client import Client, GAMEPLAY_SPEEDS, ValidationFailure
 from routes import foundation, generators_tank
 from combat import combat
 from preparation import preparation
@@ -65,7 +65,8 @@ def main():
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
     parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment", "ejection"))
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
-    parser.add_argument("--speed", type=int, choices=range(1, 11), default=2, help="Gameplay speed from 1x through 10x; ending playback remains at 1x")
+    parser.add_argument("--speed", type=int, choices=GAMEPLAY_SPEEDS, default=2, metavar="1..50",
+                        help="Gameplay speed from 1x through 50x. Ending playback remains at 1x.")
     parser.add_argument("--port", type=int, default=15702)
     parser.add_argument("--exe", type=Path, default=REPO / "target/debug/origins.exe")
     parser.add_argument("--assets", type=Path, default=REPO / "target/assets")

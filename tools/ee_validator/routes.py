@@ -398,7 +398,9 @@ def generators_tank(client):
     results = {}
     client.send({"op": "assist", "god": True, "points": 100000, "ammo": True, "doors": True},
                 label="Generator and tank: open routes and replenish equipment")
-    client.input(120 * int(client.state()["speed"]), label="Activate and defend generator one, then ride the tank")
+    # Keep the simulated wait identical across speeds. Scaling by the playback
+    # rate spawns extra waves and can exceed the per-command tick limit.
+    client.input(120, label="Activate and defend generator one, then ride the tank")
     client.send({"op": "teleport", "feet": [63.0, -9.2, -135.3]},
                 label="Stage beside the starting-room M14")
     client.input(12)
@@ -412,8 +414,7 @@ def generators_tank(client):
                 label="Stage on the floor beside generator one")
     client.input(12)
     results["generator"] = activate_generator(client, generator, "generator-one-powered")
-    state = client.state()
-    client.input(180 * int(state["speed"]), label="Generator one powered: inspect the scene")
+    client.input(180, label="Generator one powered: inspect the scene")
 
     results["boarding"] = board_tank(client)
     client.input(30, ("crouch",), label="Duck under the church exit before starting the tank")
@@ -579,5 +580,5 @@ def first_lightning_part(client):
         raise ValidationFailure("Lightning part was not collected by this player")
     results["lightning_part"] = {"id": part, "jump": jumps[-1]["data"],
                                   "landing": landings[-1]["data"], "capture": capture(client, "lightning-first-part")}
-    client.input(180 * int(state["speed"]), label="Generator and tank checkpoint passed: inspect the part")
+    client.input(180, label="Generator and tank checkpoint passed: inspect the part")
     return results
