@@ -2,6 +2,7 @@ use super::{Battle, CombatSet, LocalPlayer};
 use crate::{
     GameState,
     input::{self, Action, Actions, ControlSettings, GameInput, PressMode, settings},
+    movement::Mobility,
     multiplayer::menu::InputBlocked,
     player::Player,
     weapons::{WeaponIntent, WeaponInventory},
@@ -216,14 +217,14 @@ fn look(
     settings: Res<ControlSettings>,
     battle: Res<Battle>,
     blocked: Option<Res<InputBlocked>>,
-    mut player: Query<(&mut Player, &WeaponInventory), DevicePawn>,
+    mut player: Query<(&mut Player, &WeaponInventory, &Mobility), DevicePawn>,
 ) {
     let delta = std::mem::take(&mut input.look);
     if blocked.is_some_and(|menu| menu.0) {
         input.clear();
         return;
     }
-    let Ok((mut player, inventory)) = player.single_mut() else {
+    let Ok((mut player, inventory, mobility)) = player.single_mut() else {
         return;
     };
     (player.yaw, player.pitch) = settings.turn(
@@ -233,6 +234,7 @@ fn look(
         player.yaw,
         player.pitch,
     );
+    player.yaw = mobility.view_yaw(player.yaw);
 }
 
 fn sample_local(
@@ -277,14 +279,15 @@ fn apply_script(
         &ScriptedControl,
         &mut CommandsForTick,
         &mut Player,
+        &Mobility,
         Has<LocalPlayer>,
     )>,
 ) {
-    for (script, mut input, mut player, local) in &mut players {
+    for (script, mut input, mut player, mobility, local) in &mut players {
         if let Some(control) = script.0.normalized() {
             // Graphical clients keep their own look angles between server snapshots.
             if local {
-                (player.yaw, player.pitch) = (control.yaw, control.pitch);
+                (player.yaw, player.pitch) = (mobility.view_yaw(control.yaw), control.pitch);
             }
             input.current = control;
         }
@@ -304,6 +307,46 @@ fn remember(battle: Res<Battle>, mut players: Query<(&mut CommandsForTick, Has<L
 mod tests {
     use super::*;
 
+    #[test]
+    fn local_mouse_obeys_the_mantle_cap_between_ticks_without_storing_excess_turn() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let battle = Battle {
+            tuning: default(),
+            headless: false,
+            tick: 0,
+        };
+        let settings = ControlSettings::default();
+        let scale = settings.mouse_scale(&battle.tuning, 0.);
+        let mut mobility = Mobility::default();
+        mobility.mantle = serde_json::from_str(
+            r#"{"start":[0,0,0],"top":[0,1.3,-1],"elapsed":0.2,"seconds":0.8}"#,
+        )
+        .unwrap();
+        let pawn = world
+            .spawn((
+                Player::standing(&battle.tuning, 0.),
+                LocalPlayer,
+                WeaponInventory::default(),
+                mobility,
+            ))
+            .id();
+        world.insert_resource(battle);
+        world.insert_resource(settings);
+        world.init_resource::<GameInput>();
+        for (turn, expected) in [(105_f32, 60.), (10., 60.), (-10., 50.)] {
+            world.resource_mut::<GameInput>().look = Vec2::new(-turn.to_radians(), 0.1) / scale;
+            world.run_system_once(look).unwrap();
+            let player = world.get::<Player>(pawn).unwrap();
+            assert!((player.yaw.to_degrees() - expected).abs() < 0.001);
+        }
+        assert!((world.get::<Player>(pawn).unwrap().pitch + 0.3).abs() < 1e-5);
+        world.get_mut::<Mobility>(pawn).unwrap().mantle = None;
+        world.resource_mut::<GameInput>().look = Vec2::new(-1., 0.) / scale;
+        world.run_system_once(look).unwrap();
+        assert!((world.get::<Player>(pawn).unwrap().yaw - 50_f32.to_radians() - 1.).abs() < 1e-5);
+    }
+
     #[cfg(feature = "dev-tools")]
     #[test]
     fn scripted_look_matches_the_command_sent_by_the_local_camera() {
@@ -313,6 +356,7 @@ mod tests {
             .world_mut()
             .spawn((
                 Player::standing(&crate::test_support::GAME.tuning, 0.),
+                Mobility::default(),
                 LocalPlayer,
                 CommandsForTick::default(),
                 ScriptedControl(Control::looking(1.5, -0.4)),

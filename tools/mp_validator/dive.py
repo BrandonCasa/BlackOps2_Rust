@@ -254,7 +254,8 @@ def validate(game):
             standing = step(48)
             capture("stand")
             result = _measure(start, sprint, airborne, ground, standing, direction)
-            result.update(_slide(ground))
+            if result["dive_flags"]:
+                result.update(_slide(ground))
             audio.expect()
             result["movement_audio"] = audio.evidence
             result["hand_clips"] = check_hands
@@ -270,4 +271,5 @@ def validate(game):
             print(name, result, flush=True)
     finally:
         game.save("trace", trace)
-    return {"dives": runs, "views": views, "entry": _entry_cases(game, slot)}
+    entry = _entry_cases(game, slot) if all(run["dive_flags"] for run in runs) else None
+    return {"dives": runs, "views": views, "entry": entry}

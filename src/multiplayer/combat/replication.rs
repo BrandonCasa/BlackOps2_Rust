@@ -381,6 +381,8 @@ impl Actor<'_> {
         player.velocity = self.velocity;
         mobility.dive = self.dive;
         mobility.mantle = self.mantle;
+        // A guest can receive a new climb after sampling its local look.
+        player.yaw = mobility.view_yaw(player.yaw);
         mobility.recovery = self.recovery;
         player.crouched = player.height < battle.tuning.standing_height;
         player.prone = player.height == battle.tuning.mobility.prone_height;
@@ -677,12 +679,8 @@ mod tests {
         crate::multiplayer::menu::assert_guest_scoreboard(&mut guest);
     }
 
-    #[test]
-    fn snapshots_require_unique_ids_in_the_human_and_bot_ranges() {
-        use crate::multiplayer::rules::Mode;
-
-        let mut rules = MatchRules::new(Mode::TeamDeathmatch, &[]);
-        let actor = |id| Actor {
+    fn actor(id: u32) -> Actor<'static> {
+        Actor {
             id,
             name: "Guest".into(),
             class: Cow::Owned(Loadout::default()),
@@ -708,7 +706,62 @@ mod tests {
             other: None,
             reserve: 60,
             playback: WeaponInventory::default().playback(),
+        }
+    }
+
+    #[test]
+    fn the_first_climb_snapshot_limits_guest_yaw_without_replacing_local_look() {
+        use crate::multiplayer::rules::Mode;
+
+        let battle = Battle {
+            tuning: default(),
+            headless: false,
+            tick: 0,
         };
+        let mut rules = MatchRules::new(Mode::TeamDeathmatch, &[]);
+        assert!(rules.join(0, 0));
+        let mut guest = Pawn::new(
+            &battle,
+            0,
+            "Guest".into(),
+            0,
+            Vec3::ZERO,
+            0.,
+            default(),
+            false,
+        );
+        let mut snapshot = actor(0);
+        snapshot.mantle = serde_json::from_str(
+            r#"{"start":[0,0,0],"top":[0,1.3,-1],"elapsed":0.2,"seconds":0.8}"#,
+        )
+        .unwrap();
+        snapshot.grounded = false;
+        assert!(snapshot.valid(&rules));
+        guest.player.pitch = 0.25;
+        for (turn, expected) in [(95_f32, 60.), (-30., -30.)] {
+            guest.player.yaw = turn.to_radians();
+            snapshot.apply(
+                &battle,
+                &rules,
+                true,
+                &mut guest.player,
+                &mut guest.soldier,
+                &mut guest.vitality,
+                &mut guest.inventory,
+                &mut guest.sprint,
+                &mut guest.mobility,
+                &mut guest.feedback,
+            );
+            assert!((guest.player.yaw.to_degrees() - expected).abs() < 0.001);
+            assert_eq!(guest.player.pitch, 0.25);
+        }
+    }
+
+    #[test]
+    fn snapshots_require_unique_ids_in_the_human_and_bot_ranges() {
+        use crate::multiplayer::rules::Mode;
+
+        let mut rules = MatchRules::new(Mode::TeamDeathmatch, &[]);
         let bot = players::FIRST_BOT;
         let reserved = u32::from(MAX_PLAYERS);
         for id in [0, bot, reserved, u32::MAX] {

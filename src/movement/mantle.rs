@@ -8,6 +8,7 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
+use std::f32::consts::{FRAC_PI_3, PI, TAU};
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Mantle {
@@ -21,6 +22,7 @@ impl Mantle {
     pub(crate) fn valid(self) -> bool {
         self.start.is_finite()
             && self.top.is_finite()
+            && self.start.xz() != self.top.xz()
             && (0.1..=2.).contains(&self.seconds)
             && (0.0..=self.seconds).contains(&self.elapsed)
     }
@@ -146,6 +148,22 @@ fn clear(
 }
 
 impl Mobility {
+    /// Measure from the fixed climb axis, even during the vertical part of
+    /// the pull-up. Measuring from last frame's view lets repeated turns
+    /// rotate the player all the way around.
+    pub(crate) fn view_yaw(&self, requested: f32) -> f32 {
+        let Some(climb) = self.mantle else {
+            return requested;
+        };
+        let direction = climb.top - climb.start;
+        let heading = (-direction.x).atan2(-direction.z);
+        let delta = (requested - heading + PI).rem_euclid(TAU) - PI;
+        if delta.abs() <= FRAC_PI_3 {
+            return requested;
+        }
+        (heading + FRAC_PI_3.copysign(delta) + PI).rem_euclid(TAU) - PI
+    }
+
     pub(crate) fn advance_mantle(
         &mut self,
         player: &mut Player,
@@ -175,4 +193,30 @@ impl Mobility {
             player.velocity = (next - here) / dt;
         }
     }
+}
+
+#[test]
+fn mantle_yaw_uses_the_fixed_climb_axis_across_wrap_and_releases_immediately() {
+    let mut mobility = Mobility::default();
+    let direction = Quat::from_rotation_y(170_f32.to_radians()) * Vec3::NEG_Z;
+    let mut climb = Mantle {
+        start: Vec3::ZERO,
+        top: direction + Vec3::Y * 1.3,
+        elapsed: 0.,
+        seconds: 0.8,
+    };
+    assert!(climb.valid());
+    for elapsed in [0., 0.3, 0.79] {
+        climb.elapsed = elapsed;
+        mobility.mantle = Some(climb);
+        for (requested, expected) in [(-170_f32, -170.), (-90., -130.), (50., 110.)] {
+            let limited = mobility.view_yaw(requested.to_radians());
+            assert!((limited.to_degrees() - expected).abs() < 0.001);
+            assert!((mobility.view_yaw(limited) - limited).abs() < 1e-5);
+        }
+    }
+    mobility.mantle = None;
+    assert_eq!(mobility.view_yaw(-1.), -1.);
+    climb.top = Vec3::Y;
+    assert!(!climb.valid());
 }

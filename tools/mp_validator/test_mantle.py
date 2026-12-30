@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from mantle import LEDGES, _jump, _measure
+from mantle import LEDGES, _jump, _measure, _reach, _view_limits
 from runner import main
 
 
@@ -100,6 +100,59 @@ class MantleTests(unittest.TestCase):
         del start["mantling"]
         with self.assertRaisesRegex(AssertionError, "mantle telemetry"):
             _jump(game, 7, "high", ledge)
+
+    def test_turns_are_relative_to_the_climb_even_when_yaw_wraps(self):
+        ledge = LEDGES["mp_nuketown_2020"]["high"]
+        position, yaw, rise = ledge
+        for fault in (None, "uncapped", "ratchet", "late_release", "pitch"):
+            with self.subTest(fault=fault):
+                rows = []
+                for tick, degrees in ((0, 0), (1, 0), (2, 60), (6, 60), (7, 20), (8, -60),
+                                      (33, -60), (34, -60), (35, -110)):
+                    if (tick, fault) in ((2, "uncapped"), (6, "ratchet")):
+                        degrees = 110
+                    if tick == 35 and fault == "late_release":
+                        degrees = -60
+                    x, y, z = position
+                    pitch = .18 if degrees > 0 else -.22
+                    row = dict(id=7, position=[x, y + rise if tick >= 34 else y, z],
+                               yaw=math.remainder(yaw + math.radians(degrees), math.tau),
+                               pitch=0. if fault == "pitch" else pitch,
+                               grounded=tick == 0 or tick >= 34, mantling=0 < tick < 34)
+                    rows.append(dict(players=[row], tick=tick))
+                game = Mock()
+                game.step.side_effect = rows
+                if fault:
+                    with self.assertRaises(AssertionError):
+                        _view_limits(game, 7, ledge, 33)
+                else:
+                    _view_limits(game, 7, ledge, 33)
+                    self.assertEqual([c.args[0] for c in game.step.call_args_list],
+                                     [65, 1, 1, 4, 1, 1, 25, 1, 1])
+                    game.place.assert_called_once()
+                game.save.assert_called_once()
+
+    def test_reach_and_direction_need_an_actual_ordinary_jump_outside_the_limit(self):
+        (x, y, z), _, rise = LEDGES["mp_raid"]["high"]
+        for wrong in (None, "inside", "outside", "reverse"):
+            rows = []
+            for case, delta in (("inside", .05), ("outside", .12), ("reverse", 0.)):
+                climb = (case == "inside") != (case == wrong)
+                for tick in (0, 1, 66):
+                    pos = [x, y + rise if climb and tick == 66 else y, z + delta]
+                    row = dict(id=7, position=pos, yaw=0., pitch=0., grounded=tick != 1,
+                               mantling=tick == 1 and climb)
+                    rows.append(dict(players=[row], tick=tick))
+            game = Mock()
+            game.step.side_effect = rows
+            with self.subTest(wrong=wrong):
+                if wrong:
+                    with self.assertRaises(AssertionError):
+                        _reach(game, 7)
+                else:
+                    _reach(game, 7)
+                    self.assertEqual([c.kwargs["movement"][1] for c in game.control.call_args_list
+                                      if c.kwargs.get("jump")], [1., 1., -1.])
 
     def test_high_ledge_rejects_teleports_wrong_direction_airborne_finish_and_frozen_camera(self):
         ledge = LEDGES["mp_raid"]["high"]

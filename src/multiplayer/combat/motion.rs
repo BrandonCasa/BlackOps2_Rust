@@ -102,7 +102,7 @@ pub fn step_player(
 ) -> (Option<Landing>, Option<MovementCue>) {
     let dt = delta.as_secs_f32();
     let m = &tuning.mobility;
-    player.yaw = input.yaw;
+    player.yaw = mobility.view_yaw(input.yaw);
     player.pitch = input.pitch;
     mobility.step_adjustment = 0.;
     mobility.recover(dt, &mut player.velocity, m);
