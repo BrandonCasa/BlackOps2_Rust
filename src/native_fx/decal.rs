@@ -40,8 +40,8 @@ impl Projection {
         if facing < 0. || facing * facing < cross.length_squared() * 0.25 {
             return Polygon::default();
         }
-        let mut polygon = [ClipVertex::default(); 14];
-        let mut scratch = polygon;
+        let mut polygon = &mut [ClipVertex::default(); 14];
+        let mut scratch = &mut [ClipVertex::default(); 14];
         for i in 0..3 {
             polygon[i] = ClipVertex {
                 position: triangle[i].position,
@@ -51,15 +51,18 @@ impl Projection {
         let mut count = 3;
         for axis in self.axes {
             for normal in [axis, -axis] {
-                count = clip_plane(
+                let Some(clipped) = clip_plane(
                     &polygon[..count],
-                    &mut scratch,
+                    scratch,
                     normal,
                     normal.dot(self.origin) - self.radius,
-                );
-                if count == 0 {
+                ) else {
+                    continue;
+                };
+                if clipped == 0 {
                     return Polygon::default();
                 }
+                count = clipped;
                 std::mem::swap(&mut polygon, &mut scratch);
             }
         }
@@ -99,12 +102,13 @@ impl Projection {
     }
 }
 
+// None keeps the input polygon in place. Only a cut needs the second buffer.
 fn clip_plane(
     input: &[ClipVertex],
     output: &mut [ClipVertex; 14],
     normal: Vec3,
     distance: f32,
-) -> usize {
+) -> Option<usize> {
     let mut distances = [0.; 14];
     let mut sides = [0; 14];
     let mut counts = [0; 3];
@@ -121,11 +125,10 @@ fn clip_plane(
         counts[sides[i]] += 1;
     }
     if counts[0] == 0 {
-        return 0;
+        return Some(0);
     }
     if counts[1] == 0 {
-        output[..input.len()].copy_from_slice(input);
-        return input.len();
+        return None;
     }
     let mut count = 0;
     for i in 0..input.len() {
@@ -143,7 +146,7 @@ fn clip_plane(
             count += 1;
         }
     }
-    count
+    Some(count)
 }
 
 pub(crate) struct Receiver {
@@ -280,8 +283,11 @@ pub(super) fn spawn_world(
     let world_normal = pose.rotation * Vec3::X;
     let world_tangent =
         Quat::from_axis_angle(world_normal, rotation) * (pose.rotation * Vec3::NEG_Z);
+    // A fan of N vertices adds N - 2 triangles. This cap also bounds the
+    // vertex count at 765, even when every polygon is a separate triangle.
+    const MAX_TRIANGLES: usize = 255;
     let mut total_triangles = 0;
-    let mut total_vertices = 0;
+    let mut truncated = false;
     commands.entity(owner).insert(Color {
         value: color.map(|value| value.clamp(0., 255.) as u8),
         fade_seconds,
@@ -331,9 +337,11 @@ pub(super) fn spawn_world(
                 if polygon.len() < 3 {
                     continue;
                 }
-                if total_triangles + polygon.len() - 2 > 255 || total_vertices + polygon.len() > 765
-                {
-                    warn!("Original world decal fragment capacity reached for {name}");
+                if total_triangles + polygon.len() - 2 > MAX_TRIANGLES {
+                    if !truncated {
+                        warn!("World decal fragment capacity reached for {name}");
+                        truncated = true;
+                    }
                     break;
                 }
                 let base = (vertices.len() / 44) as u16;
@@ -343,11 +351,13 @@ pub(super) fn spawn_world(
                     }
                 }
                 total_triangles += polygon.len() - 2;
-                total_vertices += polygon.len();
                 for &vertex in polygon {
                     minimum = minimum.min(vertex.position);
                     maximum = maximum.max(vertex.position);
                     projection.vertex(vertex, &mut vertices);
+                }
+                if total_triangles == MAX_TRIANGLES {
+                    break;
                 }
             }
             if indices.is_empty() {
@@ -394,6 +404,9 @@ pub(super) fn spawn_world(
                 },
                 Name::new(name.to_owned()),
             ));
+            if total_triangles == MAX_TRIANGLES {
+                return;
+            }
         }
     }
 }
@@ -414,5 +427,46 @@ pub(super) fn fade(
                 target.0 = value;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipping_keeps_interpolated_attributes_through_successive_planes() {
+        let projection = Projection {
+            origin: Vec3::ZERO,
+            axes: Vec3::AXES,
+            radius: 2.,
+        };
+        let triangle = |size| {
+            [Vec2::ZERO, Vec2::Y * size, Vec2::X * size].map(|uv| Vertex {
+                position: Vec3::new(0., uv.x, uv.y),
+                lightmap: uv,
+                normal: Vec3::X,
+            })
+        };
+        let small = projection.clip(triangle(1.));
+        assert_eq!(small.count, 3);
+        let clipped = projection.clip(triangle(6.));
+        assert_eq!(clipped.count, 4);
+        for vertex in &clipped.vertices[..clipped.count] {
+            assert!(vertex.lightmap.abs_diff_eq(vertex.position.yz(), 1e-5));
+            assert!(vertex.normal.abs_diff_eq(Vec3::X, 1e-5));
+        }
+        for corner in [Vec2::ZERO, Vec2::X * 2., Vec2::Y * 2., Vec2::splat(2.)] {
+            assert!(
+                clipped.vertices[..clipped.count]
+                    .iter()
+                    .any(|v| v.lightmap.abs_diff_eq(corner, 1e-5))
+            );
+        }
+        let mut outside = triangle(1.);
+        for v in &mut outside {
+            v.position.x = 5.;
+        }
+        assert_eq!(projection.clip(outside).count, 0);
     }
 }
