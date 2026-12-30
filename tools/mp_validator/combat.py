@@ -86,12 +86,22 @@ def test_combat(game):
     standing = command(m, a, 1.1)
     assert standing["grounded"] and standing["health"] == initial["health"]
     crouched = command(m, a, .5, crouch=True)
+    # Reverse midway through the asymmetric prone curve. Sampling just the
+    # endpoints misses a camera jump that lasts a single physics tick.
+    descending = command(m, a, .3, prone=True)
+    reversing = command(m, a, 1 / m.hz, crouch=True)
+    eye_step = abs(reversing["eye_height"] - descending["eye_height"])
+    assert descending["eye_height"] < crouched["eye_height"] and eye_step < .1, (
+        descending, reversing)
+    recovered = command(m, a, .5, crouch=True)
+    assert abs(recovered["eye_height"] - crouched["eye_height"]) < .001, recovered
     prone = command(m, a, .8, prone=True)
     assert crouched["crouched"] and not crouched["prone"]
     assert prone["prone"] and prone["height"] < crouched["height"] < standing["height"], prone
     raised = command(m, a, .8, jump=True)
     assert not raised["crouched"] and not raised["prone"] and raised["grounded"], raised
-    game.save("mobility", {"walk": walk, "sprint": run, "jump": jumping, "prone": prone})
+    game.save("mobility", {"walk": walk, "sprint": run, "jump": jumping, "prone": prone,
+                           "prone_reversal_m": eye_step})
 
     # Team protection and a single partially damaging body shot.
     pose(m, a)

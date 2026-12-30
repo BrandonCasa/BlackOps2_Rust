@@ -92,6 +92,7 @@ impl StanceTuning {
 struct EyeTransition {
     kind: usize,
     elapsed: f32,
+    offset_per_percent: f32,
 }
 
 impl EyeTransition {
@@ -130,11 +131,28 @@ impl StanceEye {
         dt: f32,
         tuning: &StanceTuning,
     ) -> f32 {
-        let canonical = target == standing || target == crouch || target == prone;
-        if !canonical {
+        let canonical = |height| height == standing || height == crouch || height == prone;
+        if !canonical(target) || (self.transition.is_none() && !canonical(eye)) {
+            // A downed eye sits between authored poses. Move to the next
+            // pose at the same bounded rate in either direction, then
+            // resume the ordinary curve if another stage remains.
             self.transition = None;
-            return eye + (target - eye).clamp(-tuning.other_speed * dt, tuning.other_speed * dt);
+            let end = if (target == standing && eye < crouch) || (target == prone && eye > crouch) {
+                crouch
+            } else {
+                target
+            };
+            let step = tuning.other_speed * dt;
+            return eye + (end - eye).clamp(-step, step);
         }
+        let height = |kind, percent| {
+            let factor = tuning.sample(kind, percent);
+            if kind < 2 {
+                crouch + (standing - crouch) * factor
+            } else {
+                prone + (crouch - prone) * factor
+            }
+        };
         if let Some(mut phase) = self.transition {
             let downward = phase.kind == 0 || phase.kind == 2;
             let end = match phase.kind {
@@ -143,20 +161,18 @@ impl StanceEye {
                 _ => prone,
             };
             if (downward && target > end) || (!downward && target < end) {
-                let percent = phase.percent(tuning);
+                // The prone curves are asymmetric. Fade out their height
+                // difference over the remaining time when reversing.
+                let remaining = phase.percent(tuning);
                 phase.kind ^= 1;
-                phase.elapsed = tuning.seconds[phase.kind] * (100. - percent) * 0.01;
+                phase.elapsed = tuning.seconds[phase.kind] * (100. - remaining) * 0.01;
+                phase.offset_per_percent =
+                    (eye - height(phase.kind, 100. - remaining)) / remaining.max(1.);
             }
             phase.elapsed += dt;
             let percent = phase.percent(tuning);
-            let factor = tuning.sample(phase.kind, percent);
-            let value = if phase.kind < 2 {
-                crouch + (standing - crouch) * factor
-            } else {
-                prone + (crouch - prone) * factor
-            };
             self.transition = (percent < 100.).then_some(phase);
-            return value;
+            return height(phase.kind, percent) + phase.offset_per_percent * (100. - percent);
         }
         if eye == target {
             return eye;
@@ -168,7 +184,11 @@ impl StanceEye {
         } else {
             1
         };
-        self.transition = Some(EyeTransition { kind, elapsed: 0. });
+        self.transition = Some(EyeTransition {
+            kind,
+            elapsed: 0.,
+            offset_per_percent: 0.,
+        });
         eye
     }
 }
@@ -269,5 +289,58 @@ fn camera_curves_allow_overshoot_but_require_ordered_times() {
     for invalid in [vec![], vec![[0., 1.], [0., 0.]], vec![[20., 0.], [10., 1.]]] {
         stance.curves[0] = invalid;
         assert!(stance.validate().is_err());
+    }
+}
+
+#[test]
+fn reversing_prone_or_reviving_continues_from_the_current_eye_height() {
+    let game = &crate::test_support::GAME;
+    let tuning = &game.tuning;
+    let curve = &tuning.mobility.stance;
+    let crouch = tuning.crouch_eye;
+    let prone = tuning.mobility.prone_eye;
+    let dt = 1. / 60.;
+    let step = |state: &mut StanceEye, eye, target| {
+        state.update(eye, target, tuning.eye_height, crouch, prone, dt, curve)
+    };
+    for (from, to, kind) in [(crouch, prone, 2), (prone, crouch, 3)] {
+        let mut state = StanceEye::default();
+        let mut eye = step(&mut state, from, to);
+        for tick in 0..(curve.seconds[kind] / dt).round() as usize {
+            let mut reverse = StanceEye {
+                transition: state.transition,
+            };
+            let next = step(&mut reverse, eye, from);
+            assert!(
+                (next - eye).abs() <= curve.other_speed * dt,
+                "{eye} -> {next}"
+            );
+            eye = step(&mut state, eye, to);
+            if kind == 3 && tick == 0 {
+                assert!(eye < prone, "the authored rise starts with a dip");
+            }
+        }
+        assert_eq!(eye, to);
+        assert!(state.transition.is_none());
+    }
+    let downed = game.solo_revive.downed_eye;
+    for (stand_ticks, target) in [(0, crouch), (0, prone), (1, prone), (0, tuning.eye_height)] {
+        let mut state = StanceEye::default();
+        let mut eye = downed;
+        for tick in 0..60 {
+            let goal = if tick < stand_ticks {
+                tuning.eye_height
+            } else {
+                target
+            };
+            let next = step(&mut state, eye, goal);
+            assert!(
+                (next - eye).abs() <= curve.other_speed * dt + f32::EPSILON,
+                "{eye} -> {next}"
+            );
+            assert!((eye.min(goal)..=eye.max(goal)).contains(&next));
+            eye = next;
+        }
+        assert_eq!(eye, target);
     }
 }
