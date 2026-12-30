@@ -15,7 +15,7 @@ use crate::{
         MatchConfig,
         arsenal::Loadout,
         network::{Client, Event, InputBuffer, MAX_PLAYERS, Server, valid_pose},
-        rules::{MatchRules, valid_streaks},
+        rules::{MatchRules, Phase, valid_streaks},
     },
     player::{Player, PreviousEye},
     weapons::{WeaponInventory, WeaponPlayback, WeaponSignal},
@@ -182,8 +182,8 @@ pub(super) fn send_frame(
     devices: Query<(Entity, &Device)>,
     shots: Query<(Entity, &Projectile)>,
 ) {
-    if rules.phase == crate::multiplayer::rules::Phase::Finished {
-        server.close_admission();
+    let just_finished = rules.phase == Phase::Finished && server.close_admission();
+    if just_finished {
         for (slot, peer) in peers.slots.iter().enumerate() {
             if peer.as_ref().is_some_and(|peer| peer.entity.is_none()) {
                 server.reject_unspawned(slot as u8);
@@ -196,7 +196,8 @@ pub(super) fn send_frame(
         return;
     }
     pending.extend(events.read().cloned());
-    if !battle.tick.is_multiple_of(3) {
+    // The host can leave from the scoreboard before the next regular snapshot.
+    if !just_finished && !battle.tick.is_multiple_of(3) {
         return;
     }
     let mut frame = Frame {
@@ -370,8 +371,16 @@ pub(super) fn receive_frame(
         Has<LocalPlayer>,
     )>,
 ) {
-    let Some(slot) = client.slot() else { return };
-    let incoming = client.snapshot::<Frame>().filter(|frame| {
+    let (slot, incoming) = if let Some(slot) = client.slot() {
+        (slot, client.snapshot::<Frame>())
+    } else if let Some((slot, frame)) = client.take_disconnected_snapshot::<Frame>()
+        && frame.rules.phase == Phase::Finished
+    {
+        (slot, Some(frame))
+    } else {
+        return;
+    };
+    let incoming = incoming.filter(|frame| {
         frame.tick > *last_tick
             && frame.rules.mode == rules.mode
             && frame.rules.round > 0
@@ -492,6 +501,91 @@ pub(super) fn receive_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_on_the_winning_tick_delivers_the_guest_result_once() {
+        use crate::multiplayer::{
+            network::tests::{listen_with_guest, wait_until},
+            rules::{KillCause, Mode},
+        };
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (server, mut client) = listen_with_guest();
+        let mut host = World::new();
+        host.insert_resource(server);
+        host.init_resource::<Peers>();
+        host.init_resource::<KillFeed>();
+        host.init_resource::<Messages<Effect>>();
+        let battle = Battle {
+            tuning: default(),
+            headless: false,
+            tick: 1,
+        };
+        let mut rules = MatchRules::new(Mode::TeamDeathmatch, &[]);
+        rules.settings.score_limit = 1;
+        for (id, name) in [(0, "Host"), (1, "Guest")] {
+            assert!(rules.join(id, id as u8));
+            let entity = host
+                .spawn(Pawn::new(
+                    &battle,
+                    id,
+                    name.into(),
+                    id as u8,
+                    Vec3::ZERO,
+                    0.,
+                    Loadout::default(),
+                    false,
+                ))
+                .id();
+            if id == 1 {
+                host.resource_mut::<Peers>().slots[id as usize] = Some(Peer {
+                    name: name.into(),
+                    entity: Some(entity),
+                    ..default()
+                });
+            }
+        }
+        host.insert_resource(battle);
+        host.insert_resource(rules);
+        let mut publish = Schedule::default();
+        publish.add_systems(send_frame);
+        publish.run(&mut host);
+        host.resource_mut::<Battle>().tick = 2;
+        assert!(
+            host.resource_mut::<MatchRules>()
+                .kill(Some(1), 0, Vec3::ZERO, KillCause::Gun)
+        );
+        publish.run(&mut host);
+        drop(host);
+
+        // Simulate multiple render polls with no intervening fixed update.
+        wait_until(|| {
+            client.poll();
+            client.error().is_some()
+        });
+        assert!(client.has_disconnected_snapshot());
+        assert!(client.slot().is_none());
+        assert!(!client.send(&()));
+        let mut guest = World::new();
+        guest.insert_resource(client);
+        guest.insert_resource(Battle {
+            tuning: default(),
+            headless: false,
+            tick: 0,
+        });
+        guest.insert_resource(MatchRules::new(Mode::TeamDeathmatch, &[]));
+        guest.init_resource::<KillFeed>();
+        guest.init_resource::<Messages<Effect>>();
+        guest.init_resource::<ReplicaProps>();
+        guest.run_system_once(receive_frame).unwrap();
+        assert!(!guest.resource::<Client>().has_disconnected_snapshot());
+        let me = guest
+            .query_filtered::<&Soldier, With<LocalPlayer>>()
+            .single(&guest)
+            .unwrap();
+        assert_eq!(me.id, 1);
+        crate::multiplayer::menu::assert_guest_scoreboard(&mut guest);
+    }
 
     #[test]
     fn snapshots_require_unique_ids_in_the_human_and_bot_ranges() {

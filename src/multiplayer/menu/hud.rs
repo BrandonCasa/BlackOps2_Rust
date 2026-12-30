@@ -27,6 +27,41 @@ const FRIEND: Color = Color::srgb(0.31, 0.87, 1.);
 const ENEMY: Color = Color::srgb(1., 0.32, 0.15);
 const MUTED: Color = Color::srgb(0.87, 0.93, 0.98);
 
+#[cfg(test)]
+pub(in crate::multiplayer) fn assert_guest_scoreboard(world: &mut World) {
+    use crate::multiplayer::Launch;
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("profile.json");
+    world.insert_resource(Menu::new(
+        folder.path().into(),
+        true,
+        false,
+        Some(path.clone()),
+    ));
+    world.insert_resource(LevelReady);
+    world.init_resource::<Time<Virtual>>();
+    world.init_resource::<ButtonInput<KeyCode>>();
+    world.init_resource::<Messages<Launch>>();
+    let mut update = Schedule::default();
+    update.add_systems((super::disconnect, scoreboard::finish));
+    update.run(world);
+    update.run(world);
+    assert!(world.resource::<Messages<Launch>>().is_empty());
+    let profile = super::PlayerFile::read(&path).unwrap().profile;
+    assert_eq!(profile.xp, 100);
+    let stats = profile.career();
+    assert_eq!((stats.matches, stats.wins, stats.kills), (1, 1, 1));
+
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Enter);
+    update.run(world);
+    let mut launches = world.resource_mut::<Messages<Launch>>();
+    assert_eq!(launches.len(), 1);
+    assert!(matches!(launches.drain().next(), Some(Launch::Menu)));
+}
+
 fn text_shadow() -> TextShadow {
     TextShadow {
         offset: Vec2::splat(1.),

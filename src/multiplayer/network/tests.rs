@@ -41,6 +41,22 @@ pub fn connect(server: &mut Server, name: &str, password: &str) -> Client {
     client
 }
 
+pub fn listen_with_guest() -> (Server, Client) {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    server.reserve_host();
+    let mut client = connect(&mut server, "Guest", "");
+    assert_eq!(client.slot(), Some(1));
+    // Consume the join and initial ping before testing immediate shutdown.
+    assert!(client.send(&()));
+    wait_until(|| {
+        server.poll();
+        server
+            .drain::<()>()
+            .any(|event| matches!(event, Event::Input { .. }))
+    });
+    (server, client)
+}
+
 #[test]
 fn dedicated_authority_routes_each_input_and_replicates_one_snapshot_to_all_peers() {
     let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
@@ -167,8 +183,8 @@ fn finished_matches_stop_listing_and_reject_late_joiners() {
     assert_eq!(server.drain::<()>().count(), 2);
     let mut pending = connect(&mut server, "Loading", "");
     assert_eq!(pending.slot(), Some(2));
-    server.close_admission();
-    server.close_admission();
+    assert!(server.close_admission());
+    assert!(!server.close_admission());
     server.reject_unspawned(1);
     wait_until(|| {
         pending.poll();
@@ -187,8 +203,7 @@ fn finished_matches_stop_listing_and_reject_late_joiners() {
 
 #[test]
 fn server_shutdown_clears_session_and_prevents_stale_sends() {
-    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
-    let mut client = connect(&mut server, "Player", "");
+    let (mut server, mut client) = listen_with_guest();
     assert!(server.broadcast(&1234));
     drop(server);
     wait_until(|| {
@@ -199,6 +214,10 @@ fn server_shutdown_clears_session_and_prevents_stale_sends() {
     assert!(client.slot().is_none());
     assert!(!client.send(&1));
     assert!(client.snapshot::<u32>().is_none());
+    assert!(client.has_disconnected_snapshot());
+    assert!(client.take_disconnected_snapshot::<String>().is_none());
+    assert!(!client.has_disconnected_snapshot());
+    assert!(client.take_disconnected_snapshot::<u32>().is_none());
 }
 
 #[test]

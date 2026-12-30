@@ -24,6 +24,50 @@ fn choose(menu: &mut Menu, label: &str) -> Option<Launch> {
 }
 
 #[test]
+fn a_paused_client_never_waits_for_a_fixed_tick_to_disconnect() {
+    use crate::multiplayer::{
+        LevelReady,
+        network::tests::{listen_with_guest, wait_until},
+    };
+    use bevy::ecs::system::RunSystemOnce;
+
+    let (mut server, mut client) = listen_with_guest();
+    assert!(server.broadcast(&42));
+    drop(server);
+    wait_until(|| {
+        client.poll();
+        client.error().is_some()
+    });
+    let mut world = World::new();
+    world.init_resource::<Messages<Launch>>();
+    world.init_resource::<Time<Virtual>>();
+    world.insert_resource(rules::MatchRules::new(rules::Mode::TeamDeathmatch, &[]));
+    world.insert_resource(client);
+    let leaves = |world: &mut World| {
+        world.run_system_once(disconnect).unwrap();
+        matches!(
+            world.resource_mut::<Messages<Launch>>().drain().next(),
+            Some(Launch::Disconnected(_))
+        )
+    };
+    assert!(leaves(&mut world)); // Still loading.
+    world.insert_resource(LevelReady);
+    assert!(!leaves(&mut world)); // Waiting for the next simulation tick.
+    world.resource_mut::<Time<Virtual>>().pause();
+    assert!(leaves(&mut world));
+    world.resource_mut::<Time<Virtual>>().unpause();
+    assert!(
+        world
+            .resource_mut::<network::Client>()
+            .take_disconnected_snapshot::<String>()
+            .is_none()
+    );
+    assert!(leaves(&mut world)); // Invalid packet during an active match.
+    world.resource_mut::<rules::MatchRules>().phase = rules::Phase::Finished;
+    assert!(leaves(&mut world)); // No local player to show on the scoreboard.
+}
+
+#[test]
 fn a_search_can_become_an_advertised_lobby_with_the_same_mode() {
     let mut menu = menu();
     for choice in [

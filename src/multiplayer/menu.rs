@@ -9,7 +9,9 @@ mod tests;
 mod view;
 
 use super::{
-    AssetRoot, CampaignInstalled, Launch, LaunchError, MatchConfig, arsenal, arsenal::Loadout,
+    AssetRoot, CampaignInstalled, Launch, LaunchError, MatchConfig, arsenal,
+    arsenal::Loadout,
+    combat::{LocalPlayer, Soldier},
     maps, network, rules,
 };
 use crate::input::{Setting, SettingsMenu};
@@ -23,6 +25,8 @@ use bevy::{
     window::{CursorOptions, PrimaryWindow},
 };
 use classes::Slot;
+#[cfg(test)]
+pub(super) use hud::assert_guest_scoreboard;
 use lobby::{Field, LobbyState, MatchOption};
 use profile::PlayerFile;
 use serde::{Deserialize, Serialize};
@@ -704,10 +708,27 @@ impl Plugin for MatchUiPlugin {
 
 fn disconnect(
     client: Option<Res<network::Client>>,
+    level: Option<Res<super::LevelReady>>,
+    time: Res<Time<Virtual>>,
+    rules: Res<rules::MatchRules>,
+    local: Query<&Soldier, With<LocalPlayer>>,
     mut notified: Local<bool>,
     mut launch: MessageWriter<Launch>,
 ) {
-    if !*notified && let Some(reason) = client.as_deref().and_then(network::Client::error) {
+    if !*notified
+        && let Some(client) = client
+        && let Some(reason) = client.error()
+    {
+        // Wait for a pending fixed tick, then let the guest leave a completed
+        // scoreboard with Enter even if the host has already left.
+        let scoreboard = rules.phase == rules::Phase::Finished
+            && local.single().is_ok_and(|me| rules.player(me.id).is_some());
+        if level.is_some()
+            && !time.is_paused()
+            && (client.has_disconnected_snapshot() || scoreboard)
+        {
+            return;
+        }
         *notified = true;
         launch.write(Launch::Disconnected(format!("Disconnected. {reason}")));
     }

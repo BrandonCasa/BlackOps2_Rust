@@ -28,6 +28,7 @@ pub struct Client {
     identity: Option<Identity>,
     welcome: Option<Welcome>,
     snapshot: Vec<u8>,
+    disconnected_snapshot: Option<(u8, Vec<u8>)>,
     inputs: Encoder,
     error: Option<String>,
     ping_ms: u32,
@@ -52,6 +53,7 @@ impl Client {
             identity: Some(Identity { name, key }),
             welcome: None,
             snapshot: Vec::new(),
+            disconnected_snapshot: None,
             inputs: Encoder::default(),
             error: None,
             ping_ms: 0,
@@ -75,12 +77,36 @@ impl Client {
         self.ping_ms
     }
 
-    fn fail(&mut self, error: impl ToString) {
+    fn fail(&mut self, error: io::Error) {
+        // A complete match result can arrive in the same poll as the host's FIN.
+        // Keep it separate from the closed session and never expose a partial packet.
+        if matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::NotConnected
+        ) && !self.snapshot.is_empty()
+            && let Some(welcome) = &self.welcome
+            && !welcome.lobby.zombies
+        {
+            self.disconnected_snapshot = Some((welcome.slot, std::mem::take(&mut self.snapshot)));
+        }
         self.error = Some(error.to_string());
         self.channel = None;
         self.identity = None;
         self.welcome = None;
         self.snapshot = Vec::new();
+    }
+
+    pub(crate) fn has_disconnected_snapshot(&self) -> bool {
+        self.disconnected_snapshot.is_some()
+    }
+
+    pub(crate) fn take_disconnected_snapshot<S: DeserializeOwned>(&mut self) -> Option<(u8, S)> {
+        let (slot, bytes) = self.disconnected_snapshot.take()?;
+        Some((slot, serde_json::from_slice(&bytes).ok()?))
     }
 
     fn receive(&mut self) -> io::Result<()> {
@@ -196,7 +222,7 @@ impl Client {
         match decoded {
             Ok(value) => Some(value),
             Err(_) => {
-                self.fail("Incompatible game state");
+                self.fail(invalid("Incompatible game state"));
                 None
             }
         }

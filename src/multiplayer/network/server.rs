@@ -120,10 +120,11 @@ impl Server {
     }
 
     /// Keep playing clients connected for the scoreboard, but stop discovery
-    /// and cancel any joins the simulation has not consumed yet.
-    pub fn close_admission(&mut self) {
+    /// and cancel any joins the simulation has not consumed yet. Returns true
+    /// only on the transition to closed.
+    pub fn close_admission(&mut self) -> bool {
         if self.closed {
-            return;
+            return false;
         }
         self.closed = true;
         self.discovery = None;
@@ -137,6 +138,7 @@ impl Server {
                 self.end_pending(index);
             }
         }
+        true
     }
 
     pub fn reject_unspawned(&mut self, slot: u8) {
