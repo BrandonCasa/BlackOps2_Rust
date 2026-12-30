@@ -425,6 +425,21 @@ fn reload_remaining(remaining: f32, dt: f32) -> f32 {
     }
 }
 
+// Carry fractional time only between consecutive shots. Round off residual
+// nanoseconds so a click on the exact ready tick is accepted by either hand.
+fn advance_cooldown(remaining: &mut f32, dt: f32) -> f32 {
+    if *remaining == 0. {
+        return 0.;
+    }
+    let overrun = dt - *remaining;
+    *remaining = if *remaining <= dt + 1e-6 {
+        0.
+    } else {
+        -overrun
+    };
+    overrun.max(0.)
+}
+
 impl WeaponInventory {
     pub(crate) fn jump_spread(&mut self) {
         self.spread_amount = (self.spread_amount + 64. / 255.).min(1.);
@@ -844,12 +859,7 @@ impl WeaponInventory {
             .zip(magazines.into_iter().zip(definitions))
             .zip(triggers)
         {
-            let overrun = if hand.cooldown > 0. {
-                (dt - hand.cooldown).max(0.)
-            } else {
-                0.
-            };
-            hand.cooldown = (hand.cooldown - dt).max(0.);
+            let overrun = advance_cooldown(&mut hand.cooldown, dt);
             if let Some(shot) = &mut hand.shot {
                 shot.elapsed += dt;
             }
@@ -1109,16 +1119,7 @@ impl WeaponInventory {
             shot.elapsed += dt;
         }
         let was_cooling = self.cooldown > 0.;
-        let mut fire_overrun = if was_cooling {
-            (dt - self.cooldown).max(0.)
-        } else {
-            0.
-        };
-        self.cooldown = if self.cooldown <= dt + 0.000001 {
-            0.
-        } else {
-            self.cooldown - dt
-        };
+        let mut fire_overrun = advance_cooldown(&mut self.cooldown, dt);
         if was_cooling
             && self.cooldown == 0.
             && self.burst == 0

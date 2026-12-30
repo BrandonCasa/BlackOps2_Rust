@@ -276,6 +276,40 @@ fn ammo_updates_keep_both_magazines_and_only_refill_missing_reserve() {
 }
 
 #[test]
+fn dual_triggers_fire_on_the_first_ready_tick() {
+    let right = weapon("weapon.fivesevendw_zm");
+    let left = weapon(&right.dual_weapon.as_ref().unwrap().0);
+    let mut weapons = [right.clone(), left.clone()];
+    for gun in &mut weapons {
+        gun.mechanics.fire = FirePattern::Semi;
+        gun.mechanics.intro_fire_shots = 0;
+        gun.fire_interval = 0.1;
+    }
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(&weapons[0]).unwrap();
+    let press = WeaponIntent {
+        pressed: true,
+        secondary_pressed: true,
+        ..default()
+    };
+    let dt = 1. / 60.;
+    for tick in 0..=12 {
+        let intent = if tick % 3 == 0 { press } else { default() };
+        let shots = inventory.tick(dt, intent, &weapons);
+        if tick % 6 == 0 {
+            assert!(
+                matches!(shots.as_slice(),
+                    [WeaponEmission::Shot(a), WeaponEmission::Shot(b)] if a == &right.id && b == &left.id
+                ),
+                "tick {tick}"
+            );
+        } else {
+            assert!(shots.is_empty(), "premature shot on tick {tick}");
+        }
+    }
+}
+
+#[test]
 fn dual_reload_waits_only_for_the_hand_still_firing() {
     let weapons = definitions();
     let right = weapon("weapon.fivesevendw_zm");
