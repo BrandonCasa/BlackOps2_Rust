@@ -11,7 +11,7 @@ mod presentation;
 mod replication;
 mod streaks;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use super::{
     LevelReady,

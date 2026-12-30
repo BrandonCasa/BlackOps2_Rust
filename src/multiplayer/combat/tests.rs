@@ -24,7 +24,7 @@ fn level() -> Level {
     .unwrap()
 }
 
-fn fixture() -> (App, [Entity; 2]) {
+pub(in crate::multiplayer) fn fixture() -> (App, [Entity; 2]) {
     let mut app = App::new();
     app.add_message::<AssetEvent<Mesh>>()
         .init_resource::<Assets<Mesh>>()

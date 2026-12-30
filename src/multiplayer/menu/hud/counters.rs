@@ -120,6 +120,91 @@ impl Counter {
 }
 
 #[test]
+fn paused_match_draws_scores_and_ammo_when_the_digit_strip_arrives_late() {
+    use super::{
+        ControlSettings, KillFeed, LevelReady, LocalPlayer, MatchConfig, MatchRules, Menu,
+        MenuFont, Soldier, Vitality, WeaponInventory,
+    };
+    use crate::{
+        input::GameInput,
+        multiplayer::{Launch, Level, combat::tests::fixture, menu::InputBlocked},
+    };
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    let (mut battle, [me, _]) = fixture();
+    let battle = battle.world_mut();
+    let pawn = battle
+        .entity_mut(me)
+        .take::<(Soldier, WeaponInventory, Vitality)>()
+        .unwrap();
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .insert_resource(battle.remove_resource::<Level>().unwrap())
+        .insert_resource(battle.remove_resource::<MatchRules>().unwrap())
+        .insert_resource(LevelReady)
+        .insert_resource(Menu::new(default(), true, false, None))
+        .insert_resource(MenuFont(default()))
+        .init_resource::<MatchConfig>()
+        .init_resource::<ControlSettings>()
+        .init_resource::<InputBlocked>()
+        .init_resource::<GameInput>()
+        .init_resource::<KillFeed>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<UiScale>()
+        .add_message::<Launch>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            50,
+        )));
+    super::install(&mut app);
+    let local = app.world_mut().spawn((LocalPlayer, pawn)).id();
+    app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let mut rows = world.query::<(&Counter, Option<&Children>)>();
+    assert_eq!(rows.iter(world).count(), 4);
+    assert!(rows.iter(world).all(|(_, slots)| slots.is_none()));
+    let strip = rows.iter(world).next().unwrap().0.strip.id();
+    let mut image = Image::default();
+    image.texture_descriptor.size.width = 1120;
+    image.texture_descriptor.size.height = 160;
+    world
+        .resource_mut::<Assets<Image>>()
+        .insert(strip, image)
+        .unwrap();
+    for expected in [["0", "0", "40", "120"], ["9", "14", "0", "0"]] {
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.resource::<Time<Virtual>>().delta(), Duration::ZERO);
+        for (counter, slots) in rows.iter(world) {
+            let index = match counter.kind {
+                Kind::Ours => 0,
+                Kind::Rival => 1,
+                Kind::Magazine => 2,
+                Kind::Reserve => 3,
+            };
+            let mut digits = String::new();
+            for slot in slots.unwrap().iter() {
+                if world.get::<Node>(slot).unwrap().display != Display::None {
+                    let rect = world.get::<ImageNode>(slot).unwrap().rect.unwrap();
+                    digits.push(char::from(b'0' + (rect.min.x / 112.) as u8));
+                }
+            }
+            assert_eq!(digits, expected[index]);
+        }
+        world.resource_mut::<MatchRules>().scores[..2].copy_from_slice(&[9, 14]);
+        let gun = world.get::<Soldier>(local).unwrap().weapons[0].clone();
+        world
+            .get_mut::<WeaponInventory>(local)
+            .unwrap()
+            .set_ammo(&gun, 0, None, 0)
+            .unwrap();
+    }
+}
+
+#[test]
 fn magazine_reuses_digits_through_empty_weapon_swap_and_reload() {
     use bevy::ecs::world::CommandQueue;
     let mut world = World::new();

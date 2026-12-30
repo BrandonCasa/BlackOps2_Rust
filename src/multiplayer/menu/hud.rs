@@ -20,7 +20,7 @@ use crate::{
     },
     weapons::{WeaponAction, WeaponInventory},
 };
-use bevy::{prelude::*, time::common_conditions::on_timer};
+use bevy::{prelude::*, time::common_conditions::on_real_timer};
 use std::time::Duration;
 
 const FRIEND: Color = Color::srgb(0.31, 0.87, 1.);
@@ -285,7 +285,8 @@ pub(super) fn install(app: &mut App) {
             Update,
             (
                 feedback,
-                readouts.run_if(on_timer(Duration::from_millis(50))),
+                // The numeral strip may finish loading after simulation time stops.
+                readouts.run_if(on_real_timer(Duration::from_millis(50))),
                 (scoreboard::finish, scoreboard::update).chain(),
             )
                 .run_if(resource_exists::<LevelReady>),
