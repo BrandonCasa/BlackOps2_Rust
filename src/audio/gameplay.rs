@@ -4,10 +4,13 @@ use crate::{
     environment::triggers::{ListenerContacts, SoundSensor, scan_listener},
     gameplay::{GameStep, Session},
     life::{LifeState, Vitality},
+    maps::MapId,
     origins::EnemyAnimation,
     player::Player,
 };
 use avian3d::prelude::*;
+
+mod score;
 
 #[derive(Default)]
 struct ActionClock {
@@ -163,12 +166,15 @@ pub(super) fn install(app: &mut App) {
     app.init_resource::<VocalChoke>()
         .add_observer(bind_actor_joints);
     app.init_resource::<TriggerAudio>()
+        .init_resource::<score::MapScore>()
         .add_observer(trigger_sound)
         .add_systems(OnEnter(GameState::StartingSession), reset_trigger_audio)
         .add_systems(
             FixedUpdate,
-            trigger_audio
+            (score::update, trigger_audio)
+                .chain()
                 .after(scan_listener)
+                .before(world)
                 .run_if(in_state(GameState::Playing)),
         );
     app.init_resource::<AudioState>().add_systems(
@@ -257,10 +263,7 @@ struct TriggerAudio {
     background: String,
     background_until: f32,
     background_poll: BTreeMap<Entity, f32>,
-    background_sample: f32,
-    background_selected: String,
-    background_pending: Option<f32>,
-    background_sound: Option<Entity>,
+    score: ScoreLoop,
     maelstrom_until: f32,
     maelstrom_poll: f32,
     maelstrom_sound: Option<Entity>,
@@ -269,9 +272,191 @@ struct TriggerAudio {
     stinger: Option<(Entity, f32)>,
 }
 
-fn reset_trigger_audio(mut state: ResMut<TriggerAudio>) {
+fn reset_trigger_audio(mut state: ResMut<TriggerAudio>, mut score: ResMut<score::MapScore>) {
     *state = TriggerAudio::default();
-    state.background = "mus_underscore_default".into();
+    *score = score::MapScore::default();
+}
+
+fn map_underscore(map: MapId, room: &str) -> &'static str {
+    match map {
+        MapId::Origins => "mus_underscore_default",
+        MapId::TranZit => "mus_transit_underscore",
+        MapId::DieRise => "mus_highrise_underscore",
+        MapId::Buried if room.starts_with("buried_mansion_") => "mus_underscore_hauntedhouse",
+        MapId::Buried => "mus_underscore_underground",
+    }
+}
+
+const FIRE_SALE: &str = "mus_fire_sale";
+
+fn playable(audio: &AudioDefinition, alias: &str) -> bool {
+    audio.aliases.get(alias).is_some_and(|entry| {
+        entry
+            .native
+            .iter()
+            .any(|n| n.channel == Channel::Music && n.sound_index.is_some())
+    })
+}
+
+fn score_alias<'a>(
+    audio: &AudioDefinition,
+    background: &'a str,
+    fire_sale: bool,
+    exclusive: bool,
+) -> Option<&'a str> {
+    if exclusive {
+        return None;
+    }
+    if fire_sale && playable(audio, FIRE_SALE) {
+        return Some(FIRE_SALE);
+    }
+    (background != "null" && playable(audio, background)).then_some(background)
+}
+
+#[derive(Default)]
+struct ScoreLoop {
+    alias: String,
+    sample: f32,
+    pending: Option<f32>,
+    sound: Option<Entity>,
+}
+
+impl ScoreLoop {
+    fn update(
+        &mut self,
+        commands: &mut Commands,
+        now: f32,
+        wanted: Option<&str>,
+        exists: impl Fn(Entity) -> bool,
+    ) {
+        let alias = wanted.unwrap_or_default();
+        let sale = alias == FIRE_SALE || self.alias == FIRE_SALE;
+        // Keep the existing two-second location polling and handoff. An
+        // exclusive song or pickup must also cancel a pending start.
+        if alias != self.alias && (now >= self.sample || sale || alias.is_empty()) {
+            if let Some(old) = self.sound.take() {
+                if self.alias == FIRE_SALE {
+                    commands.entity(old).try_despawn();
+                } else {
+                    fade_out(commands, old, 2.);
+                }
+            }
+            alias.clone_into(&mut self.alias);
+            self.pending = wanted.map(|_| if alias == FIRE_SALE { now } else { now + 2. });
+            self.sample = now + 2.;
+        } else if now >= self.sample {
+            self.sample = now + 2.;
+            if self.sound.is_some_and(|id| !exists(id)) {
+                // A denied or stolen voice may be retried on the next poll,
+                // without continuously re-requesting a missing decoder.
+                self.sound = None;
+                self.pending = Some(now);
+            }
+        }
+        if self.pending.is_some_and(|at| now >= at) {
+            self.pending = None;
+            self.sound = Some(fade_in_loop(
+                commands,
+                &self.alias,
+                SoundSource::World(Vec3::ZERO),
+                if self.alias == FIRE_SALE { 0. } else { 2. },
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod score_tests {
+    use super::*;
+
+    fn step(
+        world: &mut World,
+        score: &mut ScoreLoop,
+        now: f32,
+        alias: Option<&str>,
+    ) -> Option<Entity> {
+        let alive = score
+            .sound
+            .is_some_and(|entity| world.get_entity(entity).is_ok());
+        score.update(&mut world.commands(), now, alias, |_| alive);
+        world.flush();
+        score.sound
+    }
+
+    #[test]
+    fn map_scores_follow_mansion_rooms_and_skip_missing_bindings() {
+        assert_eq!(map_underscore(MapId::Origins, ""), "mus_underscore_default");
+        assert_eq!(map_underscore(MapId::TranZit, ""), "mus_transit_underscore");
+        assert_eq!(
+            map_underscore(MapId::DieRise, ""),
+            "mus_highrise_underscore"
+        );
+        assert_eq!(
+            map_underscore(MapId::Buried, "buried_mansion_main"),
+            "mus_underscore_hauntedhouse"
+        );
+        let base = map_underscore(MapId::Buried, "buried_streets");
+        assert_eq!(base, "mus_underscore_underground");
+        let mut audio = AudioDefinition::default();
+        assert_eq!(score_alias(&audio, base, true, false), None);
+        let catalog = &crate::test_support::AUDIO.audio.aliases;
+        audio
+            .aliases
+            .insert(base.into(), catalog["mus_underscore_default"].clone());
+        assert_eq!(score_alias(&audio, base, true, false), Some(base));
+        audio
+            .aliases
+            .insert(FIRE_SALE.into(), catalog["mus_underscore_null"].clone());
+        assert_eq!(score_alias(&audio, base, true, false), Some(base));
+        audio
+            .aliases
+            .insert(FIRE_SALE.into(), catalog[FIRE_SALE].clone());
+        assert_eq!(score_alias(&audio, base, true, false), Some(FIRE_SALE));
+        assert_eq!(score_alias(&audio, base, false, false), Some(base));
+        assert_eq!(score_alias(&audio, base, true, true), None);
+        assert_eq!(score_alias(&audio, "null", false, false), None);
+    }
+
+    #[test]
+    fn exclusive_cue_cancels_pending_music_and_stolen_loop_retries_on_poll() {
+        let mut world = World::new();
+        let mut score = ScoreLoop::default();
+        let base = Some("mus_highrise_underscore");
+        assert!(step(&mut world, &mut score, 0., base).is_none());
+        assert!(step(&mut world, &mut score, 1., None).is_none());
+        assert!(step(&mut world, &mut score, 3., None).is_none());
+        assert!(step(&mut world, &mut score, 5., base).is_none());
+        let voice = step(&mut world, &mut score, 7., base).unwrap();
+        assert!(world.get::<SoundRequest>(voice).unwrap().looping);
+        assert_eq!(step(&mut world, &mut score, 8., base), Some(voice));
+        world.despawn(voice);
+        let replacement = step(&mut world, &mut score, 9., base).unwrap();
+        assert_ne!(voice, replacement);
+        step(&mut world, &mut score, 9.1, None);
+        assert!(world.get_entity(replacement).is_err());
+    }
+
+    #[test]
+    fn sale_interrupts_background_and_stops_on_expiry_before_return() {
+        let mut world = World::new();
+        let mut score = ScoreLoop::default();
+        let base = Some("mus_transit_underscore");
+        step(&mut world, &mut score, 0., base);
+        let sale = step(&mut world, &mut score, 0.5, Some(FIRE_SALE)).unwrap();
+        assert_eq!(world.get::<SoundRequest>(sale).unwrap().alias, FIRE_SALE);
+        assert!(world.get::<SoundFade>(sale).is_none());
+        assert_eq!(
+            step(&mut world, &mut score, 20., Some(FIRE_SALE)),
+            Some(sale)
+        );
+        assert!(step(&mut world, &mut score, 29., base).is_none());
+        assert!(world.get_entity(sale).is_err());
+        let resumed = step(&mut world, &mut score, 31., base).unwrap();
+        assert_eq!(
+            world.get::<SoundRequest>(resumed).unwrap().alias,
+            base.unwrap()
+        );
+    }
 }
 
 fn trigger_sound(
@@ -357,6 +542,11 @@ fn trigger_audio(
     time: Res<Time<Fixed>>,
     mut state: ResMut<TriggerAudio>,
     mut music: ResMut<MusicOverride>,
+    game: Res<GameDefinition>,
+    map_score: Res<score::MapScore>,
+    generators: Res<crate::generators::Generators>,
+    weather: Res<crate::environment::weather::Weather>,
+    exists: Query<()>,
     quest: Res<crate::quests::MainQuest>,
     contacts: Res<ListenerContacts>,
     players: Query<Entity, With<Player>>,
@@ -369,12 +559,12 @@ fn trigger_audio(
     state.clock += time.delta_secs();
     let now = state.clock;
     if let Some((entity, until)) = state.stinger
-        && now >= until
+        && (now >= until || !exists.contains(entity))
     {
         if music.0 == Some(entity) {
             music.0 = None;
         }
-        if now >= until + 0.05 {
+        if now >= until + 0.05 || !exists.contains(entity) {
             commands.entity(entity).try_despawn();
             state.stinger = None;
         }
@@ -468,30 +658,21 @@ fn trigger_audio(
             }
         }
     }
-    if now >= state.background_until {
-        "mus_underscore_default".clone_into(&mut state.background);
-    }
-    if now >= state.background_sample {
-        state.background_sample = now + 2.;
-        if state.background_selected != state.background {
-            state.background_selected = state.background.clone();
-            if let Some(entity) = state.background_sound.take() {
-                fade_out(&mut commands, entity, 2.);
-            }
-            state.background_pending = Some(now + 2.);
-        }
-    }
-    if state.background_pending.is_some_and(|until| now >= until) {
-        state.background_pending = None;
-        if state.background_selected != "null" {
-            state.background_sound = Some(fade_in_loop(
-                &mut commands,
-                &state.background_selected,
-                SoundSource::World(Vec3::ZERO),
-                2.,
-            ));
-        }
-    }
+    let state = &mut *state;
+    let background = if now >= state.background_until {
+        map_underscore(game.map, &weather.ambient_room)
+    } else {
+        &state.background
+    };
+    let wanted = score_alias(
+        &game.audio,
+        background,
+        map_score.sale_active(),
+        music.0.is_some() || generators.raid_active,
+    );
+    state
+        .score
+        .update(&mut commands, now, wanted, |id| exists.contains(id));
 }
 fn actions(
     mut commands: Commands,
@@ -972,10 +1153,11 @@ fn world(
     portals: Res<crate::portals::Portals>,
     targets: Query<(Entity, &crate::portals::Target)>,
     exists: Query<Entity>,
-    (time, generators, music): (
+    (time, generators, music, score): (
         Res<Time<Fixed>>,
         Res<crate::generators::Generators>,
         Res<MusicOverride>,
+        Res<score::MapScore>,
     ),
     session_id: Res<crate::session::SessionId>,
     mut started: MessageReader<crate::rounds::RoundStarted>,
@@ -1147,7 +1329,7 @@ fn world(
             && state.round != event.round;
     }
     if round_started {
-        if !state.raid {
+        if !state.raid && !score.ghost_round() {
             emit(
                 &mut commands,
                 "mus_zombie_round_start",
@@ -1156,7 +1338,8 @@ fn world(
         }
         state.round = session.round;
     }
-    if session.intermission.is_some() && !state.intermission && !state.raid {
+    if session.intermission.is_some() && !state.intermission && !state.raid && !score.ghost_round()
+    {
         emit(
             &mut commands,
             "mus_zombie_round_over",
@@ -1302,7 +1485,11 @@ fn world(
         }
         let keep = wanted.contains_key(key) && exists.contains(*e);
         if !keep && exists.contains(*e) {
-            commands.entity(*e).try_despawn();
+            if key == "raid.music" {
+                fade_out(&mut commands, *e, 2.);
+            } else {
+                commands.entity(*e).try_despawn();
+            }
         }
         keep
     });

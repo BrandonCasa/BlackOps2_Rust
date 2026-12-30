@@ -440,6 +440,7 @@ fn presentation(
     ghosts: Query<&Transform, With<Ghost>>,
 ) {
     let dt = time.delta_secs();
+    vision.ghost_round = raid.active;
     mansion.vox -= dt;
     if mansion.vox <= 0.
         && let Some(t) = ghosts.iter().next()

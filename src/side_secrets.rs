@@ -35,6 +35,7 @@ pub struct Secrets {
     latched: bool,
     playing: [bool; 6],
     song: Option<Song>,
+    song_activated: bool,
     map: MapId,
 }
 impl Secrets {
@@ -57,31 +58,26 @@ impl Secrets {
         }
     }
 
-    fn activate(&mut self, target: Target) -> Option<(&'static str, f32)> {
+    fn activate(&mut self, target: Target) -> Option<&'static str> {
         match target {
             Target::Rock(i) => {
                 self.rocks[i] = true;
-                self.rocks.iter().all(|used| *used).then_some((
-                    "mus_zmb_secret_song",
-                    match self.map {
-                        MapId::Origins => 310.,
-                        MapId::DieRise => 190.,
-                        MapId::Buried => 363.,
-                        MapId::TranZit => f32::INFINITY,
-                    },
-                ))
+                self.rocks
+                    .iter()
+                    .all(|used| *used)
+                    .then_some("mus_zmb_secret_song")
             }
             Target::Radio(i) => {
                 self.radios[i] = true;
                 self.radios
                     .iter()
                     .all(|used| *used)
-                    .then_some(("mus_zmb_secret_song_a7x", 352.))
+                    .then_some("mus_zmb_secret_song_a7x")
             }
             Target::Floor(i) => {
                 self.floors[i] = true;
                 (self.floors.iter().filter(|used| **used).count() == 3)
-                    .then_some(("mus_zmb_secret_song_aether", 135.))
+                    .then_some("mus_zmb_secret_song_aether")
             }
             Target::Log(i) => {
                 self.logs[i] = true;
@@ -99,13 +95,19 @@ pub(crate) fn inspect_collectibles(world: &mut World, result: &mut serde_json::V
         return;
     };
     let count = state.rocks.iter().filter(|&&used| used).count();
-    let activated = state.song.as_ref().is_some_and(|song| song.started);
+    let activated = state.song_activated;
     let name = if state.map == MapId::Buried {
         "activate bottle"
     } else {
         "activate teddy bear"
     };
-    result["collectibles"] = json!({"found":count,"activated":activated});
+    let song = state.song.as_ref().map(|s| {
+        json!({
+            "alias":s.alias, "started":s.started, "attempts":s.attempts,
+            "request":s.request.map(Entity::to_bits),
+        })
+    });
+    result["collectibles"] = json!({"found":count,"activated":activated,"song":song});
     if state.map == MapId::TranZit {
         result["tranzit"]["world"]["teddies"] = json!(count);
         result["tranzit"]["world"]["activated"] = json!(activated);
@@ -127,7 +129,7 @@ struct Song {
     delay: f32,
     request: Option<Entity>,
     started: bool,
-    remaining: f32,
+    attempts: u8,
 }
 #[derive(Component)]
 struct RockLoop(Entity);
@@ -152,6 +154,7 @@ impl Plugin for SecretPlugin {
                 FixedUpdate,
                 (
                     rock_loops,
+                    song_playback,
                     tick,
                     (bind_poster, poster)
                         .chain()
@@ -439,7 +442,7 @@ fn interact(
         crate::audio::fade_out(&mut commands, looping.0, 1.);
     }
     focus.accepted += 1;
-    if let Some((alias, seconds)) = state.activate(target) {
+    if let Some(alias) = state.activate(target) {
         state.song = Some(Song {
             alias,
             owner: entity,
@@ -451,7 +454,7 @@ fn interact(
             delay: 1.,
             request: None,
             started: false,
-            remaining: seconds,
+            attempts: 0,
         });
         music.0 = Some(entity);
     }
@@ -481,6 +484,194 @@ fn church_scare_uses_the_aim_toggle_and_requires_a_scope() {
     assert!(!aiming_with_dsr_scope(&input, &inventory));
 }
 
+// These are non-looping voices. Their decoder can start late or finish while
+// the game is paused, so a simulation timer cannot own the reservation.
+fn song_playback(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    mut state: ResMut<Secrets>,
+    mut music: ResMut<crate::audio::MusicOverride>,
+    mut events: MessageReader<crate::audio::PlaybackEvent>,
+    pending: Query<(), With<crate::audio::SoundRequest>>,
+    voices: Query<&crate::audio::SemanticPlayback>,
+    sounds: Query<(Entity, &crate::audio::PlayingSound)>,
+) {
+    use crate::audio::PlaybackStatus;
+    let Some(song) = state.song.as_mut() else {
+        return;
+    };
+    if music.0 != Some(song.owner) {
+        if let Some(request) = song.request {
+            commands.entity(request).try_despawn();
+        }
+        state.song = None;
+        return;
+    }
+    let Some(request) = song.request else {
+        song.delay = (song.delay - time.delta_secs()).max(0.);
+        if song.delay == 0. {
+            song.attempts += 1;
+            song.request = Some(crate::audio::emit(
+                &mut commands,
+                song.alias,
+                crate::audio::SoundSource::World(song.origin),
+            ));
+        }
+        return;
+    };
+    let status = events
+        .read()
+        .filter(|event| event.entity == request)
+        .map(|event| event.status)
+        .last()
+        // FixedUpdate can miss messages across a pause. A queued request or
+        // pending decoder is still alive but has not started its voice.
+        .or_else(|| match voices.get(request) {
+            Ok(voice) => voice.accepted.then_some(PlaybackStatus::Accepted),
+            Err(_) if pending.contains(request) => None,
+            Err(_) => Some(PlaybackStatus::Cancelled),
+        });
+    match status {
+        Some(PlaybackStatus::Accepted) if !song.started => {
+            song.started = true;
+            if song.alias == "mus_zmb_secret_song" {
+                state.song_activated = true;
+            }
+            for (entity, sound) in &sounds {
+                if sound.channel == crate::audio::Channel::Music
+                    && sound.alias.starts_with("mus_zombie_")
+                {
+                    commands.entity(entity).insert(crate::audio::RetiringSound);
+                }
+            }
+        }
+        Some(PlaybackStatus::Rejected) if !song.started && song.attempts < 4 => {
+            song.request = None;
+            song.delay = 0.25;
+        }
+        Some(PlaybackStatus::Completed | PlaybackStatus::Cancelled | PlaybackStatus::Rejected) => {
+            state.song = None;
+            music.0 = None;
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod song_tests {
+    use super::*;
+    use crate::audio::{
+        MusicOverride, PlaybackEvent, PlaybackStatus, SemanticPlayback, SoundRequest,
+    };
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time<Fixed>>()
+            .init_resource::<Secrets>()
+            .init_resource::<MusicOverride>()
+            .add_message::<PlaybackEvent>()
+            .add_systems(Update, song_playback);
+        let world = app.world_mut();
+        world
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(std::time::Duration::from_millis(250));
+        let owner = world.spawn_empty().id();
+        world.resource_mut::<MusicOverride>().0 = Some(owner);
+        {
+            let mut state = world.resource_mut::<Secrets>();
+            state.map = MapId::TranZit;
+            state.rocks = [true, true, false];
+            let alias = state.activate(Target::Rock(2)).unwrap();
+            state.song = Some(Song {
+                alias,
+                owner,
+                origin: Vec3::ZERO,
+                delay: 0.,
+                request: None,
+                started: false,
+                attempts: 0,
+            });
+        }
+        app.update();
+        app
+    }
+
+    fn request(app: &App) -> Entity {
+        app.world()
+            .resource::<Secrets>()
+            .song
+            .as_ref()
+            .unwrap()
+            .request
+            .unwrap()
+    }
+
+    fn finish(app: &mut App, status: PlaybackStatus) {
+        let entity = request(app);
+        app.world_mut().despawn(entity);
+        app.world_mut()
+            .write_message(PlaybackEvent { entity, status });
+        app.update();
+    }
+
+    #[test]
+    fn secret_waits_for_decoder_and_tranzit_releases_music_on_completion() {
+        let mut app = app();
+        let entity = request(&app);
+        app.world_mut()
+            .entity_mut(entity)
+            .remove::<SoundRequest>()
+            .insert(SemanticPlayback::default());
+        app.update();
+        assert!(!app.world().resource::<Secrets>().song_activated);
+        app.world_mut().write_message(PlaybackEvent {
+            entity,
+            status: PlaybackStatus::Accepted,
+        });
+        app.update();
+        assert!(app.world().resource::<Secrets>().song_activated);
+        assert!(app.world().resource::<MusicOverride>().0.is_some());
+        finish(&mut app, PlaybackStatus::Completed);
+        assert!(app.world().resource::<MusicOverride>().0.is_none());
+        assert!(app.world().resource::<Secrets>().song.is_none());
+        assert!(app.world().resource::<Secrets>().song_activated);
+    }
+
+    #[test]
+    fn rejected_song_retries_but_does_not_lock_out_music_forever() {
+        let mut app = app();
+        for attempt in 1..=4 {
+            let previous = request(&app);
+            finish(&mut app, PlaybackStatus::Rejected);
+            assert!(!app.world().resource::<Secrets>().song_activated);
+            if attempt < 4 {
+                assert!(app.world().resource::<MusicOverride>().0.is_some());
+                app.update();
+                assert_ne!(previous, request(&app));
+            }
+        }
+        assert!(app.world().resource::<MusicOverride>().0.is_none());
+        assert!(app.world().resource::<Secrets>().song.is_none());
+    }
+
+    #[test]
+    fn missed_cancellation_and_owner_replacement_do_not_leave_stale_reservations() {
+        let mut lost = app();
+        let request_id = request(&lost);
+        lost.world_mut().despawn(request_id);
+        lost.update();
+        assert!(lost.world().resource::<MusicOverride>().0.is_none());
+
+        let mut replaced = app();
+        let old = request(&replaced);
+        let new = replaced.world_mut().spawn_empty().id();
+        replaced.world_mut().resource_mut::<MusicOverride>().0 = Some(new);
+        replaced.update();
+        assert!(replaced.world().get_entity(old).is_err());
+        assert_eq!(replaced.world().resource::<MusicOverride>().0, Some(new));
+    }
+}
+
 fn tick(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -489,10 +680,8 @@ fn tick(
     zone: Res<crate::access::CurrentZone>,
     input: Res<crate::input::GameInput>,
     mut state: ResMut<Secrets>,
-    mut music: ResMut<crate::audio::MusicOverride>,
     mut events: MessageReader<crate::audio::PlaybackEvent>,
     mut logs: Query<(Entity, &Transform, &mut LogSequence)>,
-    sounds: Query<(Entity, &crate::audio::PlayingSound)>,
     players: Query<(
         Entity,
         &Player,
@@ -528,20 +717,6 @@ fn tick(
                 }
             }
         }
-        if let Some(song) = state.song.as_mut()
-            && song.request == Some(event.entity)
-        {
-            match event.status {
-                PlaybackStatus::Rejected => {
-                    song.request = None;
-                    song.delay = 0.25;
-                }
-                PlaybackStatus::Cancelled => {
-                    song.remaining = 0.;
-                }
-                _ => {}
-            }
-        }
     }
     for (_, pose, mut log) in &mut logs {
         log.retry = (log.retry - dt).max(0.);
@@ -554,37 +729,6 @@ fn tick(
                 alias.clone(),
                 crate::audio::SoundSource::World(pose.translation),
             ));
-        }
-    }
-    if let Some(song) = state.song.as_mut() {
-        song.delay = (song.delay - dt).max(0.);
-        if song.request.is_none() && song.delay == 0. {
-            for (entity, sound) in &sounds {
-                if sound.channel == crate::audio::Channel::Music
-                    && sound.alias.starts_with("mus_zombie_")
-                {
-                    commands.entity(entity).insert(crate::audio::RetiringSound);
-                }
-            }
-            song.request = Some(crate::audio::emit(
-                &mut commands,
-                song.alias,
-                crate::audio::SoundSource::World(song.origin),
-            ));
-            song.started = true;
-        }
-        if song.started {
-            song.remaining = (song.remaining - dt).max(0.);
-        }
-    }
-    if state.song.as_ref().is_some_and(|song| song.remaining == 0.)
-        && let Some(song) = state.song.take()
-    {
-        if let Some(request) = song.request {
-            commands.entity(request).try_despawn();
-        }
-        if music.0 == Some(song.owner) {
-            music.0 = None;
         }
     }
     if state.map != MapId::Origins {

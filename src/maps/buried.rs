@@ -46,6 +46,7 @@ pub(crate) struct BuriedVision {
     pub overheated: bool,
     pub stink: f32,
     pub ghost_lights: bool,
+    pub ghost_round: bool,
 }
 
 // Scr_SightTracePassed (0x645b80) switches the trace mask
