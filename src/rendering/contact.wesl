@@ -6,6 +6,7 @@ struct ContactView {
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var before_transparency: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> view: ContactView;
+@group(0) @binding(3) var visibility_field: texture_2d<f32>;
 
 struct Input {
     @builtin(position) position: vec4<f32>,
@@ -103,7 +104,7 @@ fn grip_contact(r: Receiver, pixels: f32) -> f32 {
             blocked += angular * reach * radial / (1. + 480. * d2);
         }
     }
-    return .78 * (1. - exp(-6.8 * blocked / total));
+    return .80 * (1. - exp(-8.8 * blocked / total));
 }
 
 // March towards the map's light in view space and reproject each step.
@@ -115,8 +116,9 @@ fn sun_contact(r: Receiver) -> f32 {
     if cosine <= 0.02 || view.light.w <= 0.0 { return 0.0; }
     let projected = (light.xy - light.z * r.ray.xy) / r.pitch;
     var shadow = 0.0;
-    for (var i = 1; i <= 5; i++) {
-        let f = f32(i) / 5.0;
+    let steps = select(5, 12, r.weapon);
+    for (var i = 1; i <= steps; i++) {
+        let f = f32(i) / f32(steps);
         let t = r.radius * f * f;
         let ray_z = r.z + t * light.z;
         if ray_z <= 0.0 { break; }
@@ -127,7 +129,7 @@ fn sun_contact(r: Receiver) -> f32 {
         let height = dot(r.normal, separation(r, offset, z));
         let hit = smoothstep(r.bias, r.bias * 3.0, min(height, gap));
         let thickness = 1.0 - smoothstep(0.12, 0.44, gap / r.radius);
-        shadow = max(shadow, hit * thickness * (1.0 - 0.7 * f * f));
+        shadow = max(shadow, hit * thickness * (1.0 - smoothstep(0.25, 1.0, f)));
     }
     return shadow * smoothstep(0.02, 0.4, cosine);
 }
@@ -158,8 +160,9 @@ fn contacts(input: Input, late_pass: bool) -> vec4<f32> {
     if r.weapon {
         let indirect = grip_contact(r, pixels);
         let direct = sun_contact(r);
-        let visibility = max(.22, (1. - indirect) * (1. - .135 * direct));
-        return vec4<f32>(vec3<f32>(sqrt(visibility)), 1.);
+        let visibility = (1. - indirect) * (1. - .135 * direct);
+        let fade = 1. - smoothstep(1.1, 2., r.z);
+        return vec4<f32>(mix(1., visibility, fade), -r.z, dx, dy);
     }
     // The short horizon catches finger/stock and foot/floor contacts even
     // in ambient light. Count each direction only once across both rings.
@@ -174,9 +177,44 @@ fn contacts(input: Input, late_pass: bool) -> vec4<f32> {
     let ambient = occlusion * 0.105;
     let fade = smoothstep(1.5, 4.0, pixels) * (1.0 - smoothstep(18.0, 30.0, r.z));
     let visibility = 1.0 - min(0.42, ambient + 0.2 * sun_contact(r)) * fade;
-    // Native color stores sqrt(linear). The blend preserves destination alpha.
-    return vec4<f32>(vec3<f32>(sqrt(visibility)), 1.0);
+    return vec4<f32>(visibility, r.z, dx, dy);
 }
 
 @fragment fn opaque(input: Input) -> @location(0) vec4<f32> { return contacts(input, false); }
 @fragment fn late(input: Input) -> @location(0) vec4<f32> { return contacts(input, true); }
+
+// Average visibility, never material color. Reject taps that depart from
+// the receiver's tangent plane in either direction. A glove casting onto
+// skin should leave a continuous penumbra without bleeding over the cuff.
+@fragment
+fn resolve(input: Input) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(input.position.xy);
+    let center = textureLoad(visibility_field, p, 0);
+    if center.y == 0.0 { discard; }
+    let z = abs(center.y);
+    let weapon = center.y < 0.0;
+    let sigma = max(0.00085, z * 0.0025);
+    let pixels = clamp(round(0.0017 / fwidth(input.uv.y)), 1.0, 4.0);
+    var visibility = 0.0;
+    var count = 0.0;
+    let radius = select(1, 3, weapon);
+    let size = vec2<i32>(textureDimensions(visibility_field));
+    for (var j = -radius; j <= radius; j++) {
+        for (var i = -radius; i <= radius; i++) {
+            let offset = vec2<i32>(round(vec2<f32>(f32(i), f32(j)) * select(1.0, pixels, weapon)));
+            let q = p + offset;
+            if any(q < vec2<i32>(0)) || any(q >= size) { continue; }
+            let tap = textureLoad(visibility_field, q, 0);
+            if tap.y * center.y <= 0.0 { continue; }
+            let dz = abs(tap.y) - z;
+            let a = dz - dot(center.zw, vec2<f32>(offset));
+            let b = dz - dot(tap.zw, vec2<f32>(offset));
+            let error = min(abs(a), abs(b)) / sigma;
+            let weight = exp2(-f32(i * i + j * j) * 0.32 - error * error);
+            visibility += tap.x * weight;
+            count += weight;
+        }
+    }
+    // Native color stores sqrt(linear). The blend preserves destination alpha.
+    return vec4<f32>(vec3<f32>(sqrt(visibility / count)), 1.0);
+}

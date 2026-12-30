@@ -13,7 +13,7 @@ use bevy::{
         render_asset::RenderAssets,
         render_resource::{binding_types::*, *},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
-        texture::GpuImage,
+        texture::{CachedTexture, GpuImage, TextureCache},
         view::{ExtractedView, ViewDepthStencilTexture},
     },
 };
@@ -98,7 +98,9 @@ impl ContactView {
 
 struct Pipelines {
     layout: BindGroupLayoutDescriptor,
+    resolve_layout: BindGroupLayoutDescriptor,
     draws: [CachedRenderPipelineId; 2],
+    resolve: CachedRenderPipelineId,
 }
 
 impl Pipelines {
@@ -114,7 +116,17 @@ impl Pipelines {
                 ),
             ),
         );
-        let draws = ["opaque", "late"].map(|entry| {
+        let resolve_layout = BindGroupLayoutDescriptor::new(
+            "contact shadow field",
+            &BindGroupLayoutEntries::with_indices(
+                ShaderStages::FRAGMENT,
+                ((
+                    3,
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                ),),
+            ),
+        );
+        let queue = |entry: &'static str, layout: &BindGroupLayoutDescriptor, target| {
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some("local contact shadows".into()),
                 layout: vec![layout.clone()],
@@ -122,24 +134,45 @@ impl Pipelines {
                 fragment: Some(FragmentState {
                     shader: shader.0.clone(),
                     entry_point: Some(entry.into()),
-                    targets: vec![Some(ColorTargetState {
-                        format: NATIVE_COLOR_FORMAT,
-                        blend: Some(BlendState {
-                            color: BlendComponent {
-                                src_factor: BlendFactor::Zero,
-                                dst_factor: BlendFactor::Src,
-                                operation: BlendOperation::Add,
-                            },
-                            alpha: BlendComponent::REPLACE,
-                        }),
-                        write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
-                    })],
+                    targets: vec![Some(target)],
                     ..default()
                 }),
                 ..default()
             })
+        };
+        let draws = ["opaque", "late"].map(|entry| {
+            queue(
+                entry,
+                &layout,
+                ColorTargetState {
+                    format: TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                },
+            )
         });
-        Self { layout, draws }
+        let resolve = queue(
+            "resolve",
+            &resolve_layout,
+            ColorTargetState {
+                format: NATIVE_COLOR_FORMAT,
+                blend: Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::Src,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent::REPLACE,
+                }),
+                write_mask: ColorWrites::RED | ColorWrites::GREEN | ColorWrites::BLUE,
+            },
+        );
+        Self {
+            layout,
+            resolve_layout,
+            draws,
+            resolve,
+        }
     }
 }
 
@@ -150,6 +183,9 @@ pub(super) struct PreparedContacts {
     params: UniformBuffer<ContactView>,
     group: BindGroup,
     draws: [CachedRenderPipelineId; 2],
+    field: CachedTexture,
+    resolve_group: BindGroup,
+    resolve: CachedRenderPipelineId,
 }
 
 fn prepare(
@@ -161,6 +197,7 @@ fn prepare(
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
+    mut textures: ResMut<TextureCache>,
     mut views: Query<
         (
             Entity,
@@ -177,14 +214,20 @@ fn prepare(
 ) {
     let pipelines = pipelines.get_or_insert_with(|| Pipelines::new(&shader, &fullscreen, &cache));
     for (entity, view, scene, camera, size, image, depth, previous) in &mut views {
-        let Some(resolved) = images.get(image.float_z).filter(|_| depth.texture().sample_count() == 1)
+        let Some(resolved) = images
+            .get(image.float_z)
+            .filter(|_| depth.texture().sample_count() == 1)
         else {
             if previous.is_some() {
                 commands.entity(entity).remove::<PreparedContacts>();
             }
             continue;
         };
-        let source = depth.attachment.depth_stencil_views().depth_only_view().unwrap();
+        let source = depth
+            .attachment
+            .depth_stencil_views()
+            .depth_only_view()
+            .unwrap();
         let depths = [source.id(), resolved.texture_view.id()];
         let viewport = Viewport::from_viewport_and_override(camera.viewport.as_ref(), size);
         let camera = ContactView::new(view, scene);
@@ -201,7 +244,31 @@ fn prepare(
         let group = device.create_bind_group(
             "contact shadow inputs",
             &cache.get_bind_group_layout(&pipelines.layout),
-            &BindGroupEntries::sequential((source, &resolved.texture_view, params.binding().unwrap())),
+            &BindGroupEntries::sequential((
+                source,
+                &resolved.texture_view,
+                params.binding().unwrap(),
+            )),
+        );
+        let field = textures.get(
+            &device,
+            TextureDescriptor {
+                label: Some("Contact visibility, signed depth and slope"),
+                size: depth.texture().size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba16Float,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                #[cfg(feature = "renzora")]
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            },
+        );
+        let resolve_group = device.create_bind_group(
+            "contact shadow resolve",
+            &cache.get_bind_group_layout(&pipelines.resolve_layout),
+            &BindGroupEntries::with_indices(((3, &field.default_view),)),
         );
         commands.entity(entity).insert(PreparedContacts {
             depths,
@@ -209,6 +276,9 @@ fn prepare(
             params,
             group,
             draws: pipelines.draws,
+            field,
+            resolve_group,
+            resolve: pipelines.resolve,
         });
     }
 }
@@ -236,23 +306,58 @@ impl PreparedContacts {
             return;
         }
         let index = usize::from(matches!(kind, ContactPass::Late));
-        let Some(pipeline) = cache.get_render_pipeline(self.draws[index]) else {
+        let (Some(pipeline), Some(resolve)) = (
+            cache.get_render_pipeline(self.draws[index]),
+            cache.get_render_pipeline(self.resolve),
+        ) else {
             return;
         };
-        let mut pass = ctx.command_encoder().begin_render_pass(&RenderPassDescriptor {
-            label: Some("contact shadows"),
-            color_attachments: &[Some(color.attachment())],
-            ..default()
-        });
-        if !matches!(kind, ContactPass::Weapon) && let Some(viewport) = &self.viewport {
-            let origin = viewport.physical_position;
-            let size = viewport.physical_size;
-            pass.set_viewport(origin.x as f32, origin.y as f32, size.x as f32, size.y as f32, 0., 1.);
+        let field = RenderPassColorAttachment {
+            view: &self.field.default_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Clear(default()),
+                store: StoreOp::Store,
+            },
+        };
+        for (label, target, pipeline, group) in [
+            ("contact shadow visibility", field, pipeline, &self.group),
+            (
+                "contact shadow resolve",
+                color.attachment(),
+                resolve,
+                &self.resolve_group,
+            ),
+        ] {
+            let mut pass = ctx
+                .command_encoder()
+                .begin_render_pass(&RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(target)],
+                    ..default()
+                });
+            if !matches!(kind, ContactPass::Weapon)
+                && let Some(viewport) = &self.viewport
+            {
+                let origin = viewport.physical_position;
+                let size = viewport.physical_size;
+                pass.set_viewport(
+                    origin.x as f32,
+                    origin.y as f32,
+                    size.x as f32,
+                    size.y as f32,
+                    0.,
+                    1.,
+                );
+            }
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+            #[cfg(feature = "dev-tools")]
+            if std::ptr::eq(group, &self.resolve_group) {
+                pass.on_submitted_work_done(move || diagnostics::completed(kind));
+            }
         }
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
-        pass.draw(0..3, 0..1);
-        #[cfg(feature = "dev-tools")]
-        pass.on_submitted_work_done(move || diagnostics::completed(kind));
     }
 }
