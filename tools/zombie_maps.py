@@ -1,6 +1,7 @@
 """Zone load order for the supported solo Zombies worlds."""
 from pathlib import Path
 
+SHARED = ("code_post_gfx_zm", "common_zm", "patch_zm")
 MAPS = {
     "origins": ("zm_tomb", 4),
     "dierise": ("zm_highrise", 1),
@@ -13,11 +14,10 @@ def zones_for(zone, *, images=False):
     zone = Path(zone)
     name = zone.stem
     dlc = dict(MAPS.values())[name]
-    yield "code_post_gfx_zm"
+    yield SHARED[0]
     if images and dlc:
         yield f"dlc{dlc}_load_zm"
-    yield "common_zm"
-    yield "patch_zm"
+    yield from SHARED[1:]
     yield name
     if name == "zm_transit":
         # The preallocation zones contain no scenery. Each district supplies

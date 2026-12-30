@@ -9,6 +9,38 @@ from pathlib import Path
 from native_model_inputs import local_translations
 
 
+def actor_rig(specs):
+    from cod.characters import build_anim_rig
+
+    rig = build_anim_rig(specs)
+    rig["skins"][0]["name"] = "actor"
+    return rig
+
+
+def clip_data(rig, clips, model):
+    """Build and correct a GLB in memory, sharing only the read-only skeleton across clips."""
+    from cod.animations import TRANSLATION_BY_ASSET_TYPE, clip_to_gltf
+
+    document = rig.copy()
+    binary = bytearray()
+    problems = []
+    by_type = {}
+    for name, clip in sorted(clips.items()):
+        if clip.asset_type not in TRANSLATION_BY_ASSET_TYPE:
+            problems.append(f"{name}: asset type {clip.asset_type}, translations read as offsets (unverified)")
+        written, unmatched = clip_to_gltf(document, binary, clip)
+        if not written:
+            problems.append(f"{name} drives no joint of the actor skeleton")
+            continue
+        if unmatched > len(clip.bones) // 2:
+            problems.append(f"{name}: {unmatched} of {len(clip.bones)} bones not in the skeleton")
+        by_type.setdefault(clip.asset_type, []).append(document["animations"][-1])
+    document["buffers"] = [{"byteLength": len(binary)}]
+    for kind, animations in by_type.items():
+        correct_translations({**document, "animations": animations}, binary, model, kind)
+    return document, binary, problems
+
+
 def correct_translations(gltf, binary, model, asset_type):
     from cod.animations import OFFSET_BONES, TRANSLATION_BY_ASSET_TYPE
 
@@ -48,11 +80,13 @@ def correct_translations(gltf, binary, model, asset_type):
             start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
             stride = view.get("byteStride", 12)
             assert sampler.get("interpolation", "LINEAR") in ("LINEAR", "STEP"), "Unexpected source translation interpolation"
+            dx, dy, dz = offset
             for key in range(accessor["count"]):
                 at = start + key * stride
-                values = [value + delta for value, delta in zip(struct.unpack_from("<3f", binary, at), offset, strict=True)]
-                assert all(math.isfinite(value) for value in values), f"Nonfinite source translation: {name}"
-                struct.pack_into("<3f", binary, at, *values)
+                x, y, z = struct.unpack_from("<3f", binary, at)
+                x, y, z = x + dx, y + dy, z + dz
+                assert math.isfinite(x) and math.isfinite(y) and math.isfinite(z), f"Nonfinite source translation: {name}"
+                struct.pack_into("<3f", binary, at, x, y, z)
             for bound in ("min", "max"):
                 if bound in accessor:
                     accessor[bound] = [value + delta for value, delta in zip(accessor[bound], offset, strict=True)]

@@ -44,8 +44,8 @@ def export(game, output):
         walk = backends.for_fastfile(str(path)).walk(str(path))
         walk.check()
         walks.append(walk)
-    images, _, _ = _sources(walks)
-    selected = {entry["name"]: entry for entry in images if entry["name"] in ART}
+    images, _, _ = _sources(walks, names=ART)
+    selected = {entry["name"]: entry for entry in images}
     missing = ART - selected.keys()
     if missing:
         raise ValueError(f"Missing multiplayer menu art in {zone}: {', '.join(sorted(missing))}")

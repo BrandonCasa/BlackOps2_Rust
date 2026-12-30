@@ -21,6 +21,25 @@ def row(cls="script_model", name="", position="0 0 0", **values):
 
 
 class MultiplayerMap(unittest.TestCase):
+    def test_worker_reuses_only_shared_layers_from_same_installation(self):
+        from mp_maps import SHARED, layers, shared_layers
+
+        walked = []
+
+        def read(path):
+            walked.append(path)
+            return path
+
+        backend = SimpleNamespace(walk=read)
+        sdk = SimpleNamespace(backends=SimpleNamespace(for_fastfile=lambda path: backend))
+        self.addCleanup(shared_layers.cache_clear)
+        with patch.dict("sys.modules", {"scripts.cod": sdk}):
+            for folder, name in (("game", "mp_raid"), ("game", "mp_carrier"), ("other", "mp_raid")):
+                zone = Path(folder) / (name + ".ff")
+                shared = [str(zone.with_name(layer + ".ff")) for layer in SHARED]
+                self.assertEqual(list(layers(zone, name)), [*shared, name])
+        self.assertEqual(len(walked), 2 * len(SHARED))
+
     def test_water_uses_its_technique_family_and_preserves_sparse_slots(self):
         from mp_maps import water_techniques
 

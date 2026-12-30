@@ -1,7 +1,7 @@
 """Package source animation channels for the shared Bevy scene animation system."""
 
 from collections import defaultdict
-from native_animation_inputs import correct_translations
+from native_animation_inputs import actor_rig, clip_data
 from mp_arsenal_models import pieces
 
 
@@ -57,20 +57,14 @@ def skeleton(names, paths, source, cache):
 
 
 def write_group(destination, raw, models, paths, source, cache):
-    from cod.actors import write_clip_glb
-    from cod.gltf import read_glb, write_glb
+    from cod.gltf import write_glb
 
     specs, defaults = skeleton(models, paths, source, cache)
-    write_clip_glb(str(destination), specs, raw)
-    scene, data = read_glb(str(destination))
+    scene, data, _ = clip_data(actor_rig(specs), raw, defaults)
     exported = scene.get("animations", [])
     found = {animation["name"] for animation in exported}
     if missing := raw.keys() - found:
         raise ValueError(f"{destination.stem}: no matching joints for {sorted(missing)}")
-    data = bytearray(data)
-    for kind in {c.asset_type for c in raw.values()}:
-        subset = [a for a in exported if raw[a["name"]].asset_type == kind]
-        correct_translations({**scene, "animations": subset}, data, defaults, kind)
     write_glb(str(destination), scene, data)
     return [a["name"] for a in exported]
 

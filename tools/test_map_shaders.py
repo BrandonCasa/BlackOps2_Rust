@@ -9,7 +9,7 @@ import track_map_shaders as tracking
 import dxbc_to_wesl as dxbc
 import export_fx_shaders
 from map_shaders import (
-    MapPort, materials, module, named, native_families, technique_name,
+    MapPort, export, materials, module, named, native_families, technique_name,
     texture_bindings, validate, vertex_fields,
 )
 
@@ -170,7 +170,7 @@ class ShaderInputs(unittest.TestCase):
         with patch("map_shaders.MapPort", side_effect=[vs, ps]), patch(
             "map_shaders.texture_bindings", return_value=("", ["lightmapSamplerSecondary"])
         ):
-            return module(family, {"vs": {}, "ps": {}}, "", False, "")
+            return module(family, {"vs": {}, "ps": {}}, "", False)
 
     def test_geometric_normal_only_interpolated_for_fallback(self):
         mapped, layout = self.translate_without_vertex_fog("wpc_cod7water_pool", mapped=True)
@@ -388,6 +388,51 @@ class ShaderCatalog(unittest.TestCase):
         context = patch.multiple(tracking, SOURCES=self.sources, CATALOGS=self.gameplay)
         context.start()
         self.addCleanup(context.stop)
+
+    def test_shared_translation_preserves_reports_and_rechecks_bindings_and_overlays(self):
+        from test_dxbc_to_wesl import shader
+
+        oat = self.library.parent / "oat"
+        common = oat / "shared"
+        cache = oat / "cache"
+        tracking.write(common / "techsets/demo.techset", '"lit": example;')
+        tracking.write(common / "techniques/example.tech",
+                       'vertexShader 4.0 "demo"\npixelShader 4.0 "demo"\nimage = material.colorMap;')
+        (common / "shader_bin").mkdir()
+        for stage in ("vs", "ps"):
+            (common / f"shader_bin/{stage}_demo.cso").write_bytes(shader())
+        assembly = {
+            "vs": "// Input signature:\n// POSITION 0 xyzw 0 NONE float\n// Output signature:\n"
+                  "// SV_Position 0 xyzw 0 POS float\nvs_4_0\nmov o0, v0.xyzw\n",
+            "ps": "// image texture float 2d t0 1\n// Input signature:\n// Output signature:\nps_4_0\nret\n",
+        }
+
+        def export_level(level, textures):
+            assets, report = self.library / level, self.reports / level
+            tracking.write(assets / "materials/example.json", json.dumps({
+                "techniqueSet": "demo", "cameraRegion": "litOpaque", "textures": textures,
+            }))
+            tracking.write(assets / "world.json", json.dumps({
+                "baseName": level, "surfaces": [{"materialFile": "materials/example.json"}], "modelGeometry": {},
+            }))
+            self.assertEqual(export(assets, oat, report, ["shared", level], cache), 1)
+            return {
+                path.relative_to(root): path.read_bytes()
+                for root in (assets, report) for path in root.rglob("*")
+                if path.is_file() and path.name != "world.json"
+            }
+
+        valid = [{"name": "colorMap"}]
+        with patch("map_shaders.disassemble", side_effect=lambda p: assembly[p.name[:2]]) as disassemble:
+            self.assertEqual(export_level("mp_first", valid), export_level("mp_second", valid))
+            with self.assertRaisesRegex(ValueError, "Invalid binding"):
+                export_level("mp_missing", [])
+            self.assertEqual(disassemble.call_count, 2)
+            override = oat / "mp_patch/shader_bin/ps_demo.cso"
+            override.parent.mkdir(parents=True)
+            override.write_bytes(b"invalid")
+            with self.assertRaisesRegex(ValueError, "Cannot translate demo"):
+                export_level("mp_patch", valid)
 
     def stage(self, level, family, body):
         assets, report = self.library / level, self.reports / level

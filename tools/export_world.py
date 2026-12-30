@@ -3,6 +3,7 @@ import json
 import shutil
 import sys
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from PIL import Image
 
@@ -39,10 +40,17 @@ bounddrop = {name for name in used if material_file_stem(name) in drop}
 textures = work_root / "images"
 wanted = surface_images(mapped, bounddrop, boundstates)
 textures.mkdir(parents=True, exist_ok=True)
-for name in sorted(wanted):
+
+
+def convert_texture(name):
     source = assets / "images" / (name.replace("*", "_") + ".dds")
     with Image.open(source) as image:
         image.save(textures / (name + ".png"))
+
+
+workers = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+with ThreadPoolExecutor(workers) as pool:
+    list(pool.map(convert_texture, sorted(wanted)))
 print(f"Staged {len(wanted)} world textures", flush=True)
 shell.export_shell(str(manifest_path), str(assets / "world.glb"), str(assets / "decals.glb"), str(textures), mapped, bounddecal, bounddrop, boundstates, placements, lightmap_uv=None)
 subprocess.run(["node", str(Path(__file__).with_name("compact_world.mjs")),

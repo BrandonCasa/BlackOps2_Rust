@@ -98,6 +98,12 @@ class EntryPoint(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / "target/assets/game.json").is_file())
 
+    def test_invalid_worker_count_stops_before_staging(self):
+        result = self.invoke("-GameplayOnly", "-Jobs", "0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Jobs", result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
     def test_invalid_install_stops_before_downloads(self):
         result = self.invoke()
         self.assertNotEqual(result.returncode, 0)
