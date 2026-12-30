@@ -10,6 +10,7 @@ use crate::{
 use bevy::prelude::*;
 
 #[derive(Component)]
+#[require(Visibility)]
 pub(super) struct PianoKey {
     note: &'static str,
     playing: Option<Playing>,
@@ -403,6 +404,10 @@ mod tests {
                 Transform::IDENTITY,
             ))
             .id();
+        world
+            .entity_mut(fx)
+            .insert((ChildOf(entity), Visibility::Inherited));
+        assert!(world.entity(entity).contains::<InheritedVisibility>());
         world.run_system_once(piano).unwrap();
         assert!(world.get::<PianoKey>(entity).unwrap().playing.is_some());
         world.run_system_once(piano).unwrap();

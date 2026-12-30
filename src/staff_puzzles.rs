@@ -37,9 +37,9 @@ pub struct StaffPuzzles {
     smoke_cleanup: f32,
     corpse_poll: f32,
     torch_cooldown: BTreeMap<u8, f32>,
-    torch_sounds: BTreeMap<u8, (Entity, Entity, Entity)>,
+    torch_sounds: BTreeMap<u8, (Entity, Entity)>,
     floor_fx: Option<GrateFire>,
-    plinths: BTreeMap<usize, (Entity, Entity, Entity)>,
+    plinths: BTreeMap<usize, (Entity, Entity)>,
     plinth_cleanup: f32,
     celebration: f32,
     celebration_next: usize,
@@ -1163,6 +1163,45 @@ fn fire_grate_emits_twelve_bursts_in_six_seconds_and_cleans_up() {
     assert_eq!(world.get::<Children>(next.owner).unwrap().len(), 3);
 }
 
+fn light_torch(commands: &mut Commands, point: Vec3) -> (Entity, Entity) {
+    let owner = commands
+        .spawn((
+            SessionEntity,
+            Transform::from_translation(point),
+            Visibility::Inherited,
+        ))
+        .id();
+    crate::native_fx::attach(
+        commands,
+        "maps/zombie_tomb/fx_tomb_puzzle_fire_torch",
+        owner,
+        Transform::IDENTITY.with_rotation(native_rotation(-90., 0., 0.)),
+    );
+    let sound = crate::audio::emit_loop(
+        commands,
+        "zmb_squest_fire_torch_loop",
+        crate::audio::SoundSource::attached(owner),
+    );
+    crate::audio::emit(
+        commands,
+        "zmb_squest_fire_torch_ignite",
+        crate::audio::SoundSource::World(point),
+    );
+    (owner, sound)
+}
+
+#[test]
+fn torch_owner_propagates_visibility_and_removes_its_flame() {
+    let mut world = World::new();
+    let (owner, _) = light_torch(&mut world.commands(), Vec3::ZERO);
+    world.flush();
+    assert!(world.entity(owner).contains::<InheritedVisibility>());
+    let flame = world.get::<Children>(owner).unwrap()[0];
+    assert!(world.entity(flame).contains::<InheritedVisibility>());
+    world.despawn(owner);
+    assert!(world.get_entity(flame).is_err());
+}
+
 fn fire(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -1267,9 +1306,8 @@ fn fire(
                     && puzzles.torch_cooldown.get(number).copied().unwrap_or(0.) <= 0.
                 {
                     puzzles.torch_cooldown.insert(*number, 2.);
-                    if let Some((owner, fx, sound)) = puzzles.torch_sounds.remove(number) {
+                    if let Some((owner, sound)) = puzzles.torch_sounds.remove(number) {
                         commands.entity(sound).try_despawn();
-                        commands.entity(fx).try_despawn();
                         commands.entity(owner).try_despawn();
                     }
                     puzzles.torch_out.remove(number);
@@ -1394,7 +1432,7 @@ fn fire(
         .collect();
     for number in out {
         puzzles.torch_out.insert(number);
-        if let Some((_, _, sound)) = puzzles.torch_sounds.get(&number) {
+        if let Some((_, sound)) = puzzles.torch_sounds.get(&number) {
             commands.entity(*sound).try_despawn();
         }
         if let Some((_, point)) = source::TORCHES.iter().find(|(n, _)| *n == number) {
@@ -1412,9 +1450,8 @@ fn fire(
         .filter(|n| !puzzles.lit_torches.contains_key(n))
         .collect();
     for number in expired {
-        if let Some((owner, fx, sound)) = puzzles.torch_sounds.remove(&number) {
+        if let Some((owner, sound)) = puzzles.torch_sounds.remove(&number) {
             commands.entity(sound).try_despawn();
-            commands.entity(fx).try_despawn();
             commands.entity(owner).try_despawn();
             puzzles.torch_out.remove(&number);
         }
@@ -1427,29 +1464,9 @@ fn fire(
         .collect();
     for number in newly_lit {
         if let Some((_, point)) = source::TORCHES.iter().find(|(n, _)| *n == number) {
-            let owner = commands
-                .spawn((
-                    SessionEntity,
-                    Transform::from_translation(Vec3::from_array(*point)),
-                ))
-                .id();
-            let fx = crate::native_fx::attach(
-                &mut commands,
-                "maps/zombie_tomb/fx_tomb_puzzle_fire_torch",
-                owner,
-                Transform::IDENTITY.with_rotation(native_rotation(-90., 0., 0.)),
-            );
-            let sound = crate::audio::emit_loop(
-                &mut commands,
-                "zmb_squest_fire_torch_loop",
-                crate::audio::SoundSource::attached(owner),
-            );
-            puzzles.torch_sounds.insert(number, (owner, fx, sound));
-            crate::audio::emit(
-                &mut commands,
-                "zmb_squest_fire_torch_ignite",
-                crate::audio::SoundSource::World(Vec3::from_array(*point)),
-            );
+            puzzles
+                .torch_sounds
+                .insert(number, light_torch(&mut commands, Vec3::from_array(*point)));
         }
     }
     let plinths = [
@@ -1464,34 +1481,16 @@ fn fire(
             && (!puzzles.first[0] || puzzles.plinth_cleanup > 0.)
         {
             let point = Vec3::new(point[0], point[2], -point[1]) * 0.0254;
-            let owner = commands
-                .spawn((SessionEntity, Transform::from_translation(point)))
-                .id();
-            let fx = crate::native_fx::attach(
-                &mut commands,
-                "maps/zombie_tomb/fx_tomb_puzzle_fire_torch",
-                owner,
-                Transform::IDENTITY.with_rotation(native_rotation(-90., 0., 0.)),
-            );
-            let sound = crate::audio::emit_loop(
-                &mut commands,
-                "zmb_squest_fire_torch_loop",
-                crate::audio::SoundSource::attached(owner),
-            );
-            puzzles.plinths.insert(index, (owner, fx, sound));
-            crate::audio::emit(
-                &mut commands,
-                "zmb_squest_fire_torch_ignite",
-                crate::audio::SoundSource::World(point),
-            );
+            puzzles
+                .plinths
+                .insert(index, light_torch(&mut commands, point));
         }
     }
     if puzzles.plinth_cleanup > 0. {
         puzzles.plinth_cleanup = (puzzles.plinth_cleanup - dt).max(0.);
         if puzzles.plinth_cleanup == 0. {
-            for (_, (owner, fx, sound)) in std::mem::take(&mut puzzles.plinths) {
+            for (_, (owner, sound)) in std::mem::take(&mut puzzles.plinths) {
                 commands.entity(sound).try_despawn();
-                commands.entity(fx).try_despawn();
                 commands.entity(owner).try_despawn();
             }
         }

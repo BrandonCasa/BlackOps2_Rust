@@ -196,6 +196,7 @@ struct Disc(usize);
 #[derive(Component)]
 struct StaffModel(usize);
 #[derive(Component)]
+#[require(Visibility)]
 struct ChargerPresentation {
     phase: u8,
     model: Entity,
@@ -772,6 +773,20 @@ fn orbs(
         pose.rotation =
             Quat::from_rotation_y(state.rings[disc.0] as f32 * std::f32::consts::FRAC_PI_2);
     }
+}
+
+#[test]
+fn staff_charger_propagates_visibility_to_its_reveal_glow() {
+    let mut world = World::new();
+    let charger = world.spawn(ChargerPresentation {
+        phase: 0,
+        model: Entity::PLACEHOLDER,
+        pedestal: Transform::IDENTITY,
+        glow: None,
+        sound: None,
+    });
+    assert_eq!(charger.get::<Visibility>(), Some(&Visibility::Inherited));
+    assert!(charger.contains::<InheritedVisibility>());
 }
 
 #[test]

@@ -102,6 +102,7 @@ pub struct SoulCollected {
 }
 
 #[derive(Component)]
+#[require(Visibility)]
 struct SoulTransit {
     delay: f32,
     elapsed: f32,
