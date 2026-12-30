@@ -253,32 +253,21 @@ pub(super) fn resolve(
             direction: -incoming.normalize_or_zero(),
         });
         let attacker = impact.attacker.filter(|source| *source != id);
-        if let Some(source) = attacker {
-            let dealt = before.saturating_sub(health(&life));
-            if let Some((_, total)) = wounds
-                .attackers
-                .iter_mut()
-                .find(|(helper, _)| *helper == source)
-            {
-                *total += dealt;
-            } else {
-                wounds.attackers.push((source, dealt));
-            }
-        }
+        let remaining = health(&life);
         let mut supplies = None;
-        if health(&life) == 0 {
+        if remaining == 0 {
             let position = feet(player, pose);
+            // The accepted lethal hit can end the round or match. Settle its
+            // assists while scoring is still open, before kill changes phase.
+            for (helper, damage) in wounds.attackers.drain(..) {
+                if Some(helper) != attacker
+                    && rules.player(helper).is_some_and(|p| p.team != soldier.team)
+                {
+                    rules.damage_assist(helper, 100 * damage / life.maximum());
+                }
+            }
             if rules.kill(impact.attacker, id, position, impact.cause) {
                 hand.interrupt(&mut commands, &mut soldier, pose.translation);
-                for (helper, damage) in wounds.attackers.drain(..) {
-                    if Some(helper) != attacker
-                        && rules
-                            .player(helper)
-                            .is_some_and(|p| !rules.mode.team_based() || p.team != soldier.team)
-                    {
-                        rules.damage_assist(helper, 100 * damage / life.maximum());
-                    }
-                }
                 soldier.killer = attacker;
                 soldier.respawn = 1.5;
                 soldier.status.remote = None;
@@ -299,6 +288,17 @@ pub(super) fn resolve(
                     supplies = Some(position);
                 }
             }
+        } else if let Some(source) = attacker {
+            let dealt = before.saturating_sub(remaining);
+            if let Some((_, total)) = wounds
+                .attackers
+                .iter_mut()
+                .find(|(helper, _)| *helper == source)
+            {
+                *total += dealt;
+            } else {
+                wounds.attackers.push((source, dealt));
+            }
         }
         if let Some(source) = attacker
             && let Some((_, mut attacker, ..)) =
@@ -310,6 +310,76 @@ pub(super) fn resolve(
             {
                 super::equipment::drop_supplies(&mut commands, id, position);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod scoring_tests {
+    use super::*;
+    use crate::multiplayer::{
+        combat::{Battle, players::Pawn},
+        rules::Mode,
+    };
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn final_kill_credits_damage_assists_before_closing_the_round_or_match() {
+        for (mode, phase) in [
+            (Mode::TeamDeathmatch, Phase::Finished),
+            (Mode::SearchAndDestroy, Phase::Intermission),
+            (Mode::FreeForAll, Phase::Finished),
+        ] {
+            let mut rules = MatchRules::new(mode, &[]);
+            if phase == Phase::Finished {
+                rules.settings.score_limit = 1;
+            }
+            let mut world = World::new();
+            world.insert_resource(Time::<Fixed>::from_hz(60.));
+            world.init_resource::<Messages<Impact>>();
+            world.init_resource::<Messages<Effect>>();
+            world.init_resource::<KillFeed>();
+            let battle = Battle {
+                tuning: default(),
+                headless: true,
+                tick: 0,
+            };
+            let [_, victim, _] = [0, 1, 2].map(|id| {
+                let team = u8::from(mode.team_based() && id == 1);
+                assert!(rules.join(id, team));
+                world
+                    .spawn(Pawn::new(
+                        &battle,
+                        id,
+                        format!("P{id}"),
+                        team,
+                        Vec3::ZERO,
+                        0.,
+                        default(),
+                        false,
+                    ))
+                    .id()
+            });
+            world.insert_resource(rules);
+            // A rejected attacker must not consume the wounds. The finisher
+            // also dealt earlier damage and hits the same target twice.
+            for (id, amount) in [(0, 10), (2, 40), (99, 100), (0, 50), (0, 50)] {
+                world.write_message(Impact::hit(victim, id, Vec3::ZERO, amount, KillCause::Gun));
+            }
+            world.run_system_once(resolve).unwrap();
+            let rules = world.resource::<MatchRules>();
+            assert_eq!(rules.phase, phase);
+            assert_eq!(rules.players[&1].deaths, 1);
+            let helper = &rules.players[&2];
+            let credit = if mode.team_based() {
+                assert_eq!(rules.scores[0], 1);
+                (1, 25, 25, 25)
+            } else {
+                (0, 0, 0, 0)
+            };
+            assert_eq!((helper.assists, helper.score, helper.xp, helper.streak), credit);
+            let killer = &rules.players[&0];
+            assert_eq!((killer.kills, killer.assists), (1, 0));
         }
     }
 }
