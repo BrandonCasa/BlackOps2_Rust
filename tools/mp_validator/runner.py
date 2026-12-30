@@ -61,8 +61,10 @@ class Game:
                 stderr=subprocess.STDOUT)
         try:
             self.wait(lambda s: s["ready"], timeout=180 if "--headless" in self.args else 360)
-        except BaseException:
+        except BaseException as error:
             self.stop()
+            if isinstance(error, ConnectionError) and self.process.returncode:
+                raise self.exit_error(self.process.returncode) from error
             raise
         return self
 
@@ -72,6 +74,24 @@ class Game:
                 self.save("failure", self.last)
         finally:
             self.stop()
+        if exc_type is None and self.process.returncode:
+            raise self.exit_error(self.process.returncode)
+
+    def exit_error(self, code):
+        path = self.directory / "game.log"
+        detail = ""
+        try:
+            with path.open(encoding="utf-8", errors="replace") as log:
+                for line in log:
+                    if " ERROR " in line:
+                        detail = line.partition(" ERROR ")[2].strip()
+                        if detail.endswith(":"):
+                            detail += " " + next(log, "").strip()
+                        break
+        except OSError:
+            pass
+        reason = f" {detail[:500]}" if detail else ""
+        return RuntimeError(f"Game exited with {code}.{reason} See {path}")
 
     def save(self, label, state):
         (self.directory / f"{label}.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -101,7 +121,7 @@ class Game:
     def rpc(self, method, params=None):
         code = self.process.poll()
         if code is not None:
-            raise RuntimeError(f"Game exited with {code}. See {self.directory / 'game.log'}")
+            raise self.exit_error(code)
         self.seq += 1
         data = {"jsonrpc": "2.0", "id": self.seq, "method": f"origins/mp/{method}"}
         if params is not None:

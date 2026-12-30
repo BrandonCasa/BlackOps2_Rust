@@ -17,6 +17,7 @@ class ArenaTests(unittest.TestCase):
                 patch.dict("os.environ", ORIGINS_MP_BACKGROUND="1"), \
                 patch("runner.subprocess.Popen") as launch, patch.object(Game, "wait"), \
                 patch.object(Game, "state", return_value={}), patch("menu.test_menu", return_value={}):
+            launch.return_value.returncode = 0
             args = ["--exe", __file__, "--log-dir", tmp, "--suite", "menu"]
             for extra in ([], ["--background"]):
                 self.assertEqual(main(args + extra), 0)
@@ -148,6 +149,28 @@ class GameStopTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "report is full"):
             self.game.__exit__(ValueError, None, None)
         self.game.process.wait.assert_called_once()
+
+    def test_nonzero_exit_after_a_successful_check_fails_the_run(self):
+        with TemporaryDirectory() as tmp:
+            self.game.directory = Path(tmp)
+            self.game.process.returncode = 1
+            with self.assertRaisesRegex(RuntimeError, "Game exited with 1"):
+                self.game.__exit__(None, None, None)
+            self.game.process.wait.assert_called_once()
+
+    def test_connection_reset_during_load_reports_the_actual_failure(self):
+        with TemporaryDirectory() as tmp, patch("runner.subprocess.Popen") as launch:
+            game = Game(__file__, ["--mp"], tmp)
+            launch.return_value.poll.return_value = 1
+            launch.return_value.returncode = 1
+
+            def load(*args, **kwargs):
+                (game.directory / "game.log").write_text("time ERROR assets: Missing inputs:\nmesh.bin\n")
+                raise ConnectionResetError()
+
+            game.wait = load
+            with self.assertRaisesRegex(RuntimeError, "Missing inputs: mesh.bin"):
+                game.__enter__()
 
     def test_child_that_ignores_termination_is_still_reaped(self):
         timeout = subprocess.TimeoutExpired("game", 6)
