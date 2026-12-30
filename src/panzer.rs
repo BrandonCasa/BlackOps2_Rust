@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 mod animation;
 mod flames;
+pub(crate) use flames::FlameIgnited;
 use flames::{Flames, burning};
 mod source;
 mod target;

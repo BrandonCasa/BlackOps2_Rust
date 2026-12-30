@@ -1,14 +1,17 @@
 use super::*;
 use crate::{
+    audio::{self, SoundControl, SoundSource},
     combat_effects::Wounds,
     enemies::{ActorRig, Zombie},
+    panzer::FlameIgnited,
     presentation::cues::CueParameters,
 };
 
 #[derive(Component, Default)]
 #[require(CueParameters)]
 struct ActorEffects {
-    fire: Option<[Entity; 3]>,
+    fire: Option<[Entity; 2]>,
+    fire_sound: Option<Entity>,
     ice: Option<Entity>,
     lightning: Option<Entity>,
     appearance: Option<(Appearance, f32)>,
@@ -46,16 +49,22 @@ impl Appearance {
     }
 }
 impl ActorEffects {
-    fn stop_fire(&mut self, commands: &mut Commands) {
-        if let Some([torso, head, sound]) = self.fire.take() {
+    fn stop_flames(&mut self, commands: &mut Commands) {
+        if let Some([torso, head]) = self.fire.take() {
             stop(commands, torso);
             stop(commands, head);
+        }
+    }
+
+    fn stop_fire_sound(&mut self, commands: &mut Commands) {
+        if let Some(sound) = self.fire_sound.take() {
             commands.entity(sound).try_despawn();
         }
     }
 
     fn stop(&mut self, commands: &mut Commands) {
-        self.stop_fire(commands);
+        self.stop_flames(commands);
+        self.stop_fire_sound(commands);
         for effect in [self.ice.take(), self.lightning.take()]
             .into_iter()
             .flatten()
@@ -98,14 +107,16 @@ fn update(
             Option<&Children>,
             &Wounds,
             &Visibility,
+            Has<FlameIgnited>,
             &mut ActorEffects,
             &mut CueParameters,
         ),
         Without<crate::panzer::Panzer>,
     >,
     rigs: Query<&ActorRig>,
+    mut controls: Query<&mut SoundControl>,
 ) {
-    for (owner, children, wounds, visibility, mut effects, inputs) in &mut actors {
+    for (owner, children, wounds, visibility, ignited, mut effects, inputs) in &mut actors {
         if wounds.shattered {
             if let Some(effect) = effects.ice.take() {
                 commands.entity(effect).try_despawn();
@@ -140,24 +151,35 @@ fn update(
                     head,
                     Transform::default(),
                 );
-                let sound = crate::audio::emit_loop(
-                    &mut commands,
-                    "zmb_fire_loop",
-                    crate::audio::SoundSource::attached(owner),
-                );
-                commands.entity(sound).insert((
-                    ChildOf(owner),
-                    crate::audio::SoundControl {
-                        volume: 0.5,
-                        ..default()
-                    },
-                ));
-                effects.fire = Some([torso, head, sound]);
+                effects.fire = Some([torso, head]);
                 let rate = 0.01 + 0.005 * session.fraction();
                 effects.appearance = Some((Appearance::Burn(rate), 0.));
             }
         } else if wounds.burning <= 0. && effects.fire.is_some() {
-            effects.stop_fire(&mut commands);
+            effects.stop_flames(&mut commands);
+        }
+        // Panzer flames can overlap a staff burn, even before the rig is ready.
+        // Keep the same voice across handoffs and use the louder active source.
+        if ignited || wounds.burning > 0. {
+            let volume = if ignited { 1. } else { 0.5 };
+            if let Some(sound) = effects.fire_sound {
+                if let Ok(control) = controls.get_mut(sound) {
+                    control.map_unchanged(|c| &mut c.volume).set_if_neq(volume);
+                }
+            } else {
+                let sound =
+                    audio::emit_loop(&mut commands, "zmb_fire_loop", SoundSource::attached(owner));
+                commands.entity(sound).insert((
+                    ChildOf(owner),
+                    SoundControl {
+                        volume,
+                        ..default()
+                    },
+                ));
+                effects.fire_sound = Some(sound);
+            }
+        } else if effects.fire_sound.is_some() {
+            effects.stop_fire_sound(&mut commands);
         }
         if wounds.frozen > 0. && effects.ice.is_none() {
             if let Some(spine) = joint("j_spine4").or_else(|| joint("j_spineupper")) {
@@ -167,10 +189,10 @@ fn update(
                     spine,
                     Transform::default(),
                 ));
-                crate::audio::emit(
+                audio::emit(
                     &mut commands,
                     "wpn_waterstaff_freeze_zombie",
-                    crate::audio::SoundSource::attached(owner),
+                    SoundSource::attached(owner),
                 );
                 effects.appearance = Some((Appearance::Freeze, 0.));
             }
@@ -188,10 +210,10 @@ fn update(
                     spine,
                     Transform::default(),
                 ));
-                crate::audio::emit(
+                audio::emit(
                     &mut commands,
                     "wpn_imp_lightningstaff",
-                    crate::audio::SoundSource::attached(owner),
+                    SoundSource::attached(owner),
                 );
             }
         } else if wounds.electrical <= 0.
@@ -206,5 +228,82 @@ fn update(
                 .map_unchanged(|cue| &mut cue.vectors[3])
                 .set_if_neq(value.into());
         }
+    }
+}
+
+#[test]
+fn panzer_and_staff_burns_share_one_voice_until_both_expire() {
+    use crate::{audio::SoundRequest, origins::ContentId, rounds::Gait};
+    for staff_first in [false, true] {
+        let mut world = World::new();
+        world.init_resource::<Time<Virtual>>();
+        world.init_resource::<crate::gameplay::Session>();
+        world.register_required_components::<Zombie, ActorEffects>();
+        world.add_observer(retire);
+        let actor = world
+            .spawn((
+                Zombie::new(Vec3::ZERO, ContentId("enemy.zombie".into()), Gait::Walk),
+                Visibility::Inherited,
+            ))
+            .id();
+        // Either source can ignite a zombie before its rig has loaded.
+        if staff_first {
+            world.get_mut::<Wounds>(actor).unwrap().burning = 8.5;
+        } else {
+            world.entity_mut(actor).insert(FlameIgnited::default());
+        }
+        world.run_system_cached(update).unwrap();
+        let mut requests = world.query_filtered::<Entity, With<SoundRequest>>();
+        let sound = requests.single(&world).unwrap();
+        let volume = |world: &World| world.get::<SoundControl>(sound).unwrap().volume;
+        assert_eq!(volume(&world), if staff_first { 0.5 } else { 1. });
+        // Simulate the mixer accepting the request. Handoffs must not retrigger it.
+        world.entity_mut(sound).remove::<SoundRequest>();
+        let sockets = ["j_spinelower", "j_head"]
+            .into_iter()
+            .map(|name| (name.to_owned(), world.spawn_empty().id()))
+            .collect();
+        world.spawn((
+            ActorRig::fixture(actor, ContentId("actor.test".into()), sockets),
+            ChildOf(actor),
+        ));
+        if staff_first {
+            world.entity_mut(actor).insert(FlameIgnited::default());
+        } else {
+            world.get_mut::<Wounds>(actor).unwrap().burning = 8.5;
+        }
+        world.run_system_cached(update).unwrap();
+        assert!(world.get::<ActorEffects>(actor).unwrap().fire.is_some());
+        assert_eq!(volume(&world), 1.);
+        assert_eq!(requests.iter(&world).count(), 0);
+        if staff_first {
+            world.get_mut::<Wounds>(actor).unwrap().burning = 0.;
+        } else {
+            world.entity_mut(actor).remove::<FlameIgnited>();
+        }
+        world.run_system_cached(update).unwrap();
+        assert_eq!(volume(&world), if staff_first { 1. } else { 0.5 });
+        assert_eq!(
+            world.get::<ActorEffects>(actor).unwrap().fire.is_some(),
+            !staff_first
+        );
+        assert_eq!(requests.iter(&world).count(), 0);
+        world.entity_mut(actor).remove::<FlameIgnited>();
+        world.get_mut::<Wounds>(actor).unwrap().burning = 0.;
+        world.run_system_cached(update).unwrap();
+        assert!(world.get_entity(sound).is_err());
+        assert_eq!(requests.iter(&world).count(), 0);
+
+        // Retiring the zombie must also stop a new loop before its timer expires.
+        world.entity_mut(actor).insert(FlameIgnited::default());
+        world.run_system_cached(update).unwrap();
+        let restarted = requests.single(&world).unwrap();
+        if staff_first {
+            world.entity_mut(actor).remove::<Zombie>();
+        } else {
+            world.despawn(actor);
+        }
+        world.flush();
+        assert!(world.get_entity(restarted).is_err());
     }
 }

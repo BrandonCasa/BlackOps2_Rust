@@ -7,18 +7,24 @@ use avian3d::prelude::*;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 #[derive(Component)]
-pub(super) struct FlameIgnited {
+pub(crate) struct FlameIgnited {
     remaining: f32,
     pulse: f32,
-    sound: Option<Entity>,
+}
+
+impl Default for FlameIgnited {
+    fn default() -> Self {
+        Self {
+            remaining: 12.,
+            pulse: 0.,
+        }
+    }
 }
 
 fn ignite(commands: &mut Commands, target: Entity) {
-    commands.entity(target).try_insert_if_new(FlameIgnited {
-        remaining: 12.,
-        pulse: 0.,
-        sound: None,
-    });
+    commands
+        .entity(target)
+        .try_insert_if_new(FlameIgnited::default());
 }
 
 #[derive(SystemParam)]
@@ -118,20 +124,9 @@ pub(super) fn burning(
             commands.entity(entity).insert(Visibility::Hidden);
         }
         if dead || burn.remaining <= 0. {
-            if let Some(sound) = burn.sound {
-                commands.entity(sound).try_despawn();
-            }
             commands.entity(entity).remove::<FlameIgnited>();
             continue;
         }
-        // Start the loop only after concurrent ignitions have been coalesced.
-        burn.sound.get_or_insert_with(|| {
-            crate::audio::emit_loop(
-                &mut commands,
-                "zmb_fire_loop",
-                crate::audio::SoundSource::attached(entity),
-            )
-        });
         burn.pulse -= time.delta_secs();
         if burn.pulse <= 0. {
             burn.pulse += 1.;
@@ -155,8 +150,8 @@ pub(super) fn burning(
 }
 
 #[test]
-fn overlapping_ignitions_share_one_loop_and_expiry_stops_it() {
-    use crate::{audio::SoundRequest, origins::ContentId, rounds::Gait};
+fn overlapping_ignitions_do_not_restart_the_burn_timer() {
+    use crate::{origins::ContentId, rounds::Gait};
     let mut world = World::new();
     world.init_resource::<Time<Fixed>>();
     world.init_resource::<crate::session::SessionId>();
@@ -169,7 +164,6 @@ fn overlapping_ignitions_share_one_loop_and_expiry_stops_it() {
             Vitality::ordinary_actor(100, 100).unwrap(),
         ))
         .id();
-    let mut loops = world.query::<&SoundRequest>();
     for tick in 1..=12 {
         world
             .resource_mut::<Time<Fixed>>()
@@ -178,7 +172,9 @@ fn overlapping_ignitions_share_one_loop_and_expiry_stops_it() {
         ignite(&mut world.commands(), target);
         world.flush();
         world.run_system_cached(burning).unwrap();
-        assert_eq!(loops.iter(&world).count(), usize::from(tick < 12));
-        assert_eq!(world.get::<FlameIgnited>(target).is_some(), tick < 12);
+        assert_eq!(
+            world.get::<FlameIgnited>(target).map(|burn| burn.remaining),
+            (tick < 12).then_some((12 - tick) as f32)
+        );
     }
 }
