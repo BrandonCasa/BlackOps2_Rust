@@ -19,6 +19,7 @@ use bevy::{
 };
 use std::collections::BTreeMap;
 
+pub(crate) mod ballistic_knife;
 pub(crate) mod camo;
 pub(crate) mod cues;
 pub(crate) mod locomotion;
@@ -174,6 +175,7 @@ impl Plugin for PresentationPlugin {
                 attach_weapon_parts.run_if(resource_exists::<GameDefinition>),
                 attachment_visuals.run_if(resource_exists::<GameDefinition>),
                 animate,
+                ballistic_knife::update,
                 offhand::select_visible,
             )
                 .chain()
@@ -189,6 +191,7 @@ impl Plugin for PresentationPlugin {
                 .in_set(crate::animation::AnimationPoseModifiers),
         )
         .add_observer(rig_ready);
+        app.add_observer(ballistic_knife::attach);
         app.add_observer(attachment_ready);
         app.add_observer(invalidate_socket_bindings);
     }
@@ -655,7 +658,7 @@ fn attachment_visuals(
 fn attachment_ready(
     event: On<WorldInstanceReady>,
     mut commands: Commands,
-    attachments: Query<(), With<WeaponAttachment>>,
+    attachments: Query<(), Or<(With<WeaponAttachment>, With<ballistic_knife::LoadedBlade>)>>,
     children: Query<&Children>,
     meshes: Query<(), With<Mesh3d>>,
 ) {
