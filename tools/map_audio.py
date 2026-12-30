@@ -145,12 +145,16 @@ def catalog(args, banks):
         del walk
     if args.zone.stem in ("zm_highrise", "zm_buried"):
         # Both towers use TranZit's wire sparks and power bolts. The Highrise
-        # patch also uses its locker, bank, knife pickup and barrel explosion.
+        # patch also uses its locker, bank, ballistic knife and barrel explosion.
         shared = {"dst_spark_pop", "dst_spark_thin", "zmb_pwr_rm_bolt_impact", "zmb_pwr_rm_trail"}
         if args.zone.stem == "zm_highrise":
             shared.update(("evt_fridge_locker_close", "evt_fridge_locker_open",
                            "zmb_vault_bank_withdraw", "zmb_vault_bank_deposit",
-                           "wpn_bal_knife_pickup_npc", "dst_spark_sml"))
+                           "wpn_bal_knife_pickup_npc", "dst_spark_sml",
+                           "wpn_crossbow_dryfire_plr", "fly_bal_knife_load",
+                           # The upgraded shot layers both flux sounds over the base shot.
+                           "wpn_bal_knife_fire_plr_pap", "wpn_bal_knife_flux_l_plr_pap",
+                           "wpn_bal_knife_flux_r_plr_pap", "wpn_bal_knife_fire_plr"))
         shared.difference_update(raw)
         if shared:
             path = str(args.zone.with_name("so_zclassic_zm_transit.ff"))
