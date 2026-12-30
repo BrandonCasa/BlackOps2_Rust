@@ -162,7 +162,10 @@ def main():
         if args.build:
             with (report / "build.log").open("wb") as log:
                 subprocess.run(["cargo", "build", "--features", "dev-tools", "--locked"], cwd=REPO, stdout=log, stderr=subprocess.STDOUT, check=True)
-        env = os.environ.copy()
+        # Only an explicit --profile may carry campaign progress between runs.
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("ORIGINS_VALIDATOR_", "ORIGINS_MP_"))}
+        env["LOCALAPPDATA"] = str(report)
         if args.renderer:
             env["ORIGINS_RENDERER"] = args.renderer
         if until == "rendering":
@@ -170,15 +173,12 @@ def main():
             settings.parent.mkdir()
             settings.write_text(json.dumps(dict(version=2, renderer=args.renderer, dlss=args.dlss,
                                                 ray_reconstruction=args.ray_reconstruction)), encoding="utf-8")
-            env.update(LOCALAPPDATA=str(report), ORIGINS_VALIDATOR_PROFILE=str(report / "victis.json"))
             result["proves"] = "Renderer selection, completed frames and the recorded image checks"
         if args.profile:
             profile = args.profile.resolve()
             if os.getenv("LOCALAPPDATA") and profile == (Path(os.environ["LOCALAPPDATA"]) / "Origins/victis.json").resolve():
                 raise ValidationFailure("Use a separate profile for BRP validation")
             env["ORIGINS_VALIDATOR_PROFILE"] = str(profile)
-        env.pop("ORIGINS_VALIDATOR_BACKGROUND", None)
-        env.pop("ORIGINS_VALIDATOR_WINDOWED", None)
         if args.windowed:
             env["ORIGINS_VALIDATOR_WINDOWED"] = "1"
         elif args.background:

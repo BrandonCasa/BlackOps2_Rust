@@ -33,6 +33,13 @@ class Runner(unittest.TestCase):
             summary = json.loads((Path(root) / "report/summary.json").read_text(encoding="utf-8"))
             self.assertIn("different game process", summary["error"])
             env = launch.call_args.kwargs["env"]
+            self.assertEqual(Path(env["LOCALAPPDATA"]), Path(root).resolve() / "report")
+            self.assertNotIn("ORIGINS_MP_BACKGROUND", env)
+            if "--profile" in options:
+                self.assertEqual(Path(env["ORIGINS_VALIDATOR_PROFILE"]),
+                                 Path(options[options.index("--profile") + 1]).resolve())
+            else:
+                self.assertNotIn("ORIGINS_VALIDATOR_PROFILE", env)
             self.assertEqual("ORIGINS_VALIDATOR_BACKGROUND" in env, "--background" in options)
             self.assertEqual("ORIGINS_VALIDATOR_WINDOWED" in env, "--windowed" in options)
             return process, summary
@@ -46,6 +53,12 @@ class Runner(unittest.TestCase):
     def test_wrong_endpoint_never_receives_recovery_commands(self):
         process, _ = self.run_with_foreign_endpoint()
         process.terminate.assert_not_called()
+
+    @patch.dict("os.environ", ORIGINS_VALIDATOR_PROFILE="player/victis.json", ORIGINS_MP_BACKGROUND="1")
+    def test_only_an_explicit_profile_can_share_progress(self):
+        self.run_with_foreign_endpoint("--map", "buried", "--windowed")
+        with tempfile.TemporaryDirectory() as root:
+            self.run_with_foreign_endpoint("--map", "buried", "--profile", str(Path(root) / "shared.json"))
 
     def test_stalled_game_is_reaped_and_reported_even_if_the_endpoint_changed(self):
         process, summary = self.run_with_foreign_endpoint("--quit")
