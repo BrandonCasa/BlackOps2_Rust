@@ -567,7 +567,10 @@ def materials(assets):
             family = material["techniqueSet"]
             if multiplayer and material.get("cameraRegion") == "none":
                 continue
-            if family in native:
+            # The native world_shadow_only predicate recognizes this family only
+            # for shadow volumes. Die Rise and Express use it on visible surfaces.
+            visible_alpha = family == "wpc_unlit_alphatest_77419488" and material.get("cameraRegion") != "none"
+            if family in native and not visible_alpha:
                 continue
             yield family, name, model, material
 

@@ -512,10 +512,27 @@ class ShaderCatalog(unittest.TestCase):
             ("floor_shader", False), ("stain_shader", False), ("cart_shader", True),
         ])
 
+    def test_alpha_test_family_can_be_visible_or_shadow_only(self):
+        family = "wpc_unlit_alphatest_77419488"
+        for level, region in (("zm_highrise", "emissiveTrans"), ("mp_express", "emissiveOpaque")):
+            assets = self.library / level
+            tracking.write(assets / "fx_catalog.json", '{"effects":{}}')
+            tracking.write(assets / "world.json", json.dumps({
+                "baseName": level, "modelGeometry": {},
+                "surfaces": [{"materialFile": "visible.json"}, {"materialFile": "shadow.json"}],
+            }))
+            for filename, camera in (("visible.json", region), ("shadow.json", "none")):
+                tracking.write(assets / filename, json.dumps({"techniqueSet": family, "cameraRegion": camera}))
+            self.assertEqual([(f, name) for f, name, _, _ in materials(assets)], [(family, "visible.json")])
+
     def test_multiplayer_static_model_families_come_from_world_geometry(self):
         assets = self.library / "mp_raid"
         tracking.write(assets / "materials/cart.json", '{"techniqueSet":"cart_shader"}')
-        model = {"lods": [{"surfaces": [{"materialFile": "materials/cart.json"}]}]}
+        model = {"lods": [{"surfaces": [{"materialFile": "materials/cart.json"},
+                                        {"materialFile": "materials/canopy.json"}]}]}
+        tracking.write(assets / "materials/canopy.json", json.dumps({
+            "techniqueSet": "mlv_treecanopy_sm_4177e58w", "cameraRegion": "none",
+        }))
         tracking.write(assets / "materials/gobo.json", '{"techniqueSet":"gobo","cameraRegion":"none"}')
         tracking.write(assets / "world.json", json.dumps({
             "baseName": "mp_raid", "surfaces": [{"materialFile": "materials/gobo.json"}],
