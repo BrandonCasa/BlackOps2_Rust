@@ -385,6 +385,11 @@ impl Zombie {
         serde_json::json!({
             "destination": self.destination.to_array(),
             "traversal": self.motion.traversal().map(|m| &m.alias),
+            "slip": match self.motion {
+                ScriptMotion::Slip { recover: Some(_), .. } => Some("slide"),
+                ScriptMotion::Slip { recover: None, .. } => Some("recover"),
+                _ => None,
+            },
             "entrance": self.source_entrance.as_ref().map(|s| &s.node.0),
             "barrier": match &self.motion { ScriptMotion::Board(t)=>Some(&t.barrier.0), _=>None },
             "stuck": self.stuck.map_or(0., |(_, seconds)| seconds),
@@ -418,9 +423,125 @@ impl Zombie {
         *waiting
     }
     pub fn knockdown(&mut self, seconds: f32) {
-        self.stunned = self.stunned.max(seconds);
         if !self.scripted_motion() && self.tank_animation.is_none() {
             self.transition(EnemyAnimation::Idle);
+        }
+        self.stunned = self.stunned.max(seconds);
+    }
+    pub(crate) fn slip_on_goo(&mut self, game: &GameDefinition, enemy: &EnemyDefinition) -> bool {
+        use crate::rounds::Gait;
+        if !matches!(self.motion, ScriptMotion::Free)
+            || !self.completed_emerging()
+            || self.stunned > 0.
+            || self.action == EnemyAnimation::Stunned
+            || self.tank_animation.is_some()
+        {
+            return false;
+        }
+        let low = self.crawler || enemy.family == "leaper";
+        let speed = self.velocity.xz().length();
+        let alternate = self.locomotion_seed & 1 != 0;
+        let name = match (low, self.gait, alternate) {
+            (true, Gait::Sprint, _) => "ai_zombie_crawl_slipslide_fast",
+            (true, _, _) => "ai_zombie_crawl_slipslide_slow",
+            _ if speed < 0.0254 => "ai_zombie_slipslide_collapse",
+            (_, Gait::Walk, false) => "ai_zombie_walk_slipslide",
+            (_, Gait::Walk, true) => "ai_zombie_walk_slipslide_a",
+            (_, Gait::Run, false) => "ai_zombie_run_slipslide",
+            (_, Gait::Run, true) => "ai_zombie_run_slipslide_a",
+            (_, Gait::Sprint, false) => "ai_zombie_sprint_slipslide",
+            (_, Gait::Sprint, true) => "ai_zombie_sprint_slipslide_a",
+        };
+        let recovery = if low {
+            "ai_zombie_crawl_slipslide_recover"
+        } else {
+            "ai_zombie_stand_slipslide_recover"
+        };
+        let Some(scene) = enemy
+            .presentation
+            .as_ref()
+            .and_then(|id| game.content.presentation(id))
+            .and_then(|p| p.scene.as_deref())
+        else {
+            return false;
+        };
+        let bound = |name: &str| {
+            game.scene_clip(scene, name)??;
+            self.named_clip_index(enemy, game, name)
+        };
+        let (Some(slide), Some(recover)) = (bound(name), bound(recovery)) else {
+            return false;
+        };
+        self.transition(EnemyAnimation::Stunned);
+        self.motion_clip = Some(slide);
+        self.motion = ScriptMotion::Slip {
+            recover: Some(recover),
+            speed,
+        };
+        self.stunned =
+            game.content.animations[slide].seconds + game.content.animations[recover].seconds;
+        self.navigation = 0.;
+        self.stuck = None;
+        true
+    }
+    fn advance_slip(
+        &mut self,
+        definition: &GameDefinition,
+        owner: Entity,
+        rotation: Quat,
+        dt: f32,
+        commands: &mut Commands,
+    ) {
+        let ScriptMotion::Slip { recover, speed } = &mut self.motion else {
+            return;
+        };
+        let clip = &definition.content.animations[self.motion_clip.unwrap()];
+        let previous = self.elapsed;
+        self.elapsed += dt;
+        self.stunned = (self.stunned - dt).max(0.);
+        for note in &clip.notifications {
+            if previous < note.seconds
+                && note.seconds <= self.elapsed
+                && let Some(alias) = note.event.strip_prefix("sndnt#")
+            {
+                crate::audio::emit(commands, alias, crate::audio::SoundSource::attached(owner));
+            }
+        }
+        // Carry momentum through the slower parts of a stride. Never launch a
+        // stationary victim at the speed of a running animation.
+        let velocity = if recover.is_some()
+            && let Some(motion) = &clip.root_motion
+        {
+            let start = Vec3::from_array(motion.translation_at(previous));
+            let end = Vec3::from_array(motion.translation_at(self.elapsed.min(clip.seconds)));
+            let stride = (rotation * (end - start) / dt).clamp_length_max(*speed);
+            let glide = definition.tuning.physics.velocity(
+                self.velocity.with_y(0.),
+                Vec3::ZERO,
+                Some(Vec3::Y),
+                false,
+                false,
+                true,
+                false,
+                dt,
+            );
+            if glide.length_squared() > stride.length_squared() {
+                glide
+            } else {
+                stride
+            }
+        } else {
+            Vec3::ZERO
+        };
+        self.velocity = velocity.with_y(self.velocity.y);
+        if self.elapsed >= clip.seconds {
+            if let Some(index) = recover.take() {
+                self.motion_clip = Some(index);
+                self.elapsed -= clip.seconds;
+                self.animation_sequence = self.animation_sequence.wrapping_add(1);
+            } else {
+                self.transition(EnemyAnimation::Idle);
+            }
         }
     }
     pub fn with_locomotion_seed(mut self, seed: u32) -> Self {
@@ -511,10 +632,10 @@ impl Zombie {
         alias: &str,
         profile: &crate::origins::content::EnemyTraversalDefinition,
     ) {
+        self.transition(EnemyAnimation::Traverse);
         self.motion = ScriptMotion::Traverse(TraversalMotion::from_clip(
             origin, rotation, alias, 0, profile,
         ));
-        self.transition(EnemyAnimation::Traverse);
     }
 
     pub(crate) fn dug(mut self) -> Self {
@@ -523,6 +644,10 @@ impl Zombie {
     }
     pub(crate) fn transition(&mut self, action: EnemyAnimation) {
         if self.action != action {
+            if matches!(self.motion, ScriptMotion::Slip { .. }) {
+                self.motion = ScriptMotion::Free;
+                self.stunned = 0.;
+            }
             if action == EnemyAnimation::Attack {
                 self.path_watch = None;
             }
@@ -620,6 +745,9 @@ impl Zombie {
         enemy: &EnemyDefinition,
         game: &'a GameDefinition,
     ) -> Option<&'a crate::origins::content::AnimationDefinition> {
+        if matches!(self.motion, ScriptMotion::Slip { .. }) {
+            return game.content.animations.get(self.motion_clip?);
+        }
         let name = self.animation_name(enemy, game)?;
         let index = self.named_clip_index(enemy, game, name)?;
         game.content.animations.get(index)
@@ -716,10 +844,66 @@ fn blocked_zombies_repath_despite_small_crowd_shoves() {
     assert!(!zombie.needs_reroute(p, p, 0.99));
 }
 
+#[test]
+#[ignore = "needs a local Die Rise export"]
+fn sliquifier_slides_use_bound_motion_and_recover_for_each_gait_and_body() {
+    use crate::rounds::Gait;
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets/levels/dierise");
+    let game = GameDefinition::load_from_root(&root);
+    let mut world = World::new();
+    let actor = world.spawn_empty().id();
+    let mut saw_leaper = false;
+    for enemy in &game.content.enemies {
+        let leaper = enemy.family == "leaper";
+        saw_leaper |= leaper;
+        for gait in [Gait::Walk, Gait::Run, Gait::Sprint] {
+            for (crawler, seed, speed) in [
+                (false, 0, 3.),
+                (false, 1, 3.),
+                (false, 0, 0.),
+                (true, 0, 2.),
+            ] {
+                let mut zombie =
+                    Zombie::new(Vec3::ZERO, enemy.id.clone(), gait).with_locomotion_seed(seed);
+                zombie.crawler = crawler;
+                zombie.velocity = Vec3::X * speed;
+                assert!(zombie.slip_on_goo(&game, enemy));
+                let slide = zombie.animation_clip(enemy, &game).unwrap();
+                assert!(slide.root_motion.is_some());
+                assert!(root.join(slide.path.split('#').next().unwrap()).is_file());
+                assert_eq!(slide.id.0.contains("crawl_slipslide"), crawler || leaper);
+                zombie.advance_slip(
+                    &game,
+                    actor,
+                    Quat::IDENTITY,
+                    slide.seconds,
+                    &mut world.commands(),
+                );
+                assert!(zombie.velocity.length() <= speed + 1e-5);
+                let recover = zombie.animation_clip(enemy, &game).unwrap();
+                assert!(recover.id.0.ends_with("slipslide_recover"));
+                assert!(root.join(recover.path.split('#').next().unwrap()).is_file());
+                zombie.advance_slip(
+                    &game,
+                    actor,
+                    Quat::IDENTITY,
+                    recover.seconds,
+                    &mut world.commands(),
+                );
+                assert_eq!((zombie.action, zombie.stunned), (EnemyAnimation::Idle, 0.));
+            }
+        }
+    }
+    assert!(saw_leaper);
+}
+
 // A zombie can follow only one scripted transform at a time. The selected
 // motion owns the data used by movement, animation, eyes and hit timing.
 enum ScriptMotion {
     Free,
+    // Still subject to world collisions and map hazards while slipping.
+    Slip { recover: Option<usize>, speed: f32 },
     Spawn(SpawnAnchor),
     Traverse(TraversalMotion),
     Board(BoardTear),
@@ -742,7 +926,7 @@ impl ScriptMotion {
         crawler: bool,
     ) -> Option<&'a str> {
         match self {
-            Self::Free | Self::Spawn(_) | Self::AfterBoard(..) => None,
+            Self::Free | Self::Slip { .. } | Self::Spawn(_) | Self::AfterBoard(..) => None,
             Self::Traverse(motion) => motion.clip(enemy)?.animation.0.rsplit('.').next(),
             Self::Window(action) => Some(&action.clip.name),
             Self::Board(tear) => tear.clip_name(game, crawler),
@@ -1392,6 +1576,45 @@ pub(crate) fn lifecycle(
         };
         zombie.burning = wounds.burning > 0.;
         let half_height = body_center(enemy, zombie.crawler).y;
+        let move_body = |zombie: &mut Zombie, pose: &mut Transform| {
+            let grounded = actor_grounded(
+                &slide,
+                shape,
+                pose.translation,
+                half_height,
+                &actor_filter,
+                &definition.tuning,
+            );
+            if grounded {
+                zombie.velocity.y = zombie.velocity.y.max(0.);
+            }
+            zombie.velocity.y = (zombie.velocity.y - definition.tuning.gravity * dt).max(-30.);
+            let result = crate::player::slide_character(
+                &slide,
+                &query,
+                crate::player::MotionShape {
+                    collider: shape,
+                    radius: enemy.physics.map_or(0.3, |physics| physics.radius),
+                    step_height: definition.tuning.step_height,
+                    grounded,
+                },
+                pose.translation,
+                zombie.velocity,
+                time.delta(),
+                &actor_filter,
+            );
+            pose.translation = result.position;
+            zombie.velocity = result.projected_velocity;
+        };
+        if matches!(zombie.motion, ScriptMotion::Slip { .. }) {
+            if wounds.wind_pull.is_none() && wounds.electrical <= 0. {
+                zombie.advance_slip(&definition, entity, transform.rotation, dt, &mut commands);
+                move_body(zombie, &mut transform);
+                continue;
+            }
+            zombie.transition(EnemyAnimation::Idle);
+            zombie.stunned = wounds.electrical;
+        }
         if wounds.wind_pull.is_some() {
             zombie.elapsed += dt;
             zombie.stunned = (zombie.stunned - dt).max(0.);
@@ -1951,35 +2174,8 @@ pub(crate) fn lifecycle(
             transform.rotation = Quat::from_rotation_y((-direction.z).atan2(direction.x));
         }
 
-        let grounded = actor_grounded(
-            &slide,
-            shape,
-            transform.translation,
-            half_height,
-            &actor_filter,
-            &definition.tuning,
-        );
-        if grounded {
-            zombie.velocity.y = zombie.velocity.y.max(0.);
-        }
-        zombie.velocity.y = (zombie.velocity.y - definition.tuning.gravity * dt).max(-30.);
         let before = transform.translation;
-        let result = crate::player::slide_character(
-            &slide,
-            &query,
-            crate::player::MotionShape {
-                collider: shape,
-                radius: enemy.physics.map_or(0.3, |physics| physics.radius),
-                step_height: definition.tuning.step_height,
-                grounded,
-            },
-            before,
-            zombie.velocity,
-            time.delta(),
-            &actor_filter,
-        );
-        transform.translation = result.position;
-        zombie.velocity = result.projected_velocity;
+        move_body(zombie, &mut transform);
         if moving {
             if !on_vehicle && zombie.needs_reroute(before, transform.translation, dt) {
                 zombie.destination = if let Some(entrance) = &zombie.source_entrance {
@@ -2651,7 +2847,11 @@ fn animate(
             (name, true, Some(path))
         } else if let Some(clip) = zombie.animation_clip(enemy, &definition) {
             let name = clip.id.0.rsplit('.').next().unwrap();
-            (name, clip.looping, binding(name))
+            (
+                name,
+                clip.looping && !matches!(zombie.motion, ScriptMotion::Slip { .. }),
+                binding(name),
+            )
         } else {
             continue;
         };

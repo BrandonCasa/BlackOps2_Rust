@@ -11,7 +11,7 @@ use crate::{
     projectiles::ProjectileImpact,
     weapons::HitRegion,
 };
-use avian3d::prelude::SpatialQuery;
+use avian3d::prelude::{Sensor, SpatialQuery};
 use std::collections::HashMap;
 
 pub(super) struct Plugin;
@@ -55,6 +55,8 @@ struct Spot {
     delay: f32,
     life: f32,
 }
+type Floors<'w, 's> =
+    Query<'w, 's, Has<MovingPlatform>, (Without<Player>, Without<Zombie>, Without<Sensor>)>;
 #[derive(Clone, Copy)]
 struct Chain {
     owner: Entity,
@@ -124,7 +126,7 @@ fn impact(
     mut hits: MessageReader<ProjectileImpact>,
     players: Query<(&Transform, &Player)>,
     spatial: SpatialQuery,
-    platforms: Query<(), With<MovingPlatform>>,
+    floors: Floors,
 ) {
     let mut amount = None;
     for hit in &mut damage.0 {
@@ -145,7 +147,7 @@ fn impact(
         } else {
             24.
         };
-        if let Some(spot) = Spot::on_floor(start, hit.owner, life, &spatial, &platforms) {
+        if let Some(spot) = Spot::on_floor(start, life, &spatial, &floors) {
             goo.spots.push(spot);
         }
     }
@@ -193,7 +195,7 @@ fn propagate(
     mut session: ResMut<Session>,
     game: Res<GameDefinition>,
     spatial: SpatialQuery,
-    platforms: Query<(), With<MovingPlatform>>,
+    floors: Floors,
     actors: Query<(Entity, &Transform, &Vitality), With<Zombie>>,
     mut damage: ResMut<DamageQueue>,
 ) {
@@ -230,13 +232,8 @@ fn propagate(
             if spots.len() < 8
                 && session.one_in(6)
                 && !spots.iter().any(|s| s.contains(pose.translation))
-                && let Some(spot) = Spot::on_floor(
-                    pose.translation + Vec3::Y,
-                    m.target,
-                    24.,
-                    &spatial,
-                    &platforms,
-                )
+                && let Some(spot) =
+                    Spot::on_floor(pose.translation + Vec3::Y, 24., &spatial, &floors)
             {
                 spots.push(spot);
             }
@@ -305,22 +302,17 @@ fn propagate(
 }
 
 impl Spot {
-    fn on_floor(
-        start: Vec3,
-        excluded: Entity,
-        life: f32,
-        spatial: &SpatialQuery,
-        platforms: &Query<(), With<MovingPlatform>>,
-    ) -> Option<Self> {
-        let hit = spatial.cast_ray(
+    fn on_floor(start: Vec3, life: f32, spatial: &SpatialQuery, floors: &Floors) -> Option<Self> {
+        let hit = spatial.cast_ray_predicate(
             start,
             Dir3::NEG_Y,
             120. * INCH,
             true,
-            &crate::environment::solids([excluded]),
+            &crate::environment::solids([]),
+            &|entity| floors.contains(entity),
         )?;
         // A world-space pool cannot follow a lift or cling underneath it.
-        if platforms.contains(hit.entity) || hit.normal.y <= 0. {
+        if floors.get(hit.entity).ok()? || hit.normal.y <= 0. {
             return None;
         }
         Some(Self {
@@ -335,17 +327,28 @@ impl Spot {
         let d = p - self.origin;
         self.delay <= 0. && d.y.abs() < 48. * INCH && d.xz().length_squared() < (60. * INCH).powi(2)
     }
+
+    fn touches(&self, feet: Vec3) -> bool {
+        self.contains(feet) && (feet - self.origin).dot(self.normal).abs() < 6. * INCH
+    }
 }
 
 #[derive(Component)]
-struct Sliding(f32);
+struct Sliding;
 
 fn slick(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut goo: ResMut<Goo>,
+    game: Res<GameDefinition>,
     mut players: Query<(&Transform, &Player, &mut TerrainMotion)>,
-    mut zombies: Query<(Entity, &Transform, &mut Zombie, Option<&mut Sliding>)>,
+    mut zombies: Query<
+        (Entity, &Transform, &mut Zombie, &Vitality, Has<Sliding>),
+        (
+            With<crate::hit_regions::SkeletalReady>,
+            Without<crate::cheats::physics::LivingRagdoll>,
+        ),
+    >,
 ) {
     let dt = time.delta_secs();
     goo.spots.retain_mut(|s| {
@@ -369,21 +372,35 @@ fn slick(
     });
     for (pose, player, mut terrain) in &mut players {
         let feet = pose.translation - Vec3::Y * player.height * 0.5;
-        let slick = goo.spots.iter().any(|s| s.contains(feet));
+        let slick = goo.spots.iter().any(|s| s.touches(feet));
         if terrain.slick != slick {
             terrain.slick = slick;
+            if slick && player.grounded {
+                sound(&mut commands, "fly_zmb_goo_step", feet);
+            }
         }
     }
-    for (e, pose, mut z, sliding) in &mut zombies {
-        let on = goo.spots.iter().any(|s| s.contains(pose.translation));
-        if let Some(mut sliding) = sliding {
-            sliding.0 -= dt;
-            if !on && sliding.0 <= 0. {
+    for (e, pose, mut z, life, sliding) in &mut zombies {
+        if life.state() != LifeState::ActorAlive || (!sliding && goo.spots.is_empty()) {
+            continue;
+        }
+        let Some(enemy) = game.content.enemy(&z.definition) else {
+            continue;
+        };
+        let feet = pose.translation - crate::enemies::body_center(enemy, z.crawler());
+        let on = goo.spots.iter().any(|s| s.touches(feet));
+        if sliding {
+            if !on && z.stunned <= 0. {
                 commands.entity(e).remove::<Sliding>();
             }
-        } else if on && !z.scripted_motion() {
-            z.knockdown(1.25);
-            commands.entity(e).insert(Sliding(1.25));
+        } else if on && z.slip_on_goo(&game, enemy) {
+            let cue = if z.crawler() || enemy.family == "leaper" {
+                "fly_zmb_goo_slide_crawl"
+            } else {
+                "fly_zmb_goo_step"
+            };
+            sound(&mut commands, cue, feet);
+            commands.entity(e).insert(Sliding);
         }
     }
 }
@@ -527,28 +544,227 @@ mod tests {
                 floor.insert(MovingPlatform);
             }
         }
+        // A direct hit must reach the floor through both a trigger and its victim.
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(2., 0.1, 2.),
+            Transform::from_xyz(0., 1.7, 0.),
+            Sensor,
+        ));
+        app.world_mut().spawn((
+            Zombie::new(
+                Vec3::Y,
+                crate::origins::ContentId("enemy.zombie".into()),
+                crate::rounds::Gait::Run,
+            ),
+            Collider::cuboid(0.6, 1., 0.6),
+            Transform::from_translation(Vec3::Y),
+        ));
         app.update();
         app.update();
         app.world_mut()
-            .run_system_once(
-                |spatial: SpatialQuery, platforms: Query<(), With<MovingPlatform>>| {
-                    let pool = |x, y| {
-                        Spot::on_floor(
-                            Vec3::new(x, y, 0.),
-                            Entity::PLACEHOLDER,
-                            24.,
-                            &spatial,
-                            &platforms,
-                        )
-                    };
-                    let spot = pool(0., 2.).unwrap();
-                    assert!(spot.origin.abs_diff_eq(Vec3::ZERO, 1e-5));
-                    assert!(spot.normal.abs_diff_eq(Vec3::Y, 1e-5));
-                    assert!(pool(0., 4.).is_none());
-                    assert!(pool(3., 1.).is_none());
-                    assert!(pool(6., 1.).is_none());
-                },
-            )
+            .run_system_once(|spatial: SpatialQuery, floors: Floors| {
+                let pool = |x, y| Spot::on_floor(Vec3::new(x, y, 0.), 24., &spatial, &floors);
+                let spot = pool(0., 2.).unwrap();
+                assert!(spot.origin.abs_diff_eq(Vec3::ZERO, 1e-5));
+                assert!(spot.normal.abs_diff_eq(Vec3::Y, 1e-5));
+                assert!(pool(0., 4.).is_none());
+                assert!(pool(3., 1.).is_none());
+                assert!(pool(6., 1.).is_none());
+            })
             .unwrap();
+    }
+
+    #[test]
+    fn goo_slide_sweeps_the_hull_recovers_and_rearms_only_after_exit() {
+        use crate::origins::{
+            AnimationDefinition, AnimationRootMotion, ContentId, EnemyAnimation,
+            PresentationDefinition, actors::SceneModel,
+        };
+        use avian3d::prelude::RigidBody;
+        let mut game = crate::test_support::GAME.clone();
+        let enemy = &crate::test_support::ACTORS.enemies[0];
+        let skeleton = enemy.presentation.clone().unwrap();
+        game.content.enemies = vec![enemy.clone()];
+        game.content.presentations = vec![PresentationDefinition {
+            id: skeleton.clone(),
+            scene: Some("actor.glb#Scene0".into()),
+            sounds: vec![],
+            animations: vec![],
+        }];
+        let mut model = SceneModel {
+            model: "actor".into(),
+            clips: default(),
+        };
+        for (name, seconds, travel) in [
+            ("ai_zombie_run_slipslide", 0.25, 1.),
+            ("ai_zombie_stand_slipslide_recover", 0.125, 0.),
+        ] {
+            model.clips.insert(name.into(), Some(name.into()));
+            game.content.animations.push(AnimationDefinition {
+                id: ContentId(format!("animation.actor.{name}")),
+                path: name.into(),
+                skeleton: skeleton.clone(),
+                seconds,
+                looping: true,
+                notifications: if travel > 0. {
+                    vec![crate::origins::AnimationNotification {
+                        seconds: 0.1875,
+                        event: "sndnt#fly_zmb_goo_fall".into(),
+                    }]
+                } else {
+                    vec![]
+                },
+                root_motion: Some(AnimationRootMotion {
+                    seconds,
+                    translation: vec![[0.; 4], [seconds, travel, 0., 0.]],
+                    rotation: vec![],
+                }),
+            });
+        }
+        game.scene_models.insert("actor.glb".into(), model);
+        let mut app = crate::test_support::fixed_physics_app();
+        app.insert_resource(game)
+            .init_resource::<Goo>()
+            .init_resource::<Session>()
+            .init_resource::<crate::gameplay::Navigation>()
+            .init_resource::<crate::access::ZoneAccess>()
+            .init_resource::<crate::powerups::PowerupEffects>()
+            .init_resource::<crate::barriers::Barriers>()
+            .init_resource::<DamageQueue>();
+        let world = app.world_mut();
+        world.spawn((
+            crate::test_support::standing_player(1.8, 1.6),
+            Transform::from_xyz(5., 0.9, 0.),
+            Vitality::human(100, 100, 1, crate::life::PlayerLethalPolicy::SoloSelfRevive).unwrap(),
+        ));
+        world.spawn((
+            RigidBody::Static,
+            Collider::cuboid(12., 1., 8.),
+            Transform::from_xyz(0., -0.5, 0.),
+        ));
+        world.spawn((
+            RigidBody::Static,
+            Collider::cuboid(0.1, 3., 8.),
+            Transform::from_xyz(0.85, 1.5, 0.),
+        ));
+        let start = crate::enemies::body_center(enemy, false) + Vec3::Y * 0.01;
+        let mut zombie =
+            Zombie::new(start, enemy.id.clone(), crate::rounds::Gait::Run).with_locomotion_seed(0);
+        zombie.transition(EnemyAnimation::Attack);
+        zombie.velocity = Vec3::X * 3.;
+        let actor = world
+            .spawn((
+                zombie,
+                crate::hit_regions::SkeletalReady,
+                crate::enemies::body_shape(enemy, false),
+                Transform::from_translation(start),
+                Vitality::ordinary_actor(100, 100).unwrap(),
+            ))
+            .id();
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        world
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(std::time::Duration::from_secs_f32(1. / 64.));
+        world.resource_mut::<Goo>().spots.push(Spot {
+            origin: Vec3::ZERO,
+            normal: Vec3::Y,
+            delay: 0.5,
+            life: 24.,
+        });
+        for _ in 0..31 {
+            world.run_system_once(slick).unwrap();
+        }
+        assert!(world.get::<Sliding>(actor).is_none());
+        assert_eq!(
+            world.get::<Zombie>(actor).unwrap().action,
+            EnemyAnimation::Attack
+        );
+        for tick in 1..=24 {
+            world.run_system_once(slick).unwrap();
+            world.run_system_once(crate::enemies::lifecycle).unwrap();
+            let z = world.get::<Zombie>(actor).unwrap();
+            let pose = world.get::<Transform>(actor).unwrap();
+            assert!(pose.translation.x <= 0.51 && (pose.translation.y - start.y).abs() < 0.02);
+            if tick == 1 {
+                assert!((pose.translation.x - 3. / 64.).abs() < 0.001);
+            }
+            if tick == 16 {
+                assert!(pose.translation.x > 0.3);
+                assert_eq!(z.action, EnemyAnimation::Stunned);
+                assert_eq!(
+                    z.animation_clip(enemy, world.resource::<GameDefinition>())
+                        .unwrap()
+                        .seconds,
+                    0.125
+                );
+            }
+        }
+        world.run_system_once(slick).unwrap();
+        let z = world.get::<Zombie>(actor).unwrap();
+        assert_eq!(z.action, EnemyAnimation::Idle);
+        assert_eq!(z.stunned, 0.);
+        // One entry sound and one timed fall, even with the victim still in the pool.
+        assert_eq!(
+            world
+                .query::<&crate::audio::SoundRequest>()
+                .iter(world)
+                .count(),
+            2
+        );
+        world.get_mut::<Transform>(actor).unwrap().translation.z = 3.;
+        world.run_system_once(slick).unwrap();
+        assert!(world.get::<Sliding>(actor).is_none());
+        world.get_mut::<Transform>(actor).unwrap().translation = start;
+        world.get_mut::<Zombie>(actor).unwrap().velocity = Vec3::X;
+        // A bind-only pose is not a playable recovery.
+        let set_recovery = |world: &mut World, path| {
+            world
+                .resource_mut::<GameDefinition>()
+                .scene_models
+                .get_mut("actor.glb")
+                .unwrap()
+                .clips
+                .insert("ai_zombie_stand_slipslide_recover".into(), path)
+        };
+        let recovery = set_recovery(world, None).unwrap();
+        world.run_system_once(slick).unwrap();
+        assert!(world.get::<Sliding>(actor).is_none());
+        set_recovery(world, recovery);
+        world.run_system_once(slick).unwrap();
+        assert_eq!(
+            world.get::<Zombie>(actor).unwrap().action,
+            EnemyAnimation::Stunned
+        );
+        // A scripted move can take over without inheriting a stale slide timer.
+        let mut z = world.get_mut::<Zombie>(actor).unwrap();
+        z.scripted_traverse(
+            start,
+            Quat::IDENTITY,
+            "gap",
+            &crate::origins::EnemyTraversalDefinition {
+                animation: ContentId("animation.gap".into()),
+                seconds: 1.,
+                motion: vec![],
+            },
+        );
+        assert!(z.scripted_motion());
+        assert_eq!(z.stunned, 0.);
+    }
+
+    #[test]
+    fn goo_contact_follows_the_floor_plane_instead_of_the_body_center() {
+        let pool = Spot {
+            origin: Vec3::ZERO,
+            normal: Vec3::new(-0.6, 0.8, 0.),
+            delay: 0.,
+            life: 1.,
+        };
+        assert!(pool.touches(Vec3::new(1., 0.75, 0.)));
+        assert!(!pool.touches(Vec3::X));
+        assert!(!pool.touches(Vec3::Y));
+        assert!(!pool.touches(Vec3::Z * 61. * INCH));
     }
 }
