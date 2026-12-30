@@ -729,7 +729,7 @@ impl LoadedWorld {
                         surface.source_surface_index,
                     ));
                 }
-                let pass = source.world_pass();
+                let pass = source.bsp_pass();
                 if let Some(rays) = &mut rays
                     && (pass != NativeWorldPass::Translucent
                         || matches!(binding, BoundMaterial::Water(..)))

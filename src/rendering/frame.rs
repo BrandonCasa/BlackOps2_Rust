@@ -1,3 +1,4 @@
+use super::native::{NativeOrderedDraws, NativeWorldPass};
 use super::native_effect::NativeEffectView;
 use super::native_water::{PreparedWaterView, render_water};
 use bevy::{
@@ -177,6 +178,7 @@ impl Plugin for NativeFramePlugin {
                         resolve_float_z,
                         snapshot_scene,
                         render_water,
+                        super::native::render_ordered::<{ NativeWorldPass::RefractiveOpaque as u8 }>,
                         resolve_water_float_z,
                         super::hybrid::trace.run_if(super::hybrid::enabled),
                         super::native::render_ordered::<
@@ -861,13 +863,22 @@ fn resolve_float_z(
 }
 
 fn resolve_water_float_z(
-    view: ViewQuery<(DepthResolveView, Option<&PreparedWaterView>)>,
+    view: ViewQuery<(DepthResolveView, Option<&PreparedWaterView>, &ExtractedView)>,
+    ordered: Res<NativeOrderedDraws>,
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     ctx: RenderContext,
 ) {
-    let (view, water) = view.into_inner();
-    if water.is_some_and(PreparedWaterView::has_draws) {
+    let (view, water, camera) = view.into_inner();
+    if water.is_some_and(PreparedWaterView::has_draws)
+        || ordered
+            .0
+            .get(&(
+                camera.retained_view_entity,
+                NativeWorldPass::RefractiveOpaque,
+            ))
+            .is_some_and(|draws| !draws.is_empty())
+    {
         resolve_depth(view, &images, &cache, ctx);
     }
 }

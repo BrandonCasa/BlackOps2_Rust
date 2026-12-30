@@ -1,4 +1,5 @@
 use super::material::MaterialTexture;
+use super::native_effect::{ExtractedEffectView, effect_scene_layout};
 use super::uniform_group::{Bindings, Group};
 use bevy::{
     asset::{RenderAssetUsages, UntypedAssetId},
@@ -237,6 +238,7 @@ pub enum NativeWorldPass {
     EmissiveOpaque,
     Translucent,
     QuasiOpaque,
+    RefractiveOpaque,
 }
 
 #[derive(Clone, Copy)]
@@ -957,6 +959,10 @@ enum NativeWorldFamily {
 }
 
 impl NativeWorldFamily {
+    fn samples_depth(self) -> bool {
+        matches!(self, Self::Map(layout) if layout.depth)
+    }
+
     /// Binding 6 is always a cube probe when present. These descriptors
     /// contain no device handles and can be shared across render worlds.
     fn material_layout(self) -> &'static BindGroupLayoutDescriptor {
@@ -1418,6 +1424,7 @@ impl NativePipeline {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct NativePipelineKey {
     map_shader: Option<Handle<Shader>>,
+    depth_filtering: bool,
     hybrid: bool,
     samples: u32,
     state: NativeWorldState,
@@ -1532,13 +1539,17 @@ impl SpecializedRenderPipeline for NativePipeline {
             NoBaseGlossRevealLayered => "fragment_no_base_gloss_reveal_layer",
             GeometricLayered => "fragment_geometric_layer",
         };
+        let mut layout = vec![
+            self.scene_layout.clone(),
+            self.object_layout.clone(),
+            key.family.material_layout().clone(),
+        ];
+        if key.family.samples_depth() {
+            layout.push(effect_scene_layout(key.depth_filtering));
+        }
         RenderPipelineDescriptor {
             label: Some("T6 lightmapped world".into()),
-            layout: vec![
-                self.scene_layout.clone(),
-                self.object_layout.clone(),
-                key.family.material_layout().clone(),
-            ],
+            layout,
             vertex: VertexState {
                 shader: shader.clone(),
                 entry_point: Some(vertex.into()),
@@ -1796,8 +1807,13 @@ pub(crate) fn queue_native_world(
     geometries: Res<RenderAssets<PreparedNativeGeometry>>,
     materials: Res<RenderAssets<PreparedNativeMaterial>>,
     views: Query<
-        (&ExtractedView, &RenderVisibleEntities, &ViewTarget, &Msaa),
-        With<NativeWorldScene>,
+        (
+            &ExtractedView,
+            &RenderVisibleEntities,
+            &Msaa,
+            Option<&ExtractedEffectView>,
+        ),
+        (With<NativeWorldScene>, With<ViewTarget>),
     >,
     surfaces: Query<(&ExtractedNativeSurface, &NativeWorldObject)>,
     mut queued: Local<HashMap<RetainedViewEntity, OpaqueBins>>,
@@ -1807,12 +1823,12 @@ pub(crate) fn queue_native_world(
         draws.clear();
         views
             .iter()
-            .any(|(candidate, _, _, _)| candidate.retained_view_entity == *view)
+            .any(|(candidate, ..)| candidate.retained_view_entity == *view)
     });
     let draw_function = draw_functions
         .read()
         .id::<(SetItemPipeline, DrawNativeWorld)>();
-    for (view, visible, _target, msaa) in &views {
+    for (view, visible, msaa, effect_view) in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
@@ -1831,8 +1847,17 @@ pub(crate) fn queue_native_world(
             let Some(material) = materials.get(surface.material) else {
                 continue;
             };
+            let depth_filtering = if material.family.samples_depth() {
+                let Some(view) = effect_view else {
+                    continue;
+                };
+                view.filtering
+            } else {
+                false
+            };
             let key = NativePipelineKey {
                 map_shader: material.map_shader.clone(),
+                depth_filtering,
                 hybrid: super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent,
                 samples: msaa.samples(),
                 state: surface.state,
@@ -2003,6 +2028,9 @@ pub(super) fn render_ordered<const PASS: u8>(
         x if x == NativeWorldPass::EmissiveOpaque as u8 => {
             (NativeWorldPass::EmissiveOpaque, "T6 emissiveOpaque")
         }
+        x if x == NativeWorldPass::RefractiveOpaque as u8 => {
+            (NativeWorldPass::RefractiveOpaque, "T6 refractive opaque")
+        }
         x if x == NativeWorldPass::Translucent as u8 => {
             (NativeWorldPass::Translucent, "T6 translucent")
         }
@@ -2060,6 +2088,12 @@ pub(super) fn render_ordered<const PASS: u8>(
             continue;
         };
         pass.set_render_pipeline(pipeline);
+        if material.family.samples_depth() {
+            let Some((depth, frame)) = effect_depth else {
+                continue;
+            };
+            pass.set_bind_group(3, &depth.bind_group, &[frame.index()]);
+        }
         draw_surface(
             &mut pass,
             surface,

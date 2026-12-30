@@ -266,7 +266,11 @@ impl MaterialDefinition {
         for name in &program.textures {
             if name == "resolvedPostSun" {
                 if model
-                    || self.world_pass() != super::native::NativeWorldPass::Translucent
+                    || !matches!(
+                        self.bsp_pass(),
+                        super::native::NativeWorldPass::Translucent
+                            | super::native::NativeWorldPass::RefractiveOpaque
+                    )
                     || resolved_slot.replace(textures.len()).is_some()
                 {
                     return Err(format!("Invalid resolved scene binding for {family}"));
@@ -339,6 +343,20 @@ impl MaterialDefinition {
             ))
         };
         bind().map_err(|error| format!("Material {}: {error}", self.path.display()))
+    }
+
+    pub(super) fn bsp_pass(&self) -> super::native::NativeWorldPass {
+        use super::native::NativeWorldPass;
+        let pass = self.world_pass();
+        // Depth-sampling water must follow the scene snapshot, even when
+        // its material writes opaque color and depth.
+        if pass != NativeWorldPass::Translucent
+            && self.source_program.as_ref().is_some_and(|p| p.layout.depth)
+        {
+            NativeWorldPass::RefractiveOpaque
+        } else {
+            pass
+        }
     }
 
     pub(crate) fn world_pass(&self) -> super::native::NativeWorldPass {
@@ -481,6 +499,31 @@ mod shadow_tests {
         assert_eq!(sampler.min_filter, FilterMode::Linear);
         assert_eq!(sampler.mag_filter, FilterMode::Linear);
         assert_eq!(sampler.mipmap_filter, MipmapFilterMode::Nearest);
+    }
+
+    #[test]
+    fn only_depth_sampling_opaque_world_draws_move_after_the_snapshot() {
+        use crate::rendering::{native::NativeWorldPass, native_map::Program};
+
+        let mut material: MaterialDefinition = serde_json::from_value(serde_json::json!({
+            "_type": "material", "_game": "t6", "_version": 1,
+            "techniqueSet": "wpc_test", "cameraRegion": "litOpaque", "gameFlags": [],
+            "surfaceTypeBits": 0, "sortKey": 0, "stateBitsEntry": [],
+            "textures": [], "constants": [], "stateBits": []
+        }))
+        .unwrap();
+        assert!(material.bsp_pass() == NativeWorldPass::Opaque);
+        let mut program = Program {
+            textures: vec!["resolvedPostSun".into()],
+            constants: Vec::new(),
+            layout: default(),
+        };
+        program.layout.depth = true;
+        material.source_program = Some(Box::new(program));
+        assert!(material.bsp_pass() == NativeWorldPass::RefractiveOpaque);
+        assert!(material.world_pass() == NativeWorldPass::Opaque);
+        material.camera_region = "litTrans".into();
+        assert!(material.bsp_pass() == NativeWorldPass::Translucent);
     }
 
     #[test]
