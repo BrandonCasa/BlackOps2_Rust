@@ -455,6 +455,7 @@ fn receive_frame(
 pub(super) fn inspect(world: &mut World) -> serde_json::Value {
     use serde_json::json;
     let (view_ready, rigs) = super::display::ready_rigs(world);
+    let grips = super::display::inspect_grips(world);
     let mut players = world.query::<(Entity, &Survivor, &Transform, &Vitality)>();
     let mut walkers = world.query::<(Entity, &Walker, &Transform, &Vitality)>();
     let game = world.resource::<GameDefinition>();
@@ -470,6 +471,7 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
         json!({
             "id": s.id, "name": s.name, "local": local == Some(s.id),
             "rig_ready": if local == Some(s.id) { view_ready } else { rigs.contains(&entity) },
+            "grip":grips.get(&entity),
             "prompt": s.prompt,
             "open_doors": doors,
             "position": pose.translation.to_array(), "velocity": s.player.velocity.to_array(),

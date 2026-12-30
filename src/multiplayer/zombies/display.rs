@@ -17,6 +17,9 @@ mod first_person;
 mod hud;
 mod sounds;
 
+#[cfg(feature = "dev-tools")]
+pub(super) use actors::inspect_grips;
+
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct LocalInput;
 

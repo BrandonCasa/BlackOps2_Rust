@@ -312,6 +312,9 @@ fn two_builders_can_install_concurrently_but_only_one_claims() {
             assert!(bench.parts[i] == Stage::Carried(player.id));
         }
         for player in &mut players {
+            // Direct bench calls skip the host's normal weapon update. Let
+            // the starter finish raising while these players install parts.
+            player.inventory.tick(1.5, default(), &game.content.weapons);
             assert!(bench.interact(&game, &layout, player, layout.bench, true, 1.5));
         }
         assert_eq!(bench.progress[..2], [1.5, 1.5]);

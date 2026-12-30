@@ -10,7 +10,11 @@ use crate::{
 use std::f32::consts::FRAC_PI_2;
 
 mod clips;
+mod grip;
 mod parts;
+
+#[cfg(feature = "dev-tools")]
+pub(in crate::multiplayer::zombies) use grip::inspect_grips;
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Startup, clips::prepare)

@@ -26,7 +26,24 @@ pub(super) struct Mount {
 }
 
 #[derive(Component)]
-pub(super) struct JointChain(Vec<Entity>);
+pub(super) struct JointChain(pub(super) Vec<Entity>);
+
+impl JointChain {
+    pub(super) fn new(joint: Entity, root: Entity, parents: &Query<&ChildOf>) -> Self {
+        Self(
+            std::iter::once(joint)
+                .chain(parents.iter_ancestors(joint))
+                .take_while(|&entity| entity != root)
+                .collect(),
+        )
+    }
+
+    pub(super) fn matrix(&self, joints: &Query<&Transform, Without<Self>>) -> Option<Mat4> {
+        self.0.iter().try_fold(Mat4::IDENTITY, |pose, &joint| {
+            Some(joints.get(joint).ok()?.to_matrix() * pose)
+        })
+    }
+}
 
 #[derive(Component)]
 pub(super) struct PartialRoot;
@@ -73,11 +90,16 @@ pub(super) fn held_weapons(
                     Transform::IDENTITY,
                 ))
                 .id();
-            commands.spawn((
-                ChildOf(entity),
-                RenderOnly.root(&server, path),
-                Transform::IDENTITY,
-            ));
+            let model = commands
+                .spawn((
+                    ChildOf(entity),
+                    RenderOnly.root(&server, path),
+                    Transform::IDENTITY,
+                ))
+                .id();
+            if grip::applies(&weapon.id.0) {
+                commands.entity(entity).insert(grip::Model(model));
+            }
             for part in &weapon.pickup_parts {
                 commands.spawn((
                     ChildOf(entity),
@@ -93,6 +115,7 @@ pub(super) fn held_weapons(
 pub(super) fn bind(
     mut commands: Commands,
     mounts: Query<(Entity, &Mount, &ChildOf, Option<&SceneClips>)>,
+    models: Query<&grip::Model>,
     clips: Query<&SceneClips>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
@@ -106,6 +129,9 @@ pub(super) fn bind(
     for (entity, mount, parent, part) in &mounts {
         if !clips.get(mount.body).is_ok_and(|body| body.ready)
             || part.is_some_and(|clips| !clips.ready)
+            || models
+                .get(entity)
+                .is_ok_and(|model| children.get(model.0).is_err())
         {
             continue;
         }
@@ -119,13 +145,18 @@ pub(super) fn bind(
         {
             commands.entity(source).insert(PartialRoot);
         }
-        let chain = std::iter::once(joint)
-            .chain(parents.iter_ancestors(joint))
-            .take_while(|&e| e != parent.parent())
-            .collect();
+        if let Ok(model) = models.get(entity) {
+            commands.entity(entity).remove::<grip::Model>();
+            if let Some(grip) =
+                grip::Grip::bind(mount.body, parent.parent(), model.0, entity, find, &parents)
+            {
+                commands.entity(entity).insert(grip);
+            }
+        }
+        let chain = JointChain::new(joint, parent.parent(), &parents);
         commands
             .entity(entity)
-            .insert((JointChain(chain), Visibility::Inherited));
+            .insert((chain, Visibility::Inherited));
     }
 }
 
@@ -138,18 +169,17 @@ pub(super) fn align_roots(mut roots: Query<&mut Transform, With<PartialRoot>>) {
 
 pub(super) fn follow(
     joints: Query<&Transform, Without<JointChain>>,
-    mut attachments: Query<(&JointChain, &mut Transform)>,
+    mut attachments: Query<(&JointChain, &mut Transform, Option<&grip::Grip>)>,
 ) {
-    for (chain, mut pose) in &mut attachments {
-        let local = chain.0.iter().try_fold(Mat4::IDENTITY, |pose, &joint| {
-            Some(joints.get(joint).ok()?.to_matrix() * pose)
-        });
-        if let Some(local) = local {
+    for (chain, mut pose, grip) in &mut attachments {
+        if let Some(local) = chain.matrix(&joints) {
             // Each independently loaded mesh is normalized to metres once.
-            pose.set_if_neq(
-                Transform::from_matrix(local * Mat4::from_rotation_x(FRAC_PI_2))
-                    .with_scale(Vec3::ONE),
-            );
+            let mut mount = Transform::from_matrix(local * Mat4::from_rotation_x(FRAC_PI_2))
+                .with_scale(Vec3::ONE);
+            if let Some(grip) = grip {
+                let _ = grip.align(&mut mount, &joints);
+            }
+            pose.set_if_neq(mount);
         }
     }
 }
