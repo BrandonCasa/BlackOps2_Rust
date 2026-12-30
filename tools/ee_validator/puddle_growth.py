@@ -32,8 +32,9 @@ def _pixels(clean, frames):
     from rendering import region
 
     def mask(frame):
-        # The far side of the pool stays clear of the weapon and crosshair.
-        r, g, b = region(frame, (420, 270, 1500, 512)).split()
+        # Measure the left flank, away from the bright vertical splash at
+        # the impact point and the weapon on the right of the frame.
+        r, g, b = region(frame, (400, 500, 780, 710)).split()
         return ImageChops.subtract(ImageChops.darker(r, b), g)
 
     base = mask(clean)
@@ -46,9 +47,9 @@ def _pixels(clean, frames):
               f"No new rendered single-pool frame at +{i}: {gel}")
         previous = gel["completed_frames"]
         added = ImageChops.subtract(mask(shot), base)
-        areas[i] = sum(added.histogram()[12:]) / (added.width * added.height)
-    check(areas[54] > .08 and areas[2] < .65 * areas[54] and areas[9] < .8 * areas[54]
-          and areas[21] > 1.15 * areas[9] and areas[42] > .75 * areas[54],
+        areas[i] = sum(added.histogram()[15:]) / (added.width * added.height)
+    check(areas[54] > .25 and areas[2] < .40 * areas[54] and areas[9] < .75 * areas[54]
+          and areas[21] > 1.15 * areas[9] and abs(areas[42] - areas[54]) < .15,
           f"Floor pixels did not show an advancing front followed by a stable pool: {areas}")
     return areas
 

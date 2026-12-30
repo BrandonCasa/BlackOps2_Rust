@@ -48,9 +48,14 @@ def _layout(run, opening, overlap):
             dict(feet=feet, aim=t, view=t, velocity=[0, 0, 0], pose_only=True, include_tank=True)
             for t in targets])]
 
-    side = next((p["feet"] for p in results[:len(stands)]
-                 if supported(p) and min(distance(p["feet"], t) for t in near) > 1.7
-                 and all(visible(p["feet"], near + [middle]))), None)
+    # Reject staging poses displaced by a rail or wall and check a small
+    # fan around the projectile path in addition to the centre ray.
+    sights = [[t[0] + x, t[1], t[2] + z] for t in near + [middle]
+              for x, z in ((0., 0.), (.12, 0.), (-.12, 0.), (0., .12), (0., -.12))]
+    side = next((p["feet"] for p, desired in zip(results, stands)
+                 if supported(p) and distance(p["feet"], desired) < .16
+                 and min(distance(p["feet"], t) for t in near) > 1.7
+                 and all(visible(p["feet"], sights))), None)
     check(side, f"No supported overhead sightline at {middle}")
     layout = dict(start=start, view=view, side=side, middle=middle, targets=near)
     if overlap:

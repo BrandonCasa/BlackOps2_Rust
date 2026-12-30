@@ -13,11 +13,29 @@ class PuddleUnionTests(unittest.TestCase):
     def test_requires_a_visible_fresh_die_rise_match(self):
         for options in (["--map", "tranzit"], ["--map", "origins"], ["--map", "dierise", "--background"],
                         ["--map", "dierise", "--profile", "previous.json"]):
-            with patch("sys.argv", ["run.py", "--until", "puddle-union", *options]), patch("sys.stderr"), \
-                    patch("run.Path.mkdir") as create, self.assertRaises(SystemExit) as err:
-                run.main()
-            self.assertEqual(err.exception.code, 2)
-            create.assert_not_called()
+            for route in ("puddle-union", "puddle-overlap", "puddle-growth"):
+                with self.subTest(route=route, options=options), \
+                        patch("sys.argv", ["run.py", "--until", route, *options]), patch("sys.stderr"), \
+                        patch("run.Path.mkdir") as create, self.assertRaises(SystemExit) as err:
+                    run.main()
+                self.assertEqual(err.exception.code, 2)
+                create.assert_not_called()
+
+    @patch("puddle_union._lane", return_value=([0., 1., 0.], [12., 2.6, 0.]))
+    def test_rejects_a_rail_displacing_the_stance_or_occluding_adjacent_rays(self, _lane):
+        route = Mock()
+
+        def probe(method, poses, **kwargs):
+            if "view" in poses[0]:
+                self.assertEqual(len(poses), 15)
+                self.assertNotEqual(poses[0]["feet"][2], 1.5)
+                return dict(results=[dict(view_clear=i != 1 or p["feet"][2] > 0.) for i, p in enumerate(poses)])
+            positions = [[3.52, 1., p["feet"][2]] for p in poses]
+            positions[0][0] += .45
+            return dict(results=[dict(landed=10, clear=True, playable=True, feet=p) for p in positions])
+
+        route.client.rpc.side_effect = probe
+        self.assertEqual(_layout(route, {}, True)["side"], [3.52, 1., 1.75])
 
     @patch("puddle_union._lane", return_value=([0., 1., 0.], [12., 2.6, 0.]))
     def test_far_floor_is_selected_by_settled_distance_and_clear_sightline(self, _lane):
@@ -26,7 +44,7 @@ class PuddleUnionTests(unittest.TestCase):
         def probe(method, poses, **kwargs):
             if "view" in poses[0]:
                 return dict(results=[dict(view_clear=p["view"][0] != -4.) for p in poses])
-            positions = [[3.52, 1., 1.5]] * 4 + [[2., 1., 0.], [-4., 1., 0.], [0., 1., 4.5]]
+            positions = [[3.52, 1., p["feet"][2]] for p in poses[:4]] + [[2., 1., 0.], [-4., 1., 0.], [0., 1., 4.5]]
             return dict(results=[dict(landed=10, clear=True, playable=True, feet=p) for p in positions])
 
         route.client.rpc.side_effect = probe
