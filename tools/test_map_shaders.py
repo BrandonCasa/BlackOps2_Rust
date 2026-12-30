@@ -428,6 +428,18 @@ class ShaderCatalog(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid binding"):
                 export_level("mp_missing", [])
             self.assertEqual(disassemble.call_count, 2)
+            read_bytes = Path.read_bytes
+
+            def locked_entry(path):
+                if path.parent == cache:
+                    raise PermissionError(path)
+                return read_bytes(path)
+
+            with patch.object(Path, "read_bytes", locked_entry):
+                recovered = export_level("mp_locked", valid)
+            self.assertEqual(disassemble.call_count, 4)
+            self.assertEqual(recovered, export_level("mp_after_lock", valid))
+            self.assertEqual(disassemble.call_count, 4)
             override = oat / "mp_patch/shader_bin/ps_demo.cso"
             override.parent.mkdir(parents=True)
             override.write_bytes(b"invalid")
