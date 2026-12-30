@@ -470,21 +470,23 @@ pub(crate) fn pause_and_restart(
     {
         next.set(GameState::StartingSession);
     }
-    for (window, mut cursor) in &mut cursors {
-        let capture = window.focused
-            && **state == GameState::Playing
-            && !cheats.as_ref().is_some_and(|c| c.menu_open);
-        let grab_mode = if capture {
-            CursorGrabMode::Locked
-        } else {
-            CursorGrabMode::None
-        };
-        if cursor.grab_mode != grab_mode {
-            cursor.grab_mode = grab_mode;
-        }
-        if cursor.visible == capture {
-            cursor.visible = !capture;
-        }
+    for (window, cursor) in &mut cursors {
+        let playing =
+            **state == GameState::Playing && !cheats.as_ref().is_some_and(|c| c.menu_open);
+        update_cursor(window, cursor, playing);
+    }
+}
+
+pub(crate) fn update_cursor(window: &Window, mut cursor: Mut<CursorOptions>, playing: bool) {
+    let grab = playing && window.visible && window.focused;
+    let mode = if grab {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.visible == grab || cursor.grab_mode != mode {
+        cursor.visible = !grab;
+        cursor.grab_mode = mode;
     }
 }
 

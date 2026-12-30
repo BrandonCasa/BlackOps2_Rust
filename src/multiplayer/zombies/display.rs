@@ -8,7 +8,7 @@ use crate::{
 };
 use bevy::{
     prelude::*,
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorOptions, PrimaryWindow},
 };
 
 mod actors;
@@ -65,28 +65,18 @@ fn leave_match(
     mut launch: MessageWriter<Launch>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    let Ok((window, mut cursor)) = windows.single_mut() else {
+    let Ok((window, cursor)) = windows.single_mut() else {
         return;
     };
     if let Some(reason) = client.as_deref().and_then(Client::error) {
-        cursor.visible = true;
-        cursor.grab_mode = CursorGrabMode::None;
+        input::update_cursor(window, cursor, false);
         launch.write(Launch::Disconnected(format!("Disconnected. {reason}")));
         return;
     }
     let finished = survival.over;
     let leave = window.focused
         && (keys.just_pressed(KeyCode::Escape) || (finished && keys.just_pressed(KeyCode::Enter)));
-    let grab = !finished && !leave && window.visible && window.focused;
-    let mode = if grab {
-        CursorGrabMode::Locked
-    } else {
-        CursorGrabMode::None
-    };
-    if cursor.visible == grab || cursor.grab_mode != mode {
-        cursor.visible = !grab;
-        cursor.grab_mode = mode;
-    }
+    input::update_cursor(window, cursor, !finished && !leave);
     if leave {
         launch.write(Launch::Menu);
     }

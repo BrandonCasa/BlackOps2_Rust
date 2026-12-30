@@ -353,6 +353,38 @@ fn class_changes_only_apply_after_validation() {
 }
 
 #[test]
+fn match_releases_and_recaptures_the_cursor_without_a_menu_command() {
+    use bevy::window::CursorGrabMode;
+    let mut app = App::new();
+    app.init_resource::<InputBlocked>()
+        .insert_resource(Menu::new(PathBuf::new(), true, false, None))
+        .add_systems(Update, cursor);
+    let id = app
+        .world_mut()
+        .spawn((PrimaryWindow, Window::default()))
+        .id();
+    for (focused, visible, blocked) in [
+        (true, true, false),
+        (false, true, false),
+        (true, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let mut window = app.world_mut().get_mut::<Window>(id).unwrap();
+        window.focused = focused;
+        window.visible = visible;
+        if blocked {
+            app.world_mut().resource_mut::<InputBlocked>().0 = true;
+        }
+        app.update();
+        let options = app.world().get::<CursorOptions>(id).unwrap();
+        let grabbed = focused && visible && !blocked;
+        assert_eq!(options.visible, !grabbed);
+        assert_eq!(options.grab_mode == CursorGrabMode::Locked, grabbed);
+    }
+}
+
+#[test]
 fn pause_commands_apply_the_field_of_view_and_class_to_the_match() {
     fn command(app: &mut App, command: MenuCommand) {
         app.world_mut().write_message(command);

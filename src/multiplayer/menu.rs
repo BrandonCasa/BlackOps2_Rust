@@ -20,7 +20,7 @@ use crate::{
 use bevy::{
     input::{ButtonState, keyboard::KeyboardInput, mouse::MouseWheel},
     prelude::*,
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorOptions, PrimaryWindow},
 };
 use classes::Slot;
 use lobby::{Field, LobbyState, MatchOption};
@@ -808,18 +808,12 @@ fn apply(
 fn cursor(
     blocked: Res<InputBlocked>,
     menu: Res<Menu>,
-    mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
+    mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    if !menu.in_match || !blocked.is_changed() {
-        return;
-    }
-    if let Ok(mut cursor) = cursor.single_mut() {
-        cursor.visible = blocked.0;
-        cursor.grab_mode = if blocked.0 {
-            CursorGrabMode::None
-        } else {
-            CursorGrabMode::Locked
-        };
+    if menu.in_match
+        && let Ok((window, cursor)) = windows.single_mut()
+    {
+        crate::input::update_cursor(window, cursor, !blocked.0);
     }
 }
 
