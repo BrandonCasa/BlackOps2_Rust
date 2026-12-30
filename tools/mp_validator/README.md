@@ -1,6 +1,8 @@
 # Multiplayer BRP gameplay checks
 
 Build the standalone executable with dev tools, then run the checks from the checkout root.
+The runner checks the game's process ID before driving it. Rebuild older executables if
+the state check reports a different process or an outdated build.
 Use game data exported locally for the map under test. The menu and render checks use Vulkan.
 Graphical checks open a visible 1600 × 900 window by default. Use `--background` to hide it.
 Dedicated servers and headless clients have no game window. The Nuketown render check uses Pillow to compare player and weapon pixels from the same camera before and after a weapon swap and an opponent entering the scene.

@@ -113,6 +113,21 @@ class GameStopTests(unittest.TestCase):
         self.game.call = Mock()
         self.game.process = Mock(spec=subprocess.Popen)
         self.game.process.poll.return_value = None
+        self.game.process.pid = 11
+        self.game.last = {"process_id": 11}
+
+    def test_state_from_a_different_process_prevents_quit_on_that_port(self):
+        for state in ({"process_id": 12}, {}, None):
+            self.game.rpc = Mock(return_value=state)
+            with self.assertRaisesRegex(RuntimeError, "different game process"):
+                self.game.state()
+            self.game.stop()
+            self.game.call.assert_not_called()
+
+    def test_commands_include_the_owned_child_pid(self):
+        self.game.rpc = Mock()
+        Game.call(self.game, "step", ticks=3)
+        self.game.rpc.assert_called_once_with("command", {"action": "step", "ticks": 3, "process_id": 11})
 
     def test_teardown_runs_even_when_writing_the_failure_snapshot_fails(self):
         self.game.last = {"ready": True}

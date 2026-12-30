@@ -120,6 +120,7 @@ fn snapshot(world: &mut World) -> Value {
     let menu = menu::status(world);
     let config = world.get_resource::<MatchConfig>();
     let mut value = json!({
+        "process_id": std::process::id(),
         "ready": (config.is_none() && menu.is_some()) || world.contains_resource::<LevelReady>() && driver.tick > 0 && !driver.pause_after_start,
         "tick": driver.tick, "frame": driver.frames, "launch": driver.launch,
         "paused": world.resource::<Time<Virtual>>().is_paused(),
@@ -234,8 +235,15 @@ fn entity(world: &mut World, id: u32) -> Result<Entity, BrpError> {
 }
 
 fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let request: Action = serde_json::from_value(params.ok_or_else(|| error("Missing command"))?)
-        .map_err(|err| error(err.to_string()))?;
+    let mut params = params.ok_or_else(|| error("Missing command"))?;
+    // A validator opens a new connection per request. Its previous state
+    // response may belong to a process that has since released the port.
+    if let Some(pid) = params.as_object_mut().and_then(|p| p.remove("process_id"))
+        && pid.as_u64() != Some(u64::from(std::process::id()))
+    {
+        return Err(error("Command belongs to a different game process"));
+    }
+    let request: Action = serde_json::from_value(params).map_err(|err| error(err.to_string()))?;
     match request {
         Action::Menu { command } => {
             if !world.contains_resource::<Messages<MenuCommand>>() {
@@ -352,4 +360,27 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
         }
     }
     Ok(json!({"frame": world.resource::<Driver>().frames}))
+}
+
+#[test]
+fn stale_runner_cannot_quit_a_replacement_game() {
+    let mut app = App::new();
+    app.init_resource::<Driver>();
+    let pid = std::process::id();
+    for owner in [json!(pid.wrapping_add(1)), Value::Null, json!("")] {
+        assert!(
+            command(
+                In(Some(json!({"action":"quit","process_id":owner}))),
+                app.world_mut()
+            )
+            .is_err()
+        );
+    }
+    assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+    command(
+        In(Some(json!({"action":"quit","process_id":pid}))),
+        app.world_mut(),
+    )
+    .unwrap();
+    assert_eq!(app.world().resource::<Messages<AppExit>>().len(), 1);
 }

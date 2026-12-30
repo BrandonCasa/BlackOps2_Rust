@@ -79,11 +79,12 @@ class Game:
             return
         # The renderer may still be releasing GPU resources after BRP has stopped.
         headless = "--headless" in self.args or "--dedicated" in self.args
-        try:
-            self.call("quit")
-        except (OSError, RuntimeError, ValueError, http.client.HTTPException):
-            if self.process.poll() is not None:
-                return
+        if self.last is not None:
+            try:
+                self.call("quit")
+            except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+                if self.process.poll() is not None:
+                    return
         try:
             self.process.wait(timeout=6 if headless else 30)
         except subprocess.TimeoutExpired:
@@ -121,10 +122,14 @@ class Game:
         return reply["result"]
 
     def call(self, method, **kwargs):
-        return self.rpc("command", {"action": method, **kwargs})
+        return self.rpc("command", {"action": method, **kwargs, "process_id": self.process.pid})
 
     def state(self):
-        self.last = self.rpc("state")
+        state = self.rpc("state")
+        if not isinstance(state, dict) or state.get("process_id") != self.process.pid:
+            self.last = None
+            raise RuntimeError("BRP state belongs to a different game process or an outdated build")
+        self.last = state
         return self.last
 
     def wait(self, predicate, timeout=10.0):
