@@ -1,4 +1,4 @@
-"""Exercise the shared Die Rise alias graph without an installation or any recordings."""
+"""Exercise exact shared effects without an installation or any recordings."""
 import json
 from pathlib import Path
 import sys
@@ -17,17 +17,18 @@ EMPTY = "wpn_crossbow_dryfire_plr"
 RELOAD = "fly_bal_knife_load"
 
 
-def sound_graph(zone="zm_highrise", *, missing=None, local=()):
+def sound_graph(zone="zm_highrise", *, missing=None, local=(), installed=None):
     shared = dict.fromkeys(("dst_spark_pop", "dst_spark_thin", "zmb_pwr_rm_bolt_impact",
                             "zmb_pwr_rm_trail", "evt_fridge_locker_close", "evt_fridge_locker_open",
                             "zmb_vault_bank_withdraw", "zmb_vault_bank_deposit",
                             "wpn_bal_knife_pickup_npc", "dst_spark_sml", EMPTY, RELOAD, SHOT))
     shared.update({UPGRADED: LEFT, LEFT: RIGHT, RIGHT: SHOT})
     shared.pop(missing, None)
+    installed = installed or {}
 
     def walk(path):
         bank = Path(path).stem
-        aliases = shared if bank == "so_zclassic_zm_transit" else dict.fromkeys(local)
+        aliases = shared if bank == "so_zclassic_zm_transit" else dict.fromkeys(installed.get(bank, local))
         rows = [{"name": key, "secondary": value} for key, value in aliases.items()]
         asset = SimpleNamespace(name=bank, record=dict(ducks=[], radverbs=[], alias=rows))
         return SimpleNamespace(check=lambda: None, by_type=lambda _: [asset])
@@ -42,11 +43,19 @@ def sound_graph(zone="zm_highrise", *, missing=None, local=()):
     }
     args = SimpleNamespace(zone=Path(zone + ".ff"), game=Path("."))
     with patch.dict(sys.modules, modules), patch.object(map_audio, "Driver", return_value=driver), \
+            patch.object(Path, "is_file", lambda path: path.stem in installed), \
             patch.object(map_audio, "sound_zones", return_value=[args.zone]):
         return map_audio.catalog(args, None)[0]["audio"]
 
 
 class BallisticKnifeAudio(unittest.TestCase):
+    def test_buried_uses_the_exact_knife_dry_fire_without_importing_a_new_report(self):
+        aliases = sound_graph("zm_buried")["aliases"]
+        self.assertEqual(aliases[EMPTY]["native"][0]["bank"], "so_zclassic_zm_transit")
+        self.assertFalse({SHOT, UPGRADED, RELOAD}.intersection(aliases))
+        with self.assertRaisesRegex(ValueError, EMPTY):
+            sound_graph("zm_buried", missing=EMPTY)
+
     def test_upgraded_shot_keeps_the_complete_secondary_chain_and_local_priority(self):
         audio = sound_graph(local=[SHOT])
         aliases = audio["aliases"]
@@ -83,3 +92,21 @@ class BallisticKnifeAudio(unittest.TestCase):
                 self.assertEqual(result["bindings"][f"weapon.{name}.{action}"], expected)
             self.assertEqual(result["bindings"][f"weapon.{name}.dry_fire"], EMPTY)
         self.assertEqual(result["timelines"]["animation." + clip], [{"seconds": 0.5, "alias": RELOAD}])
+
+
+class TransitReloadAudio(unittest.TestCase):
+    def test_base_game_remains_supported(self):
+        audio = sound_graph("zm_transit", local=["fly_cloth_plr"])
+        self.assertEqual(set(audio["aliases"]), {"fly_cloth_plr"})
+
+    def test_only_requested_missing_effects_are_loaded_in_local_priority_order(self):
+        gear, medium, small = "fly_gear_reload_plr", "fly_reload_cloth_med", "fly_reload_cloth_sm"
+        installed = {"zm_highrise": [gear, medium, "unrelated"], "zm_tomb": [medium, small, SHOT]}
+        audio = sound_graph("zm_transit", local=[gear], installed=installed)
+        origins = {name: row["native"][0]["bank"] for name, row in audio["aliases"].items()}
+        self.assertEqual(origins, {gear: "zm_transit", medium: "zm_highrise", small: "zm_tomb"})
+
+    def test_buried_alone_can_supply_all_reload_aliases(self):
+        effects = {"fly_gear_reload_plr", "fly_reload_cloth_med", "fly_reload_cloth_sm"}
+        audio = sound_graph("zm_transit", installed={"zm_buried": effects})
+        self.assertEqual(set(audio["aliases"]), effects)

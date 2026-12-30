@@ -143,36 +143,49 @@ def catalog(args, banks):
                 if item["name"]:
                     raw[item["name"].lower()] = alias_list(asset.name, item, banks, checks)["entries"]
         del walk
+    def include_effects(path, requested):
+        missing = requested - raw.keys()
+        if not missing:
+            return
+        walk = backends.for_fastfile(str(path)).walk(str(path))
+        walk.check()
+        for asset in walk.by_type("soundbank"):
+            if asset.name.startswith(","):
+                continue
+            for item in asset.record["alias"] or ():
+                name = (item["name"] or "").lower()
+                if name in missing:
+                    raw[name] = alias_list(asset.name, item, banks, checks)["entries"]
+                    if asset.name not in sources:
+                        sources.append(asset.name)
+
     if args.zone.stem in ("zm_highrise", "zm_buried"):
-        # Both towers use TranZit's wire sparks and power bolts. The Highrise
-        # patch also uses its locker, bank, ballistic knife and barrel explosion.
-        shared = {"dst_spark_pop", "dst_spark_thin", "zmb_pwr_rm_bolt_impact", "zmb_pwr_rm_trail"}
+        # Both maps use TranZit's wire sparks, power bolts and ballistic-knife
+        # dry fire. The Highrise patch also needs its weapon report and layers.
+        shared = {"dst_spark_pop", "dst_spark_thin", "zmb_pwr_rm_bolt_impact", "zmb_pwr_rm_trail",
+                  "wpn_crossbow_dryfire_plr"}
         if args.zone.stem == "zm_highrise":
             shared.update(("evt_fridge_locker_close", "evt_fridge_locker_open",
                            "zmb_vault_bank_withdraw", "zmb_vault_bank_deposit",
                            "wpn_bal_knife_pickup_npc", "dst_spark_sml",
-                           "wpn_crossbow_dryfire_plr", "fly_bal_knife_load",
+                           "fly_bal_knife_load",
                            # The upgraded shot layers both flux sounds over the base shot.
                            "wpn_bal_knife_fire_plr_pap", "wpn_bal_knife_flux_l_plr_pap",
                            "wpn_bal_knife_flux_r_plr_pap", "wpn_bal_knife_fire_plr"))
-        shared.difference_update(raw)
-        if shared:
-            path = str(args.zone.with_name("so_zclassic_zm_transit.ff"))
-            walk = backends.for_fastfile(path).walk(path)
-            walk.check()
-            for asset in walk.by_type("soundbank"):
-                if asset.name.startswith(","):
-                    continue
-                for item in asset.record["alias"] or ():
-                    name = (item["name"] or "").lower()
-                    if name in shared:
-                        raw[name] = alias_list(asset.name, item, banks, checks)["entries"]
-                        if asset.name not in sources:
-                            sources.append(asset.name)
-            del walk
-            missing = shared - raw.keys()
-            if missing:
-                raise ValueError(f"Missing shared {args.zone.stem} aliases: {sorted(missing)}")
+        include_effects(args.zone.with_name("so_zclassic_zm_transit.ff"), shared)
+        missing = shared - raw.keys()
+        if missing:
+            raise ValueError(f"Missing shared {args.zone.stem} aliases: {sorted(missing)}")
+    elif args.zone.stem == "zm_transit":
+        # These exact cloth/gear notes are on the base weapon tracks, but the
+        # base bank omits them. Never require an add-on to export TranZit.
+        reloads = {"fly_gear_reload_plr", "fly_reload_cloth_med", "fly_reload_cloth_sm"}
+        for zone in ("zm_highrise", "zm_buried", "zm_tomb"):
+            if reloads <= raw.keys():
+                break
+            path = args.zone.with_name(zone + ".ff")
+            if path.is_file():
+                include_effects(path, reloads)
     if checks:
         raise ValueError(f"Local bank index validation failed: {dict(checks)}")
     sounds = []
