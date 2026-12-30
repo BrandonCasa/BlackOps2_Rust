@@ -16,7 +16,7 @@ use super::{
 };
 use crate::input::{Setting, SettingsMenu};
 use crate::{
-    input::{Action, Binding, ControlSettings, settings},
+    input::{Action, Binding, ControlSettings, gamepad::Gamepads, settings},
     maps::MapId,
 };
 use bevy::{
@@ -841,6 +841,7 @@ fn cursor(
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    pads: Gamepads,
     mut typed: MessageReader<KeyboardInput>,
     mut scroll: MessageReader<MouseWheel>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -853,7 +854,9 @@ fn input(
         out.write(command);
     };
     if menu.page == Page::Playing {
-        if controls.just_pressed(Action::Pause, &keys, &mouse) || keys.just_pressed(KeyCode::Escape)
+        if controls.just_pressed(Action::Pause, &keys, &mouse)
+            || keys.just_pressed(KeyCode::Escape)
+            || pads.just_pressed(GamepadButton::Start)
         {
             send(MenuCommand::Back);
         }
@@ -864,7 +867,7 @@ fn input(
     let wheel: f32 = scroll.read().map(|w| w.y).sum();
     if let Some(_action) = menu.capture {
         typed.clear();
-        if keys.just_pressed(KeyCode::Escape) {
+        if keys.just_pressed(KeyCode::Escape) || pads.just_pressed(GamepadButton::East) {
             send(MenuCommand::Back);
         } else if keys.just_pressed(KeyCode::Delete) {
             send(MenuCommand::Clear);
@@ -882,6 +885,14 @@ fn input(
         return;
     }
     if menu.edit.is_some() {
+        if typed.is_empty() {
+            if pads.just_pressed(GamepadButton::East) {
+                send(MenuCommand::Back);
+            } else if pads.just_pressed(GamepadButton::South) {
+                send(MenuCommand::Select);
+            }
+            return;
+        }
         for event in typed.read().filter(|e| e.state == ButtonState::Pressed) {
             match event.key_code {
                 KeyCode::Enter | KeyCode::NumpadEnter => send(MenuCommand::Select),
@@ -913,7 +924,10 @@ fn input(
             }
         }
     }
-    if mouse.just_pressed(MouseButton::Right) {
+    if mouse.just_pressed(MouseButton::Right)
+        || pads.just_pressed(GamepadButton::East)
+        || (menu.page == Page::Pause && pads.just_pressed(GamepadButton::Start))
+    {
         send(MenuCommand::Back);
     } else if wheel != 0. {
         send(if wheel > 0. {
@@ -936,6 +950,18 @@ fn input(
             (KeyCode::Space, MenuCommand::Select),
         ] {
             if keys.just_pressed(key) {
+                send(command);
+                return;
+            }
+        }
+        for (button, command) in [
+            (GamepadButton::DPadUp, MenuCommand::Up),
+            (GamepadButton::DPadDown, MenuCommand::Down),
+            (GamepadButton::DPadLeft, MenuCommand::Left),
+            (GamepadButton::DPadRight, MenuCommand::Right),
+            (GamepadButton::South, MenuCommand::Select),
+        ] {
+            if pads.just_pressed(button) {
                 send(command);
                 break;
             }

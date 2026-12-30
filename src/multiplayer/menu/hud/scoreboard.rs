@@ -1,9 +1,9 @@
 use super::{
-    ControlSettings, DARK, ENEMY, FRIEND, LocalPlayer, MUTED, MatchRules, Menu, MenuFont, ORANGE,
-    PALE, Page, Phase, Soldier, canvas, frame, icon, label, rect, short,
+    DARK, ENEMY, FRIEND, LocalPlayer, MUTED, MatchRules, Menu, MenuFont, ORANGE, PALE, Page, Phase,
+    Soldier, canvas, frame, icon, label, rect, short,
 };
 use crate::{
-    input::Action,
+    input::{GameInput, gamepad::Gamepads},
     multiplayer::{Launch, MatchConfig, maps, network::Client, rules::Mode},
 };
 use bevy::prelude::*;
@@ -61,9 +61,7 @@ fn column(index: usize, top: f32) -> Node {
 pub(super) fn update(
     mut commands: Commands,
     roots: Query<Entity, With<Scoreboard>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    controls: Res<ControlSettings>,
+    input: Res<GameInput>,
     local: Query<&Soldier, With<LocalPlayer>>,
     players: Query<&Soldier>,
     rules: Res<MatchRules>,
@@ -74,10 +72,7 @@ pub(super) fn update(
     time: Res<Time<Real>>,
     mut state: Local<State>,
 ) {
-    let held = controls.bindings[&Action::Scoreboard]
-        .iter()
-        .any(|b| b.held(&keys, &mouse));
-    if menu.page != Page::Playing || (!held && rules.phase == Phase::Playing) {
+    if menu.page != Page::Playing || (!input.scoreboard && rules.phase == Phase::Playing) {
         if state.board.take().is_some() {
             for root in &roots {
                 commands.entity(root).despawn();
@@ -239,9 +234,9 @@ pub(super) fn update(
                     }
                 }
                 let note = if board.phase == Phase::Finished {
-                    "ENTER    RETURN TO MAIN MENU"
+                    "ENTER / A    RETURN TO MENU"
                 } else {
-                    "ESC    MATCH MENU"
+                    "ESC / START    MATCH MENU"
                 };
                 p.spawn((
                     label(&face, note, 17., PALE),
@@ -283,6 +278,7 @@ pub(super) fn finish(
     rules: Res<MatchRules>,
     local: Query<&Soldier, With<LocalPlayer>>,
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Gamepads,
     mut menu: ResMut<Menu>,
     mut last: Local<Option<u64>>,
     mut launch: MessageWriter<Launch>,
@@ -290,15 +286,19 @@ pub(super) fn finish(
     if rules.phase != Phase::Finished {
         return;
     }
-    if *last != Some(rules.match_id)
-        && let Ok(me) = local.single()
-    {
+    let shown = *last == Some(rules.match_id);
+    if !shown && let Ok(me) = local.single() {
         *last = Some(rules.match_id);
         if menu.player.profile.apply(&rules, me.id) {
             menu.save_player();
         }
     }
-    if menu.page == Page::Playing && keys.just_pressed(KeyCode::Enter) {
+    // A jump on the winning tick or a menu selection must not dismiss the results.
+    if menu.page == Page::Playing
+        && shown
+        && !menu.is_changed()
+        && (keys.just_pressed(KeyCode::Enter) || pads.just_pressed(GamepadButton::South))
+    {
         launch.write(Launch::Menu);
     }
 }

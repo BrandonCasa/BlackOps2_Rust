@@ -473,7 +473,11 @@ fn refresh(
                 }
             }
             Field::Footer if board => {
-                text.push_str("[Esc]  Return to menu");
+                text.push_str("[Esc]");
+                if survival.over && error.is_none() {
+                    text.push_str(" / [Enter] / [A]");
+                }
+                text.push_str("  Return to menu");
                 if !survival.over && error.is_none() {
                     let _ = write!(text, "        [{score}]  Scoreboard");
                 }

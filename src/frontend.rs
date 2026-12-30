@@ -1,4 +1,5 @@
 use crate::hud::native::{self, Canvas, NativeText, rect};
+use crate::input::gamepad::Gamepads;
 use crate::{GameState, maps::MapId};
 use bevy::picking::{events::PointerPress, hover::Hovered, pointer::PointerButton};
 use bevy::prelude::*;
@@ -198,9 +199,9 @@ fn show(
             parent.spawn((
                 NativeText::new(
                     if **state == GameState::MainMenu {
-                        "ENTER  Select       Arrow Keys  Navigate       1 / 2  Difficulty       ESC  Exit"
+                        "ENTER / A  Select       Arrows / D-pad  Navigate       1 / 2  Difficulty       ESC  Exit"
                     } else {
-                        "ENTER  Select       Arrow Keys  Navigate       ESC  Quit to menu"
+                        "ENTER / A  Select       Arrows / D-pad  Navigate       ESC / B  Quit to menu"
                     },
                     18.,
                 ),
@@ -231,26 +232,40 @@ fn buttons(
 
 fn shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Gamepads,
     state: Res<State<GameState>>,
     mut actions: MessageWriter<FrontendAction>,
     mut selected: ResMut<FrontendSelection>,
     buttons: Query<&FrontendButton>,
+    #[cfg(feature = "dev-tools")] validator: Option<Res<crate::validation::Controller>>,
 ) {
-    if keys.just_pressed(KeyCode::ArrowUp) && !buttons.is_empty() {
-        selected.0 = (selected.0 + buttons.iter().count() - 1) % buttons.iter().count();
+    if !matches!(**state, GameState::MainMenu | GameState::GameOver) {
+        return;
     }
-    if keys.just_pressed(KeyCode::ArrowDown) && !buttons.is_empty() {
-        selected.0 = (selected.0 + 1) % buttons.iter().count();
+    #[cfg(feature = "dev-tools")]
+    if validator.is_some_and(|controller| controller.owns_input()) {
+        return;
     }
-    let chosen = buttons
-        .iter()
-        .find(|button| button.1 == selected.0)
-        .map(|button| button.0);
+    // Input is sampled before StateTransition. A last jump or crouch belongs
+    // to gameplay until the results have been shown for a frame.
+    let pad_pressed = |button| {
+        (**state != GameState::GameOver || !state.is_changed()) && pads.just_pressed(button)
+    };
+    let up = keys.just_pressed(KeyCode::ArrowUp) || pad_pressed(GamepadButton::DPadUp);
+    let down = keys.just_pressed(KeyCode::ArrowDown) || pad_pressed(GamepadButton::DPadDown);
+    if up != down && !buttons.is_empty() {
+        let count = buttons.iter().len();
+        selected.0 = (selected.0 + if up { count - 1 } else { 1 }) % count;
+    }
+    if keys.just_pressed(KeyCode::Enter) || pad_pressed(GamepadButton::South) {
+        if let Some(button) = buttons.iter().find(|button| button.1 == selected.0) {
+            actions.write(button.0);
+        } else if **state == GameState::MainMenu {
+            actions.write(FrontendAction::StartSolo);
+        }
+    }
     match **state {
         GameState::MainMenu => {
-            if keys.just_pressed(KeyCode::Enter) {
-                actions.write(chosen.unwrap_or(FrontendAction::StartSolo));
-            }
             if keys.just_pressed(KeyCode::Digit1) {
                 actions.write(FrontendAction::SelectDifficulty(Difficulty::Original));
             }
@@ -262,12 +277,7 @@ fn shortcuts(
             }
         }
         GameState::GameOver => {
-            if keys.just_pressed(KeyCode::Enter)
-                && let Some(action) = chosen
-            {
-                actions.write(action);
-            }
-            if keys.just_pressed(KeyCode::Escape) {
+            if keys.just_pressed(KeyCode::Escape) || pad_pressed(GamepadButton::East) {
                 actions.write(FrontendAction::MainMenu);
             }
         }
@@ -312,6 +322,85 @@ fn apply_actions(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+fn gamepad_menu(state: GameState) -> (App, Entity) {
+    let mut app = App::new();
+    app.add_plugins((bevy::input::InputPlugin, bevy::state::app::StatesPlugin))
+        .insert_state(state)
+        .init_resource::<FrontendSelection>()
+        .add_message::<FrontendAction>()
+        .add_systems(Update, shortcuts);
+    app.world_mut().spawn((
+        bevy::window::PrimaryWindow,
+        Window {
+            focused: true,
+            ..default()
+        },
+    ));
+    let pad = app.world_mut().spawn(Gamepad::default()).id();
+    (app, pad)
+}
+
+#[test]
+fn gamepad_selects_a_menu_row() {
+    use crate::input::gamepad::button;
+    let (mut app, pad) = gamepad_menu(GameState::MainMenu);
+    app.world_mut()
+        .spawn(FrontendButton(FrontendAction::StartSolo, 0));
+    app.world_mut().spawn(FrontendButton(
+        FrontendAction::SelectDifficulty(Difficulty::Easy),
+        1,
+    ));
+    button(app.world_mut(), pad, GamepadButton::DPadUp, true);
+    button(app.world_mut(), pad, GamepadButton::South, true);
+    app.update();
+    assert!(matches!(
+        app.world_mut()
+            .resource_mut::<Messages<FrontendAction>>()
+            .drain()
+            .next(),
+        Some(FrontendAction::SelectDifficulty(Difficulty::Easy))
+    ));
+}
+
+#[test]
+fn game_over_ignores_gameplay_buttons_until_a_fresh_press() {
+    use crate::input::gamepad::button;
+    use GamepadButton::{East, South};
+
+    for control in [South, East] {
+        let (mut app, pad) = gamepad_menu(GameState::Playing);
+        app.add_systems(OnEnter(GameState::GameOver), |mut commands: Commands| {
+            commands.spawn(FrontendButton(FrontendAction::Restart, 0));
+        });
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<GameState>>()
+            .set(GameState::GameOver);
+        button(app.world_mut(), pad, control, true);
+        for _ in 0..2 {
+            app.update();
+            let world = app.world();
+            assert_eq!(
+                *world.resource::<State<GameState>>().get(),
+                GameState::GameOver
+            );
+            assert!(world.get::<Gamepad>(pad).unwrap().pressed(control));
+            assert!(world.resource::<Messages<FrontendAction>>().is_empty());
+        }
+        button(app.world_mut(), pad, control, false);
+        app.update();
+        button(app.world_mut(), pad, control, true);
+        app.update();
+        let mut actions = app.world_mut().resource_mut::<Messages<FrontendAction>>();
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(
+            (control, actions.drain().next()),
+            (South, Some(FrontendAction::Restart)) | (East, Some(FrontendAction::MainMenu))
+        ));
     }
 }
 

@@ -2,6 +2,7 @@ use crate::GameState;
 use bevy::{
     input::{
         InputSystems,
+        gamepad::GamepadButtonStateChangedEvent,
         keyboard::KeyboardInput,
         mouse::{MouseButtonInput, MouseMotion, MouseWheel},
     },
@@ -10,6 +11,7 @@ use bevy::{
 };
 use std::collections::HashSet;
 mod bindings;
+pub(crate) mod gamepad;
 mod preferences;
 pub(crate) use bindings::{DlssMode, GraphicsSettings};
 pub(crate) use preferences::{Setting, SettingsMenu};
@@ -23,6 +25,8 @@ pub struct ActionState {
     pub pressed: bool,
     pub released: bool,
     toggled: bool,
+    pad_held: bool,
+    pad_toggle: bool,
 }
 impl ActionState {
     fn transition(&mut self, action: Action, held: bool) {
@@ -30,6 +34,7 @@ impl ActionState {
             if held {
                 self.pressed = true;
                 self.toggled = action == Action::Sprint || !self.toggled;
+                self.pad_toggle = self.pad_held && self.toggled;
             } else {
                 self.released = true;
             }
@@ -44,13 +49,16 @@ pub struct Actions {
     physical: HashSet<Binding>,
     suppressed: HashSet<Binding>,
     settings: ControlSettings,
+    pad: gamepad::PadState,
 }
 impl Actions {
     pub(crate) fn clear_press(&mut self, action: Action) {
         self.states[action as usize].pressed = false;
     }
     pub(crate) fn clear_toggle(&mut self, action: Action) {
-        self.states[action as usize].toggled = false;
+        let state = &mut self.states[action as usize];
+        state.toggled = false;
+        state.pad_toggle = false;
     }
     pub fn state(&self, action: Action) -> ActionState {
         self.states[action as usize]
@@ -76,8 +84,14 @@ impl Actions {
         // Several bindings can drive one action and Reload and Restart can share a key.
         for (&action, bindings) in &self.settings.bindings {
             if bindings.contains(&binding) {
-                let held = pressed || bindings.iter().any(|key| self.physical.contains(key));
-                self.states[action as usize].transition(action, held);
+                let state = &mut self.states[action as usize];
+                if pressed {
+                    state.pad_toggle = false;
+                }
+                let held = pressed
+                    || state.pad_held
+                    || bindings.iter().any(|key| self.physical.contains(key));
+                state.transition(action, held);
             }
         }
     }
@@ -87,11 +101,13 @@ impl Actions {
         mouse: &ButtonInput<MouseButton>,
         preserve_posture: bool,
     ) {
-        let posture = [Action::Aim, Action::Crouch].map(|a| self.state(a).toggled);
+        let posture = [Action::Aim, Action::Crouch].map(|a| self.state(a));
         self.states.fill(ActionState::default());
         if preserve_posture {
-            for (action, toggled) in [Action::Aim, Action::Crouch].into_iter().zip(posture) {
-                self.states[action as usize].toggled = toggled;
+            for (action, previous) in [Action::Aim, Action::Crouch].into_iter().zip(posture) {
+                let state = &mut self.states[action as usize];
+                state.toggled = previous.toggled;
+                state.pad_toggle = previous.pad_toggle;
             }
         }
         self.physical.clear();
@@ -150,6 +166,7 @@ impl GameInput {
 pub(crate) fn reset(world: &mut World) {
     world.resource_scope(|world, mut actions: Mut<Actions>| {
         actions.settings = world.resource::<ControlSettings>().clone();
+        actions.pad = default();
         actions.reset(
             world.resource::<ButtonInput<KeyCode>>(),
             world.resource::<ButtonInput<MouseButton>>(),
@@ -161,6 +178,9 @@ pub(crate) fn reset(world: &mut World) {
     world.resource_mut::<ButtonInput<MouseButton>>().clear();
     world.resource_mut::<Messages<KeyboardInput>>().clear();
     world.resource_mut::<Messages<MouseButtonInput>>().clear();
+    if let Some(mut events) = world.get_resource_mut::<Messages<GamepadButtonStateChangedEvent>>() {
+        events.clear();
+    }
     world.resource_mut::<Messages<MouseMotion>>().clear();
     world.resource_mut::<Messages<MouseWheel>>().clear();
     menu::reset(world);
@@ -225,7 +245,9 @@ pub(crate) fn collect(
     mut motion: MessageReader<MouseMotion>,
     mut wheel: MessageReader<MouseWheel>,
     mouse: Res<ButtonInput<MouseButton>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    pads: gamepad::Gamepads,
+    mut pad_events: MessageReader<GamepadButtonStateChangedEvent>,
+    time: Option<Res<Time<Real>>>,
     inventories: Query<&crate::weapons::WeaponInventory, With<crate::player::Player>>,
     state: Res<State<GameState>>,
     settings: Res<ControlSettings>,
@@ -240,12 +262,12 @@ pub(crate) fn collect(
     {
         key_events.clear();
         mouse_events.clear();
+        pad_events.clear();
         motion.clear();
         wheel.clear();
         return;
     }
-    let active =
-        **state == GameState::Playing && windows.single().is_ok_and(|window| window.focused);
+    let active = **state == GameState::Playing && pads.focused();
     let mappings_changed = (settings.is_changed() || actions.is_added())
         && (settings.bindings != actions.settings.bindings
             || settings.aim_mode != actions.settings.aim_mode
@@ -254,6 +276,7 @@ pub(crate) fn collect(
     if mappings_changed {
         actions.settings = settings.clone();
     }
+    let (movement, look) = pads.sample(&mut actions, &mut pad_events, active && !mappings_changed);
     if !active || mappings_changed {
         input.clear();
         actions.reset(
@@ -301,6 +324,8 @@ pub(crate) fn collect(
         .single()
         .is_ok_and(crate::weapons::WeaponInventory::dual_wielding);
     write_actions(&mut actions, &mut input, dual);
+    input.movement = (input.movement + movement).clamp(Vec2::NEG_ONE, Vec2::ONE);
+    input.look += look * time.map_or(0., |time| time.delta_secs());
     for event in motion.read() {
         input.look += event.delta;
     }
@@ -309,7 +334,7 @@ pub(crate) fn collect(
 fn write_actions(actions: &mut Actions, input: &mut GameInput, dual: bool) {
     use Action::*;
     if dual {
-        actions.states[Aim as usize].toggled = false;
+        actions.clear_toggle(Aim);
     }
     input.movement = Vec2::new(
         (actions.state(Right).held as i8 - actions.state(Left).held as i8) as f32,
@@ -434,6 +459,7 @@ fn a_left_trigger_tap_never_toggles_aim_on_the_next_weapon() {
 pub(crate) fn pause_and_restart(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    pads: gamepad::Gamepads,
     state: Res<State<GameState>>,
     mut next: ResMut<NextState<GameState>>,
     mut cursors: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
@@ -461,6 +487,7 @@ pub(crate) fn pause_and_restart(
         && menu.capturing.is_none()
         && !menu.handled_input
         && (keys.just_pressed(KeyCode::Escape)
+            || pads.just_pressed(GamepadButton::Start)
             || settings.just_pressed(Action::Pause, &keys, &mouse))
     {
         match **state {

@@ -1,7 +1,7 @@
 use super::{Input, Survival, Survivor, Walker};
 use crate::{
     assets::GameDefinition,
-    input::{self, Actions, ControlSettings, GameInput},
+    input::{self, Actions, ControlSettings, GameInput, gamepad::Gamepads},
     life::{LifeState, Vitality},
     multiplayer::{Launch, combat::Control, network::Client},
     rendering::{self, GameCamera},
@@ -60,7 +60,9 @@ pub(super) fn ready_rigs(world: &mut World) -> (bool, std::collections::HashSet<
 
 fn leave_match(
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Gamepads,
     survival: Res<Survival>,
+    mut was_over: Local<bool>,
     client: Option<Res<Client>>,
     mut launch: MessageWriter<Launch>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
@@ -74,11 +76,48 @@ fn leave_match(
         return;
     }
     let finished = survival.over;
-    let leave = window.focused
-        && (keys.just_pressed(KeyCode::Escape) || (finished && keys.just_pressed(KeyCode::Enter)));
+    let confirm = finished
+        && *was_over
+        && (keys.just_pressed(KeyCode::Enter) || pads.just_pressed(GamepadButton::South));
+    *was_over = finished;
+    let leave = window.focused && (keys.just_pressed(KeyCode::Escape) || confirm);
     input::update_cursor(window, cursor, !finished && !leave);
     if leave {
         launch.write(Launch::Menu);
+    }
+}
+
+#[test]
+fn controller_leave_requires_a_fresh_confirmation_after_game_over() {
+    let mut app = App::new();
+    app.init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<Survival>()
+        .add_message::<Launch>()
+        .add_systems(Update, leave_match);
+    app.world_mut().spawn((Window::default(), PrimaryWindow));
+    let pad = app.world_mut().spawn(Gamepad::default()).id();
+    for (over, button, leave) in [
+        (false, GamepadButton::Start, false),
+        (false, GamepadButton::South, false),
+        (true, GamepadButton::South, false),
+        (true, GamepadButton::Start, false),
+        (true, GamepadButton::South, true),
+    ] {
+        app.world_mut().resource_mut::<Survival>().over = over;
+        let mut pad = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+        pad.digital_mut().reset_all();
+        pad.digital_mut().press(button);
+        app.update();
+        assert_eq!(
+            matches!(
+                app.world_mut()
+                    .resource_mut::<Messages<Launch>>()
+                    .drain()
+                    .next(),
+                Some(Launch::Menu)
+            ),
+            leave
+        );
     }
 }
 

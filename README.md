@@ -11,7 +11,7 @@ host remains available for comparisons during the migration.
 - Wall buys, Mystery Box, Pack-a-Punch, weapons, equipment, and buildables.
 - Generators, tank, robots, digging, portals, staffs, upgrades, and quest systems.
 - Native materials, lighting, shadows, weather, effects, audio, cinematics, and HUD.
-- Remappable controls, optional DLSS, profiling, and scripted gameplay validation.
+- Remappable keyboard and mouse controls, gamepad support, optional DLSS, profiling, and scripted gameplay validation.
 
 See [validation progress](tools/ee_validator/README.md) for tested gameplay checkpoints.
 
@@ -119,6 +119,31 @@ an intentional shader change, refresh a staged map with
 Re-export older client maps that use material cubemaps, water refraction or screen
 distortion, including Hijacked and Plaza. The client needs the updated texture
 bindings and shaders. A gameplay-only export leaves graphics metadata unchanged.
+
+### Gamepad controls
+
+The standalone game uses one controller alongside the keyboard and mouse.
+Center the sticks after connecting a pad or returning to the window. The right
+stick shares sensitivity, aim sensitivity and vertical inversion with the mouse.
+The table uses Xbox button names. Keyboard rebinding leaves these buttons unchanged.
+
+| Control | Action |
+| --- | --- |
+| Left stick / right stick | Move / look |
+| Press left stick / right stick | Sprint / melee |
+| LT / RT | Aim / fire, or fire the left / right weapon when dual wielding |
+| LB / RB | Tactical / lethal equipment |
+| A / B | Jump / crouch |
+| X / Y | Reload / cycle weapon |
+| D-pad up / down | Interact / prone or dive |
+| D-pad left / right | Mine / buildable, or first / second scorestreak |
+| Hold View and press D-pad left / right | Drone or third scorestreak / alternate weapon function |
+| View | Scoreboard |
+| Menu | Pause solo play or open the multiplayer match menu |
+
+Use the D-pad to navigate menus, A to select and B to go back. LB and RB
+switch tabs in solo settings. Text entry and keyboard rebinding still use
+the keyboard or mouse.
 
 ### TranZit, Die Rise and Buried
 

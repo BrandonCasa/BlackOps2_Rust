@@ -1,5 +1,5 @@
 use super::{
-    Action, Binding, ControlSettings, DlssMode, Setting, SettingsMenu::Pause,
+    Action, Binding, ControlSettings, DlssMode, Setting, SettingsMenu::Pause, gamepad::Gamepads,
     settings::SettingsStore,
 };
 mod neural_rendering;
@@ -261,6 +261,9 @@ fn open(mut menu: ResMut<ControlMenu>, support: Option<Res<GraphicsSupport>>) {
     *menu = ControlMenu {
         support: support.as_deref().copied().unwrap_or_default(),
         revision: menu.revision.wrapping_add(1),
+        // PreUpdate sampled these buttons during gameplay. Let the next
+        // capture clear this flag before accepting menu actions.
+        handled_input: true,
         ..default()
     };
 }
@@ -402,9 +405,9 @@ fn rebuild(
                 list.spawn((menu_text("",20.,&font),TextColor(Color::srgb(1.,0.69,0.32)),MenuNotice));
             });
             let footer = match menu.tab {
-                None => "ENTER   Select        ESC   Resume".to_owned(),
-                Some(Tab::Controls) => format!("TAB   Switch tab        ENTER   Select        ESC   Back          Bindings   {} / {}",menu.page+1,Action::ALL.len().div_ceil(PAGE_SIZE)),
-                _ => "TAB   Switch tab        LEFT / RIGHT   Adjust        ENTER   Select        ESC   Back".to_owned(),
+                None => "Arrows / D-pad   Navigate        ENTER / A   Select        ESC / B   Resume".to_owned(),
+                Some(Tab::Controls) => format!("TAB / LB / RB   Switch tab        ENTER / A   Select        ESC / B   Back          Bindings   {} / {}",menu.page+1,Action::ALL.len().div_ceil(PAGE_SIZE)),
+                _ => "TAB / LB / RB   Switch tab        Left / Right   Adjust        ENTER / A   Select        ESC / B   Back".to_owned(),
             };
             parent.spawn((MenuItems,menu_text(footer,21.,&font),
                 Node{position_type:PositionType::Absolute,left:percent(7.),top:units(675.),..default()}));
@@ -500,6 +503,7 @@ fn activate(
 pub(crate) fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    pads: Gamepads,
     mut menu: ResMut<ControlMenu>,
     mut settings: ResMut<ControlSettings>,
     mut next: ResMut<NextState<GameState>>,
@@ -521,14 +525,24 @@ pub(crate) fn navigate(
     if menu.capturing.is_some() || menu.handled_input {
         return;
     }
-    if let Some(tab) = menu.tab {
-        if keys.just_pressed(KeyCode::Escape) {
+    if pads.just_pressed(GamepadButton::East)
+        || (menu.tab.is_some() && keys.just_pressed(KeyCode::Escape))
+    {
+        if menu.tab.is_some() {
             menu.show(None);
-            menu.handled_input = true;
-            return;
+        } else {
+            next.set(GameState::Playing);
         }
-        if keys.just_pressed(KeyCode::Tab) {
-            let reverse = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        menu.handled_input = true;
+        return;
+    }
+    if let Some(tab) = menu.tab {
+        let previous = pads.just_pressed(GamepadButton::LeftTrigger);
+        let tab_key = keys.just_pressed(KeyCode::Tab);
+        if tab_key || previous || pads.just_pressed(GamepadButton::RightTrigger) {
+            let reverse = previous
+                || (tab_key
+                    && (keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight)));
             menu.show(Some(cycle(tab, &Tab::ALL, if reverse { -1. } else { 1. })));
             menu.handled_input = true;
             return;
@@ -537,45 +551,34 @@ pub(crate) fn navigate(
     if nr_panel.iter().any(Hovered::get) {
         return;
     }
-    if keys.any_just_pressed([
-        KeyCode::ArrowUp,
-        KeyCode::ArrowDown,
-        KeyCode::ArrowLeft,
-        KeyCode::ArrowRight,
-        KeyCode::Enter,
-    ]) {
+    let up = keys.just_pressed(KeyCode::ArrowUp) || pads.just_pressed(GamepadButton::DPadUp);
+    let down = keys.just_pressed(KeyCode::ArrowDown) || pads.just_pressed(GamepadButton::DPadDown);
+    let left = keys.just_pressed(KeyCode::ArrowLeft) || pads.just_pressed(GamepadButton::DPadLeft);
+    let right =
+        keys.just_pressed(KeyCode::ArrowRight) || pads.just_pressed(GamepadButton::DPadRight);
+    let confirm = keys.just_pressed(KeyCode::Enter) || pads.just_pressed(GamepadButton::South);
+    if up || down || left || right || confirm {
         let choices = choices(&menu);
-        if keys.just_pressed(KeyCode::ArrowUp) {
+        if up {
             menu.selected = (menu.selected + choices.len() - 1) % choices.len();
         }
-        if keys.just_pressed(KeyCode::ArrowDown) {
+        if down {
             menu.selected = (menu.selected + 1) % choices.len();
         }
-        let selected = menu.selected.min(choices.len() - 1);
-        if keys.just_pressed(KeyCode::Enter)
-            || keys.just_pressed(KeyCode::ArrowLeft)
-            || keys.just_pressed(KeyCode::ArrowRight)
-        {
-            let choice = choices[selected];
-            let adjust = matches!(
+        let choice = choices[menu.selected.min(choices.len() - 1)];
+        let adjustable = matches!(
+            choice,
+            Choice::Adjust(_) | Choice::Renderer | Choice::Dlss | Choice::Reconstruction
+        );
+        if confirm || adjustable && (left || right) {
+            activate(
                 choice,
-                Choice::Adjust(_) | Choice::Renderer | Choice::Dlss | Choice::Reconstruction
+                if left { -1. } else { 1. },
+                &mut menu,
+                &mut settings,
+                &mut next,
+                &mut store,
             );
-            if keys.just_pressed(KeyCode::Enter) || adjust {
-                let direction = if keys.just_pressed(KeyCode::ArrowLeft) {
-                    -1.
-                } else {
-                    1.
-                };
-                activate(
-                    choice,
-                    direction,
-                    &mut menu,
-                    &mut settings,
-                    &mut next,
-                    &mut store,
-                );
-            }
         }
     }
     if mouse.just_pressed(MouseButton::Right)
@@ -636,6 +639,7 @@ fn pointer_activate(
 fn capture(
     state: Res<State<GameState>>,
     mut held: ResMut<ButtonInput<KeyCode>>,
+    pads: Gamepads,
     mut menu: ResMut<ControlMenu>,
     mut settings: ResMut<ControlSettings>,
     mut keys: MessageReader<KeyboardInput>,
@@ -672,12 +676,13 @@ fn capture(
     keys.clear();
     mouse.clear();
     wheel.clear();
-    menu.handled_input = key.is_some() || button.is_some() || scroll.is_some();
+    let cancel = key == Some(KeyCode::Escape) || pads.just_pressed(GamepadButton::East);
+    menu.handled_input = cancel || key.is_some() || button.is_some() || scroll.is_some();
     if let Some(key) = key {
         // A rejected binding must not trigger its shortcut in Update.
         held.clear_just_pressed(key);
     }
-    if key == Some(KeyCode::Escape) {
+    if cancel {
         menu.capturing = None;
         menu.notice = "Binding unchanged.".into();
         return;
@@ -788,7 +793,7 @@ fn labels(
     for mut text in &mut notices {
         let value = if let Some(action) = menu.capturing {
             format!(
-                "{}: press a key, mouse button or wheel.\nBackspace clears; Esc cancels.\n{}",
+                "{}: press a key, mouse button or wheel.\nBackspace clears. Esc or gamepad B cancels.\n{}",
                 action.label(),
                 menu.notice
             )
@@ -801,6 +806,76 @@ fn labels(
             text.0 = value;
         }
     }
+}
+
+#[test]
+fn gamepad_adjusts_settings_and_backs_out_one_level_at_a_time() {
+    use GamepadButton::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    let (settings, store) = SettingsStore::load(None);
+    app.insert_resource(settings)
+        .insert_resource(store)
+        .insert_resource(State::new(GameState::Paused))
+        .init_resource::<NextState<GameState>>()
+        .init_resource::<ControlMenu>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_message::<KeyboardInput>()
+        .add_message::<MouseButtonInput>()
+        .add_message::<MouseWheel>()
+        .add_message::<crate::frontend::FrontendAction>()
+        .add_systems(PreUpdate, capture)
+        .add_systems(Update, navigate);
+    app.world_mut().spawn((
+        bevy::window::PrimaryWindow,
+        Window {
+            focused: true,
+            ..default()
+        },
+    ));
+    let pad = app.world_mut().spawn(Gamepad::default()).id();
+    // A jump on the frame where the pause menu opens must not select Resume.
+    app.world_mut()
+        .get_mut::<Gamepad>(pad)
+        .unwrap()
+        .digital_mut()
+        .press(South);
+    app.world_mut().run_system_once(open).unwrap();
+    app.world_mut().run_schedule(Update);
+    assert!(matches!(
+        app.world().resource::<NextState<GameState>>(),
+        NextState::Unchanged
+    ));
+    let press = |app: &mut App, button| {
+        let mut gamepad = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+        gamepad.digital_mut().reset_all();
+        gamepad.digital_mut().press(button);
+        app.update();
+    };
+    press(&mut app, DPadDown);
+    press(&mut app, South);
+    assert!(app.world().resource::<ControlMenu>().tab == Some(Tab::Graphics));
+    press(&mut app, RightTrigger);
+    press(&mut app, DPadLeft);
+    assert_eq!(app.world().resource::<ControlSettings>().audio.master, 0.95);
+    press(&mut app, RightTrigger);
+    app.world_mut().resource_mut::<ControlMenu>().capturing = Some(Action::Jump);
+    press(&mut app, East);
+    let menu = app.world().resource::<ControlMenu>();
+    assert!(menu.tab == Some(Tab::Controls) && menu.capturing.is_none());
+    press(&mut app, East);
+    assert!(app.world().resource::<ControlMenu>().tab.is_none());
+    assert!(matches!(
+        app.world().resource::<NextState<GameState>>(),
+        NextState::Unchanged
+    ));
+    press(&mut app, East);
+    assert!(matches!(
+        app.world().resource::<NextState<GameState>>(),
+        NextState::Pending(GameState::Playing)
+    ));
 }
 
 #[test]

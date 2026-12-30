@@ -43,9 +43,18 @@ pub(in crate::multiplayer) fn assert_guest_scoreboard(world: &mut World) {
     world.init_resource::<Time<Virtual>>();
     world.init_resource::<ButtonInput<KeyCode>>();
     world.init_resource::<Messages<Launch>>();
+    world.spawn((Window::default(), bevy::window::PrimaryWindow));
+    let mut pad = Gamepad::default();
+    pad.digital_mut().press(GamepadButton::South);
+    let pad = world.spawn(pad).id();
     let mut update = Schedule::default();
     update.add_systems((super::disconnect, scoreboard::finish));
     update.run(world);
+    world
+        .get_mut::<Gamepad>(pad)
+        .unwrap()
+        .digital_mut()
+        .reset_all();
     update.run(world);
     assert!(world.resource::<Messages<Launch>>().is_empty());
     let profile = super::PlayerFile::read(&path).unwrap().profile;
@@ -53,13 +62,24 @@ pub(in crate::multiplayer) fn assert_guest_scoreboard(world: &mut World) {
     let stats = profile.career();
     assert_eq!((stats.matches, stats.wins, stats.kills), (1, 1, 1));
 
-    world
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::Enter);
-    update.run(world);
-    let mut launches = world.resource_mut::<Messages<Launch>>();
-    assert_eq!(launches.len(), 1);
-    assert!(matches!(launches.drain().next(), Some(Launch::Menu)));
+    for controller in [true, false] {
+        if controller {
+            world
+                .get_mut::<Gamepad>(pad)
+                .unwrap()
+                .digital_mut()
+                .press(GamepadButton::South);
+        } else {
+            world.despawn(pad);
+            world
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::Enter);
+        }
+        update.run(world);
+        let mut launches = world.resource_mut::<Messages<Launch>>();
+        assert_eq!(launches.len(), 1);
+        assert!(matches!(launches.drain().next(), Some(Launch::Menu)));
+    }
 }
 
 fn text_shadow() -> TextShadow {

@@ -24,6 +24,70 @@ fn choose(menu: &mut Menu, label: &str) -> Option<Launch> {
 }
 
 #[test]
+fn gamepad_navigation_respects_focus_editors_and_gameplay() {
+    use GamepadButton::*;
+
+    let mut app = App::new();
+    settings::install(&mut app, None);
+    app.insert_resource(menu())
+        .init_resource::<InputBlocked>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .add_message::<KeyboardInput>()
+        .add_message::<MouseWheel>()
+        .add_message::<MenuCommand>()
+        .add_message::<Launch>()
+        .add_systems(Update, (input, apply).chain());
+    let window = app
+        .world_mut()
+        .spawn((
+            Window {
+                focused: false,
+                ..default()
+            },
+            PrimaryWindow,
+        ))
+        .id();
+    let pad = app.world_mut().spawn(Gamepad::default()).id();
+    let tap = |app: &mut App, button| {
+        let mut pad = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
+        pad.digital_mut().reset_all();
+        pad.digital_mut().press(button);
+        app.update();
+    };
+    tap(&mut app, DPadDown);
+    assert_eq!(app.world().resource::<Menu>().selected, 0);
+    app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+    tap(&mut app, DPadDown);
+    tap(&mut app, South);
+    assert_eq!(app.world().resource::<Menu>().page, Page::Zombies);
+    tap(&mut app, East);
+    assert_eq!(app.world().resource::<Menu>().page, Page::Home);
+
+    app.world_mut().resource_mut::<Menu>().capture = Some(Action::Fire);
+    tap(&mut app, South);
+    assert_eq!(app.world().resource::<Menu>().capture, Some(Action::Fire));
+    tap(&mut app, East);
+    assert!(app.world().resource::<Menu>().capture.is_none());
+    app.world_mut()
+        .resource_mut::<Menu>()
+        .start_edit(Field::Name);
+    tap(&mut app, DPadUp);
+    assert!(app.world().resource::<Menu>().edit.is_some());
+    tap(&mut app, East);
+    assert!(app.world().resource::<Menu>().edit.is_none());
+
+    app.insert_resource(Menu::new(PathBuf::new(), true, false, None));
+    tap(&mut app, East);
+    assert!(!app.world().resource::<InputBlocked>().0);
+    tap(&mut app, Start);
+    assert!(app.world().resource::<InputBlocked>().0);
+    tap(&mut app, Start);
+    assert!(!app.world().resource::<InputBlocked>().0);
+    assert!(app.world().resource::<Messages<Launch>>().is_empty());
+}
+
+#[test]
 fn a_paused_client_never_waits_for_a_fixed_tick_to_disconnect() {
     use crate::multiplayer::{
         LevelReady,
