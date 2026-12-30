@@ -16,6 +16,88 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::time::Duration;
 
+#[test]
+#[ignore = "requires exported multiplayer maps in target/assets"]
+fn mantle_across_installed_multiplayer_ledge_collisions() {
+    use crate::{
+        assets::{Tuning, WorldCollider, WorldContents},
+        environment::player_solids,
+        movement::Mantle,
+        player::player_bounds,
+    };
+    use bevy::ecs::system::RunSystemOnce;
+    use std::f32::consts::FRAC_PI_2;
+    let mut failures = Vec::new();
+    for (map, position, yaw, climb) in [
+        (
+            "mp_nuketown_2020",
+            [41.43406, -0.66915, -34.5],
+            FRAC_PI_2,
+            true,
+        ),
+        (
+            "mp_carrier",
+            [-128.00286, 0.66435, 32.13106],
+            -FRAC_PI_2,
+            true,
+        ),
+        ("mp_raid", [62.78893, -0.09765, -111.44342], 0., true),
+        ("mp_raid", [16.06483, 3.76316, -68.19913], FRAC_PI_2, false),
+        ("mp_raid", [22.34005, 5.18556, -59.95148], -FRAC_PI_2, false),
+        ("mp_raid", [17.99523, 5.18556, -38.15722], FRAC_PI_2, false),
+    ] {
+        let mut app = App::new();
+        app.add_message::<AssetEvent<Mesh>>()
+            .init_resource::<Assets<Mesh>>()
+            .add_plugins((
+                MinimalPlugins,
+                TransformPlugin,
+                PhysicsPlugins::new(FixedPostUpdate),
+            ))
+            .insert_resource(Time::<Fixed>::from_hz(60.))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(17),
+            ));
+        let config = MatchConfig {
+            asset_root: "target/assets".into(),
+            map: map.into(),
+            mode: Mode::TeamDeathmatch,
+            bots: 0,
+            ..default()
+        };
+        Level::install(&mut app, &config, true).unwrap();
+        app.finish();
+        for _ in 0..3 {
+            app.update();
+        }
+        let found = app
+            .world_mut()
+            .run_system_once(
+                move |query: SpatialQuery, surfaces: Query<&WorldContents, With<WorldCollider>>| {
+                    let tuning = Tuning::default();
+                    let player = Player::standing(&tuning, yaw);
+                    let volume = player_bounds(tuning.radius, player.height);
+                    let filter = player_solids([]);
+                    Mantle::find(
+                        &player,
+                        Vec3::from(position),
+                        &tuning,
+                        &volume,
+                        &query,
+                        &filter,
+                        &surfaces,
+                    )
+                    .is_some()
+                },
+            )
+            .unwrap();
+        if climb != found {
+            failures.push((map, position, found));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
 fn level() -> Level {
     serde_json::from_value(serde_json::json!({
         "map":"test", "objectives":[],
@@ -78,17 +160,170 @@ pub(in crate::multiplayer) fn fixture() -> (App, [Entity; 2]) {
 }
 
 #[test]
+fn forward_jump_climbs_a_supported_ledge_and_honors_full_body_clearance() {
+    use super::{Control, Effect, MovementCue};
+    use crate::{
+        assets::{WorldCollider, WorldContents, world_collision_layers},
+        movement::Mobility,
+    };
+    let ledge = |height, width, mask, ceiling| {
+        let (mut app, [_, player]) = fixture();
+        let add_box = |app: &mut App, size: Vec3, pos: Vec3, contents| {
+            app.world_mut().spawn((
+                RigidBody::Static,
+                Collider::cuboid(size.x, size.y, size.z),
+                Transform::from_translation(pos),
+                WorldCollider,
+                WorldContents(contents),
+                world_collision_layers(contents),
+            ));
+        };
+        add_box(
+            &mut app,
+            Vec3::new(width, height, 2.),
+            Vec3::new(0., height * 0.5, -4.5),
+            mask,
+        );
+        if ceiling {
+            add_box(
+                &mut app,
+                Vec3::new(2., 0.2, 2.),
+                Vec3::new(0., 2.65, -4.5),
+                1,
+            );
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        let mut cursor = app
+            .world()
+            .resource::<Messages<Effect>>()
+            .get_cursor_current();
+        app.world_mut()
+            .get_mut::<CommandsForTick>(player)
+            .unwrap()
+            .current = Control {
+            movement: [0., 1.],
+            jump: true,
+            ..default()
+        };
+        app.update();
+        let movement = cursor
+            .read(app.world().resource::<Messages<Effect>>())
+            .filter_map(|effect| match effect {
+                Effect::Movement { owner: 1, kind, .. } => Some(*kind),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (app, player, movement)
+    };
+    let climbing = |app: &App, id| app.world().get::<Mobility>(id).unwrap().mantle.is_some();
+    for (height, width, mask, ceiling) in [
+        (0.9, 2., 1, false),
+        (1.6, 2., 1, false),
+        (1.2, 0.3, 1, false),
+        (1.2, 2., 0x10000, false),
+        (1.2, 2., 1, true),
+    ] {
+        let (app, id, movement) = ledge(height, width, mask, ceiling);
+        assert!(!climbing(&app, id), "{height} {width} {mask} {ceiling}");
+        assert_eq!(movement, [MovementCue::Jump]);
+        assert!(app.world().get::<Player>(id).unwrap().velocity.y > 0.);
+    }
+    let (mut app, id, movement) = ledge(1.2, 2., 1, false);
+    assert!(climbing(&app, id));
+    assert_eq!(movement, [MovementCue::Mantle]);
+    let rounds = |app: &App| {
+        app.world()
+            .get::<WeaponInventory>(id)
+            .unwrap()
+            .active()
+            .unwrap()
+            .magazine
+    };
+    let magazine = rounds(&app);
+    let mut last = app.world().get::<Transform>(id).unwrap().translation;
+    for _ in 0..45 {
+        app.world_mut()
+            .get_mut::<CommandsForTick>(id)
+            .unwrap()
+            .current = Control {
+            fire: true,
+            ..default()
+        };
+        app.update();
+        let here = app.world().get::<Transform>(id).unwrap().translation;
+        assert!(here.distance(last) < 0.12 && here.y >= last.y - 1e-5);
+        last = here;
+    }
+    assert_eq!(rounds(&app), magazine);
+    app.world_mut()
+        .get_mut::<CommandsForTick>(id)
+        .unwrap()
+        .current = default();
+    for _ in 0..20 {
+        app.update();
+    }
+    assert!(!climbing(&app, id));
+    assert!(app.world().get::<Player>(id).unwrap().grounded);
+    let here = app.world().get::<Transform>(id).unwrap().translation;
+    assert!(here.z < -3.85 && (here.y - 2.1).abs() < 0.02, "{here:?}");
+}
+
+#[test]
+fn an_ordinary_jump_replicates_one_takeoff_and_one_landing() {
+    use super::{Effect, MovementCue};
+    let (mut app, [_, runner]) = fixture();
+    let mut cursor = app
+        .world()
+        .resource::<Messages<Effect>>()
+        .get_cursor_current();
+    let mut movement = Vec::new();
+    for tick in 0..90 {
+        app.world_mut()
+            .get_mut::<CommandsForTick>(runner)
+            .unwrap()
+            .current
+            .jump = tick == 0;
+        app.update();
+        for event in cursor.read(app.world().resource::<Messages<Effect>>()) {
+            let frame = serde_json::to_vec(event).unwrap();
+            if let Effect::Movement {
+                owner: 1,
+                kind,
+                position,
+            } = serde_json::from_slice(&frame).unwrap()
+            {
+                assert!(position.is_finite());
+                movement.push(kind);
+            }
+        }
+    }
+    assert_eq!(movement, [MovementCue::Jump, MovementCue::Land]);
+}
+
+#[test]
 fn one_tick_sprint_tap_reaches_a_dive_and_a_repress_can_leave_prone() {
-    use super::Control;
+    use super::{Control, Effect, MovementCue};
     use crate::movement::{Mobility, SprintState};
     let (mut app, [_, runner]) = fixture();
-    let advance = |app: &mut App, control: Control, ticks: u32| {
+    let mut cursor = app
+        .world()
+        .resource::<Messages<Effect>>()
+        .get_cursor_current();
+    let mut movement = Vec::new();
+    let mut advance = |app: &mut App, control: Control, ticks: u32| {
         for _ in 0..ticks {
             app.world_mut()
                 .get_mut::<CommandsForTick>(runner)
                 .unwrap()
                 .current = control;
             app.update();
+            for effect in cursor.read(app.world().resource::<Messages<Effect>>()) {
+                if let Effect::Movement { owner: 1, kind, .. } = effect {
+                    movement.push(*kind);
+                }
+            }
         }
     };
     let forward = Control {
@@ -149,6 +384,7 @@ fn one_tick_sprint_tap_reaches_a_dive_and_a_repress_can_leave_prone() {
     );
     advance(&mut app, forward, 20);
     assert!(!app.world().get::<SprintState>(runner).unwrap().sprinting);
+    assert_eq!(movement, [MovementCue::DiveLaunch, MovementCue::DiveLand]);
 }
 
 #[test]

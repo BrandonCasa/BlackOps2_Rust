@@ -1,5 +1,7 @@
 mod markers;
 mod particles;
+#[cfg(feature = "dev-tools")]
+pub(in crate::multiplayer) use particles::inspect as inspect_trails;
 
 use super::{
     CombatCamera, CombatSet, LocalPlayer, Soldier,
@@ -18,7 +20,7 @@ use crate::{
     rendering::{GameCamera, display::GameUiCamera},
     weapons::WeaponInventory,
 };
-use avian3d::prelude::SpatialQuery;
+use avian3d::prelude::{Collider, ShapeCastConfig, SpatialQuery};
 use bevy::{
     prelude::*,
     world_serialization::{WorldAsset, WorldAssetRoot},
@@ -27,8 +29,24 @@ use bevy_pbr::MeshMaterial3d;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MovementCue {
+    Step,
+    Jump,
+    Land,
+    Mantle,
+    DiveLaunch,
+    DiveLand,
+}
+
 #[derive(Clone, Message, Serialize, Deserialize)]
-pub(super) enum Effect {
+pub(in crate::multiplayer) enum Effect {
+    Movement {
+        owner: u32,
+        kind: MovementCue,
+        position: Vec3,
+    },
     Shot {
         owner: u32,
         left: bool,
@@ -173,6 +191,35 @@ fn vertical_fov(horizontal: f32, aspect: f32) -> f32 {
     2. * ((horizontal.to_radians() * 0.5).tan() / aspect.max(0.01)).atan()
 }
 
+fn spectator_position(
+    query: &SpatialQuery,
+    eye: Vec3,
+    bob: Vec3,
+    rotation: Quat,
+    lens: &PerspectiveProjection,
+) -> Vec3 {
+    let travel = rotation * Vec3::new(0.32, 0.28, 1.) + bob;
+    let Ok(direction) = Dir3::new(travel) else {
+        return eye;
+    };
+    // Sweep the whole near plane from the watched player's eye. A centre ray
+    // can miss a wall beside the camera even when it cuts through the image.
+    let height = 2. * lens.near * (lens.fov * 0.5).tan();
+    let volume = Collider::cuboid(height * lens.aspect_ratio, height, lens.near);
+    let center = eye + rotation * Vec3::NEG_Z * (lens.near * 0.5);
+    let distance = query
+        .cast_shape(
+            &volume,
+            center,
+            rotation,
+            direction,
+            &ShapeCastConfig::from_max_distance(travel.length()),
+            &crate::environment::solids([]),
+        )
+        .map_or(travel.length(), |hit| hit.distance);
+    eye + *direction * distance
+}
+
 fn follow(
     clock: Res<Time>,
     time: Res<Time<Fixed>>,
@@ -251,27 +298,9 @@ fn follow(
     if let Some(driver) = remote {
         translation = driver.position;
         rotation = driver.rotation(player);
-    } else if watched.is_some() {
-        let behind = rotation * Vec3::new(0.32, 0.28, 1.);
-        let dir = Dir3::new(behind).unwrap_or(Dir3::Z);
-        let distance = query
-            .cast_ray(
-                base,
-                dir,
-                behind.length(),
-                true,
-                &crate::environment::solids([]),
-            )
-            .map_or(behind.length(), |hit| (hit.distance - 0.16).max(0.));
-        translation += *dir * distance;
-    } else if !alive {
+    } else if !alive && watched.is_none() {
         translation.y = body.translation.y - player.height * 0.5 + 0.35;
     }
-    view.set_if_neq(Transform {
-        translation,
-        rotation,
-        ..*view
-    });
     if let Projection::Perspective(lens) = &mut *projection {
         let hip = vertical_fov(config.fov, lens.aspect_ratio);
         lens.fov = if remote.is_some() || !alive {
@@ -281,7 +310,15 @@ fn follow(
                 .definition(&soldier.weapons)
                 .map_or(hip, |weapon| inventory.ads_fov(hip.to_degrees(), weapon))
         };
+        if watched.is_some() {
+            translation = spectator_position(&query, base, offset, rotation, lens);
+        }
     }
+    view.set_if_neq(Transform {
+        translation,
+        rotation,
+        ..*view
+    });
 }
 
 fn collect_props(
@@ -371,6 +408,39 @@ fn display_props(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spectator_near_plane_clears_a_solid_side_wall_including_bob() {
+        use avian3d::prelude::RigidBody;
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (mut app, _) = crate::multiplayer::combat::tests::fixture();
+        let eye = Vec3::new(5., 1.62, 5.);
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(0.2, 4., 4.),
+            Transform::from_translation(eye + Vec3::X * 0.60),
+        ));
+        app.update();
+        app.world_mut()
+            .run_system_once(move |query: SpatialQuery| {
+                let lens = PerspectiveProjection {
+                    fov: vertical_fov(120., 16. / 9.),
+                    aspect_ratio: 16. / 9.,
+                    near: 4. * crate::assets::SOURCE_UNIT_METERS,
+                    ..default()
+                };
+                let chase = |bob| {
+                    spectator_position(&query, eye, Vec3::X * bob, Quat::IDENTITY, &lens) - eye
+                };
+                assert!(chase(-0.12).abs_diff_eq(Vec3::new(0.20, 0.28, 1.), 0.001));
+                let blocked = chase(0.12);
+                let half_width = lens.near * 60_f32.to_radians().tan();
+                assert!((blocked.x + half_width - 0.50).abs() < 0.002, "{blocked:?}");
+                assert!(blocked.z > 0.70 && blocked.z < 0.80);
+            })
+            .unwrap();
+    }
 
     #[test]
     fn configured_horizontal_view_is_preserved_on_wide_screens() {

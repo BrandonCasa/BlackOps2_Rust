@@ -98,6 +98,7 @@ struct NativeVoice<'a> {
     frame: u64,
     voice_limit: bool,
     announcer: bool,
+    round_music: bool,
 }
 impl<'a> NativeVoice<'a> {
     fn new(entity: Entity, alias: &'a str, sound: &PlayingSound, native: &NativeSound) -> Self {
@@ -110,6 +111,7 @@ impl<'a> NativeVoice<'a> {
             frame: sound.frame,
             voice_limit: native.voice_limit,
             announcer: native.announcer,
+            round_music: native.channel == Channel::Music && alias.starts_with("mus_zombie_"),
         }
     }
 }
@@ -343,16 +345,12 @@ pub(super) fn play(
             request.finish(&mut commands, &mut events, PlaybackStatus::Completed);
             continue;
         };
-        if native.channel == Channel::Music && name.starts_with("mus_zombie_") {
-            if music.0.is_some() || generators.raid_active && !allowed_during_raid(name) {
-                request.finish(&mut commands, &mut events, PlaybackStatus::Rejected);
-                continue;
-            }
-            for (old, sound, _) in &playing {
-                if sound.alias.starts_with("mus_zombie_") {
-                    commands.entity(old).try_insert(RetiringSound);
-                }
-            }
+        let round_music = native.channel == Channel::Music && name.starts_with("mus_zombie_");
+        if round_music
+            && (music.0.is_some() || generators.raid_active && !allowed_during_raid(name))
+        {
+            request.finish(&mut commands, &mut events, PlaybackStatus::Rejected);
+            continue;
         }
         let sound = &game.content.sounds[sound_index];
         let Some(position) = position else {
@@ -391,6 +389,13 @@ pub(super) fn play(
             native_voices.retain(|voice| !victims.contains(&voice.entity));
             for victim in victims {
                 commands.entity(victim).try_despawn();
+            }
+        }
+        // Replace the active round cue only after this request has passed the
+        // native limits. Include requests admitted earlier in this same frame.
+        if round_music {
+            for old in native_voices.iter().filter(|voice| voice.round_music) {
+                commands.entity(old.entity).try_insert(RetiringSound);
             }
         }
 
@@ -471,6 +476,7 @@ fn voice_limits_keep_ties_stable_and_enforce_the_same_frame_guard() {
         frame: u64::from(id),
         voice_limit: false,
         announcer: false,
+        round_music: false,
     };
     let voices = [voice(1, 1., 9.), voice(2, 1., 2.), voice(3, 3., 2.)];
     let select = |policy, score, frame| {
@@ -610,6 +616,54 @@ fn attach_test_voice(world: &mut World, sound: Entity) -> Arc<reverb::VoiceContr
     let voice = Arc::new(reverb::VoiceControl::new(native));
     world.get_mut::<SemanticPlayback>(sound).unwrap().voice = Some(voice.clone());
     voice
+}
+
+#[test]
+fn only_admitted_round_music_replaces_the_previous_cue_even_in_one_frame() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = playback_app();
+    let world = app.world_mut();
+    let mut game = world.resource_mut::<GameDefinition>();
+    for name in [
+        "mus_zombie_old",
+        "mus_zombie_new",
+        "mus_zombie_last",
+        "mus_zombie_fx",
+    ] {
+        let mut alias = game.audio.aliases["child"].clone();
+        if name != "mus_zombie_fx" {
+            alias.native[0].channel = Channel::Music;
+        }
+        game.audio.aliases.insert(name.to_owned(), alias);
+    }
+    let source = SoundSource::World(Vec3::ZERO);
+    let old = emit(&mut world.commands(), "mus_zombie_old", source);
+    let fx = emit(&mut world.commands(), "mus_zombie_fx", source);
+    world.flush();
+    world.run_system_once(play).unwrap();
+    let rejected = emit(
+        &mut world.commands(),
+        "mus_zombie_new",
+        SoundSource::attached(Entity::PLACEHOLDER),
+    );
+    world.flush();
+    world.run_system_once(play).unwrap();
+    assert!(world.get_entity(rejected).is_err());
+    assert!(world.get::<PlayingSound>(old).is_some());
+    assert!(world.get::<RetiringSound>(old).is_none());
+    let pair =
+        ["mus_zombie_new", "mus_zombie_last"].map(|name| emit(&mut world.commands(), name, source));
+    world.flush();
+    world.run_system_once(play).unwrap();
+    assert!(world.get::<RetiringSound>(old).is_some());
+    assert!(world.get::<RetiringSound>(fx).is_none());
+    assert!(pair.iter().all(|e| world.get::<PlayingSound>(*e).is_some()));
+    assert_eq!(
+        pair.iter()
+            .filter(|e| world.get::<RetiringSound>(**e).is_none())
+            .count(),
+        1
+    );
 }
 
 #[test]

@@ -433,7 +433,9 @@ pub fn move_and_slide(
             result.position,
             Quat::IDENTITY,
             Dir3::NEG_Y,
-            &ShapeCastConfig::from_max_distance(tuning.step_down),
+            // A player supported on the last tread already stands one skin
+            // width above it. Measure the permitted descent between surfaces.
+            &ShapeCastConfig::from_max_distance(tuning.step_down + config.skin_width),
             filter,
         ) && let Some((normal, _)) =
             walkable_surface(slide, hit.entity, hit.point1, hit.normal1, filter, tuning)
@@ -447,6 +449,52 @@ pub fn move_and_slide(
         step_adjustment: result.position.y - unstepped_height,
         slide: result,
     }
+}
+
+#[test]
+fn a_full_height_down_step_preserves_the_skin_gap_without_snapping_off_a_ledge() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = crate::test_support::fixed_physics_app();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(8., 1., 8.),
+        Transform::from_xyz(0., -0.5, 0.),
+    ));
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(|slide: MoveAndSlide| {
+            let tuning = PhysicsTuning::default();
+            let collider = crate::player::player_bounds(0.35, 1.8);
+            let floor = 0.9 + tuning.skin_width;
+            for drop in [8.9, 9., 9.1] {
+                let start = floor + drop * crate::assets::SOURCE_UNIT_METERS;
+                let end = move_and_slide(
+                    &slide,
+                    &slide.spatial_query,
+                    crate::player::MotionShape {
+                        collider: &collider,
+                        radius: 0.35,
+                        step_height: 0.4572,
+                        grounded: true,
+                    },
+                    Vec3::Y * start,
+                    Vec3::X * 4.,
+                    std::time::Duration::from_secs_f64(1. / 60.),
+                    &crate::environment::player_solids([]),
+                    None,
+                    &tuning,
+                )
+                .slide
+                .position;
+                let expected = if drop <= 9. { floor } else { start };
+                assert!(
+                    (end.y - expected).abs() < 0.0001,
+                    "drop {drop}: {end:?}, expected {expected}"
+                );
+            }
+        })
+        .unwrap();
 }
 
 #[test]

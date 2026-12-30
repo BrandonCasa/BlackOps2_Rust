@@ -11,9 +11,12 @@ mod rigs;
 mod scope;
 mod sound;
 pub use ballistics::damage_at;
+pub(super) use camo::MapCache;
 pub use models::Models;
 #[cfg(feature = "dev-tools")]
-pub(super) use rigs::{inspect, set_viewmodel_visible};
+pub(super) use playback::sample_delta;
+#[cfg(feature = "dev-tools")]
+pub(super) use rigs::{inspect, set_blade_visible, set_viewmodel_visible};
 #[cfg(test)]
 mod tests;
 

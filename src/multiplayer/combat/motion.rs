@@ -1,12 +1,15 @@
-use super::{Battle, CommandsForTick, Control, Soldier, damage::Impact, health, players::feet};
+use super::{
+    Battle, CommandsForTick, Control, Effect, MovementCue, Soldier, damage::Impact, health,
+    players::feet,
+};
 use crate::{
-    assets::Tuning,
-    environment::player_solids,
+    assets::{Tuning, WorldCollider, WorldContents},
+    environment::{Footstep, player_solids},
     hit_regions::Hitboxes,
     life::Vitality,
-    movement::{Landing, Mobility, MotionFeedback, SprintState, Stance, physics},
+    movement::{Landing, Mantle, Mobility, MotionFeedback, SprintState, Stance, physics},
     multiplayer::rules::{MatchRules, Phase},
-    player::{MotionStep, Player, PreviousEye, advance_motion},
+    player::{MotionStep, Player, PreviousEye, advance_motion, weapon_movement_scale},
     weapons::WeaponInventory,
 };
 use avian3d::prelude::*;
@@ -53,7 +56,8 @@ pub struct MovementModifiers {
     pub lightweight: bool,
     pub extra_sprint: bool,
     pub slowed: f32,
-    pub weapon_speed: [f32; 2],
+    weapon_speed: f32,
+    pub can_aim: bool,
     pub sprint_duration: f32,
     pub no_fall_damage: bool,
 }
@@ -65,10 +69,17 @@ impl MovementModifiers {
             lightweight: false,
             extra_sprint: false,
             slowed: 1.,
-            weapon_speed: [1., 1.],
+            weapon_speed: 1.,
+            can_aim: true,
             sprint_duration: 1.,
             no_fall_damage: false,
         }
+    }
+
+    pub fn apply_weapon(&mut self, weapon: &crate::origins::content::WeaponDefinition, ads: f32) {
+        self.weapon_speed = weapon_movement_scale(weapon, ads);
+        self.can_aim = weapon.mechanics.ads_enabled && weapon.dual_weapon.is_none();
+        self.sprint_duration = weapon.mechanics.sprint_duration_scale;
     }
 }
 
@@ -86,7 +97,7 @@ pub fn step_player(
     slide: &MoveAndSlide,
     filter: &SpatialQueryFilter,
     modifiers: MovementModifiers,
-) -> Option<Landing> {
+) -> (Option<Landing>, Option<MovementCue>) {
     let dt = delta.as_secs_f32();
     let m = &tuning.mobility;
     player.yaw = input.yaw;
@@ -94,6 +105,8 @@ pub fn step_player(
     mobility.step_adjustment = 0.;
     mobility.recover(dt, &mut player.velocity, m);
     let mut jump = input.jump && !previous.jump;
+    let aiming = input.ads && modifiers.can_aim;
+    let left_trigger = aiming || input.ads && inventory.dual_wielding();
     let sprint_requested = input.wants_sprint(sprint.sprinting);
     let sprint_pressed = input.sprint_pressed || input.sprint && !previous.sprint;
     if sprint_pressed {
@@ -107,7 +120,7 @@ pub fn step_player(
             jump = false;
         } else if input.prone && !previous.prone {
             launch_dive = sprint_requested
-                && !input.ads
+                && !left_trigger
                 && input.movement[1] > 0.1
                 && mobility.can_dive(player, sprint, m)
                 && inventory.action.ready_or_reloading()
@@ -190,7 +203,7 @@ pub fn step_player(
     }
     let sprint_eligible = !player.crouched
         && !mobility.busy()
-        && !input.ads
+        && !left_trigger
         && inventory.ads < 0.05
         && !input.fire
         && !input.melee
@@ -213,10 +226,14 @@ pub fn step_player(
         tuning.sprint_recovery_delay,
         true,
     );
+    if mobility.mantle.is_some() {
+        mobility.advance_mantle(player, pose, collider, &slide.spatial_query, filter, dt);
+        return (None, None);
+    }
     let speed_scale = if modifiers.lightweight { 1.07 } else { 1. };
     let speed = mobility.speed(player, sprint, speed_scale, tuning)
         * modifiers.slowed
-        * modifiers.weapon_speed[0].lerp(modifiers.weapon_speed[1], inventory.ads);
+        * modifiers.weapon_speed;
     let jump_started = jump
         && player.grounded
         && !player.prone
@@ -241,7 +258,7 @@ pub fn step_player(
             speed,
             speed_scale,
             sprinting: sprint.sprinting,
-            ads: input.ads || inventory.ads > 0.,
+            ads: aiming || inventory.ads > 0.,
             downed: false,
             launch_dive,
             jump_started,
@@ -250,7 +267,12 @@ pub fn step_player(
             ground_normal,
         },
     );
-    landing
+    let takeoff = if launch_dive {
+        Some(MovementCue::DiveLaunch)
+    } else {
+        jump_started.then_some(MovementCue::Jump)
+    };
+    (landing, takeoff)
 }
 
 pub(super) fn move_players(
@@ -259,7 +281,9 @@ pub(super) fn move_players(
     time: Res<Time<Fixed>>,
     rules: Res<MatchRules>,
     slide: MoveAndSlide,
+    surfaces: Query<&WorldContents, With<WorldCollider>>,
     mut impacts: MessageWriter<Impact>,
+    mut effects: MessageWriter<Effect>,
     mut players: Query<(
         Entity,
         &mut Player,
@@ -273,6 +297,7 @@ pub(super) fn move_players(
         &Vitality,
         &mut MotionFeedback,
         &mut PreviousEye,
+        &super::equipment::Throw,
     )>,
 ) {
     if rules.phase != Phase::Playing {
@@ -291,6 +316,7 @@ pub(super) fn move_players(
         life,
         mut feedback,
         mut previous_eye,
+        hand,
     ) in &mut players
     {
         if health(life) == 0 {
@@ -312,16 +338,53 @@ pub(super) fn move_players(
             ..MovementModifiers::new(entity)
         };
         if let Some(weapon) = inventory.definition(&soldier.weapons) {
-            modifiers.weapon_speed = weapon.mechanics.movement;
-            modifiers.weapon_speed[1] *= 0.4;
-            modifiers.sprint_duration = weapon.mechanics.sprint_duration_scale;
+            modifiers.apply_weapon(weapon, inventory.ads);
         }
         let current = if soldier.remote_camera() {
             Control::looking(input.current.yaw, input.current.pitch)
         } else {
             input.current
         };
-        let landing = step_player(
+        let filter = player_solids([entity]);
+        let origin = feet(&player, &pose);
+        let mut movement = |kind, position| {
+            effects.write(Effect::Movement {
+                owner: soldier.id,
+                kind,
+                position,
+            });
+        };
+        if current.jump
+            && !input.previous.jump
+            && current.movement[1] > 0.1
+            && player.grounded
+            && !player.crouched
+            && mobility.stance == Stance::Standing
+            && mobility.jump_recovery == 0.
+            && !mobility.busy()
+            && !hand.busy()
+            && !current.lethal
+            && !current.tactical
+            && !current.crouch
+            && !current.prone
+            && !rules.planting_or_defusing(soldier.id)
+            && inventory.action.ready_or_reloading()
+        {
+            player.yaw = current.yaw;
+            mobility.mantle = Mantle::find(
+                &player,
+                pose.translation,
+                &battle.tuning,
+                &collider,
+                &slide.spatial_query,
+                &filter,
+                &surfaces,
+            );
+            if mobility.mantle.is_some() {
+                movement(MovementCue::Mantle, origin);
+            }
+        }
+        let (landing, takeoff) = step_player(
             &mut player,
             &mut pose,
             &mut collider,
@@ -333,7 +396,7 @@ pub(super) fn move_players(
             &battle.tuning,
             time.delta(),
             &slide,
-            &player_solids([entity]),
+            &filter,
             modifiers,
         );
         if player.height != prior_height {
@@ -344,10 +407,18 @@ pub(super) fn move_players(
         }
         if let Some(landing) = landing {
             feedback.land(&landing);
+            if landing.diving {
+                movement(MovementCue::DiveLand, landing.position);
+            } else if landing.impact_height >= 12. * crate::assets::SOURCE_UNIT_METERS {
+                movement(MovementCue::Land, landing.position);
+            }
             if landing.damage_percent > 0 {
                 let damage = (life.maximum() * landing.damage_percent).div_ceil(100);
                 impacts.write(Impact::world(entity, damage));
             }
+        }
+        if let Some(kind) = takeoff {
+            movement(kind, origin);
         }
         if pose.translation.y < -100. {
             impacts.write(Impact::world(entity, life.maximum()));
@@ -383,7 +454,10 @@ fn ghost_requires_speed_and_displacement_with_four_samples_of_grace() {
 pub(super) fn feedback(
     battle: Res<Battle>,
     time: Res<Time<Fixed>>,
+    mut steps: MessageWriter<Footstep>,
     mut players: Query<(
+        Entity,
+        &Transform,
         &Player,
         &SprintState,
         &Mobility,
@@ -393,11 +467,12 @@ pub(super) fn feedback(
         &mut MotionFeedback,
     )>,
 ) {
-    for (player, sprint, mobility, inventory, soldier, life, mut feedback) in &mut players {
+    for (owner, pose, player, sprint, mobility, inventory, soldier, life, mut feedback) in
+        &mut players
+    {
         if health(life) != 0
             && let Some(weapon) = inventory.definition(&soldier.weapons)
-        {
-            feedback.advance(
+            && feedback.advance(
                 player,
                 sprint,
                 mobility,
@@ -406,8 +481,51 @@ pub(super) fn feedback(
                 inventory.ads,
                 battle.tuning.walk_speed / crate::assets::SOURCE_UNIT_METERS,
                 time.delta_secs(),
-            );
+            )
+            && !battle.headless
+        {
+            // Locally sampled on each graphical client, including remote pawns.
+            steps.write(Footstep {
+                owner,
+                position: feet(player, pose),
+            });
         }
+    }
+}
+
+#[test]
+fn graphical_pawns_emit_steps_at_grounded_bob_crossings_only() {
+    use super::players::Pawn;
+    let mut world = World::new();
+    world.init_resource::<Messages<Footstep>>();
+    let mut time = Time::<Fixed>::from_hz(60.);
+    time.advance_by(Duration::from_secs_f32(1. / 60.));
+    world.insert_resource(time);
+    let battle = Battle {
+        tuning: Tuning::default(),
+        headless: false,
+        tick: 0,
+    };
+    let mut pawn = Pawn::new(&battle, 0, "P0".into(), 0, Vec3::ZERO, 0., default(), false);
+    pawn.player.velocity = Vec3::NEG_Z * battle.tuning.walk_speed;
+    let owner = world.spawn(pawn).id();
+    world.insert_resource(battle);
+    for (grounded, headless, expected) in [(false, false, 0), (true, false, 2), (true, true, 0)] {
+        world.get_mut::<Player>(owner).unwrap().grounded = grounded;
+        world.resource_mut::<Battle>().headless = headless;
+        for _ in 0..60 {
+            world.run_system_cached(feedback).unwrap();
+        }
+        let steps = world
+            .resource_mut::<Messages<Footstep>>()
+            .drain()
+            .collect::<Vec<_>>();
+        assert_eq!(steps.len(), expected);
+        assert!(
+            steps
+                .iter()
+                .all(|step| step.owner == owner && step.position == Vec3::ZERO)
+        );
     }
 }
 
@@ -432,6 +550,7 @@ fn weapon_motion_scales_between_authored_minimum_and_walk_speed() {
         motion.movement[0].offset = [1., 0., 0.];
     }
     let mut world = World::new();
+    world.init_resource::<Messages<Footstep>>();
     let mut time = Time::<Fixed>::from_hz(60.);
     time.advance_by(Duration::from_secs_f32(1. / 60.));
     world.insert_resource(time);

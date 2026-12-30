@@ -1,6 +1,7 @@
 //! Shared front end, multiplayer sessions and private Zombies hosts.
 pub mod arsenal;
 pub mod combat;
+mod gear_light;
 mod launch;
 mod level;
 pub mod menu;

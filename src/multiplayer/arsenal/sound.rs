@@ -4,6 +4,11 @@ use bevy::{audio::Volume, prelude::*};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+mod mix;
+pub(super) mod movement;
+#[cfg(feature = "dev-tools")]
+pub(super) mod trace;
+
 #[derive(Deserialize)]
 pub(super) struct Variation {
     file: Option<String>,
@@ -12,6 +17,8 @@ pub(super) struct Variation {
     gain: f32,
     rate: f32,
     distance: [f32; 2],
+    #[serde(skip)]
+    curves: Option<mix::Curves>,
     delay: f32,
     #[serde(default)]
     looping: bool,
@@ -23,6 +30,7 @@ pub(super) struct Cue {
     alias: String,
     local: bool,
     driver: Option<Entity>,
+    movement: Option<(u32, crate::multiplayer::combat::MovementCue)>,
 }
 
 impl Cue {
@@ -32,6 +40,7 @@ impl Cue {
             alias: alias.into(),
             local,
             driver: None,
+            movement: None,
         }
     }
 
@@ -42,14 +51,27 @@ impl Cue {
 }
 
 #[derive(Component)]
-pub(super) struct Looping(Entity);
+pub(super) struct Active {
+    queued: f64,
+    driver: Option<Entity>,
+    voice: mix::Voice,
+    #[cfg(feature = "dev-tools")]
+    seq: u64,
+}
 
 struct Pending {
     delay: f32,
     source: Handle<AudioSource>,
-    gain: f32,
+    voice: mix::Voice,
+    threshold: f32,
     rate: f32,
     driver: Option<Entity>,
+    #[cfg(feature = "dev-tools")]
+    alias: String,
+    #[cfg(feature = "dev-tools")]
+    owner: Option<u32>,
+    #[cfg(feature = "dev-tools")]
+    movement: Option<movement::Voice>,
 }
 
 #[derive(Default)]
@@ -71,13 +93,6 @@ fn choose(rows: &[Variation], random: u32) -> &Variation {
     &rows[0]
 }
 
-fn attenuation(distance: f32, [near, far]: [f32; 2]) -> f32 {
-    if distance <= near || far <= near {
-        return 1.;
-    }
-    (1. - (distance - near) / (far - near)).max(0.) / (1. + (distance - near) * 0.07)
-}
-
 fn playback_rate(rate: f32) -> f32 {
     // The banks are 48 kHz. Exact binary steps yield multiples of 375 Hz, so
     // rodio's reduced source/destination ratio fits its u32 phase accumulator
@@ -92,33 +107,59 @@ pub(super) fn play(
     library: Res<Library>,
     server: Res<AssetServer>,
     time: Res<Time>,
+    real: Res<Time<Real>>,
+    #[cfg(feature = "dev-tools")] mut previous: Local<Option<std::time::Duration>>,
     camera: Query<&Transform, With<CombatCamera>>,
-    transforms: Query<&Transform>,
+    transforms: Query<(&Transform, Option<&crate::multiplayer::combat::Soldier>)>,
     controls: Option<Res<ControlSettings>>,
     drivers: Query<&Playback>,
-    loops: Query<(Entity, &Looping)>,
+    mut active: Query<(
+        Entity,
+        &Active,
+        &mut PlaybackSettings,
+        Option<&mut AudioSink>,
+    )>,
+    #[cfg(feature = "dev-tools")] mut trace: ResMut<movement::Trace>,
+    #[cfg(feature = "dev-tools")] mut levels: ResMut<trace::Trace>,
 ) {
+    #[cfg(feature = "dev-tools")]
+    let dt = super::playback::sample_delta(&time, &mut previous);
+    #[cfg(not(feature = "dev-tools"))]
+    let dt = time.delta_secs();
+    let listener = camera.single().ok().map(|pose| pose.translation);
+    let position = |entity| {
+        transforms
+            .get(entity)
+            .ok()
+            .map(|(pose, _)| pose.translation)
+    };
+    let sample = |voice: &mix::Voice| voice.sample(listener, position, controls.as_deref());
     let stopped = |driver| !drivers.get(driver).is_ok_and(|p| p.clock.sustained);
-    for (voice, driver) in &loops {
-        if stopped(driver.0) {
-            commands.entity(voice).despawn();
+    for (entity, playing, mut settings, mut sink) in &mut active {
+        // With no device, Bevy never starts or auto-despawns queued voices.
+        if playing.driver.is_some_and(stopped)
+            || (sink.is_none() && real.elapsed_secs_f64() - playing.queued > 8.)
+        {
+            commands.entity(entity).try_despawn();
+            continue;
         }
+        let current = sample(&playing.voice);
+        current.apply(&mut settings, sink.as_deref_mut());
+        #[cfg(feature = "dev-tools")]
+        levels.update(playing.seq, current, sink.as_deref());
     }
-    let effects = controls.as_ref().map_or(1., |c| c.audio.effects);
     for cue in events.read() {
-        let distance = if cue.local {
-            0.
-        } else {
-            let (Ok(camera), Ok(actor)) = (camera.single(), transforms.get(cue.owner)) else {
-                continue;
-            };
-            camera.translation.distance(actor.translation)
-        };
         let mut alias = Some(cue.alias.as_str());
+        let threshold = if cue.movement.is_some() {
+            0.0001
+        } else {
+            0.001
+        };
         let mut delay = 0.;
         // A single trigger can layer the report, low frequencies and tail.
-        for _ in 0..8 {
-            let Some(entries) = alias.and_then(|a| library.sounds.get(a)) else {
+        for _layer in 0..8 {
+            let Some(name) = alias else { break };
+            let Some(entries) = library.sounds.get(name) else {
                 break;
             };
             if entries.is_empty() {
@@ -129,23 +170,55 @@ pub(super) fn play(
             delay += voice.delay;
             alias = voice.secondary.as_deref();
             let Some(file) = &voice.file else { continue };
-            let gain = effects * voice.gain * attenuation(distance, voice.distance);
-            if gain <= 0.001 {
+            let driver = cue.driver.filter(|_| voice.looping);
+            let emitter = if cue.local {
+                mix::Emitter::Local
+            } else if driver.is_some() {
+                mix::Emitter::Follow(cue.owner)
+            } else if let Some(origin) = position(cue.owner) {
+                mix::Emitter::Position(origin)
+            } else {
+                continue;
+            };
+            let mix = mix::Voice::new(name, voice, emitter);
+            let gain = sample(&mix).gain;
+            // A presently silent loop can become audible without a new trigger.
+            // Delayed reports are evaluated again when their delay expires.
+            if driver.is_none() && delay <= 0. && gain <= threshold {
                 continue;
             }
-            let source = mixer
-                .files
-                .entry(file.clone())
-                .or_insert_with(|| {
-                    server.load(format!("library://multiplayer/arsenal/audio/{file}"))
-                })
-                .clone();
+            let source = if let Some(handle) = mixer.files.get(file) {
+                handle.clone()
+            } else {
+                let path = if file.starts_with("sound/") {
+                    format!("library://{file}")
+                } else {
+                    format!("library://multiplayer/arsenal/audio/{file}")
+                };
+                let handle = server.load(path);
+                mixer.files.insert(file.clone(), handle.clone());
+                handle
+            };
             mixer.pending.push(Pending {
                 delay,
                 source,
-                gain,
+                voice: mix,
+                threshold,
                 rate: voice.rate,
-                driver: cue.driver.filter(|_| voice.looping),
+                driver,
+                #[cfg(feature = "dev-tools")]
+                alias: name.to_owned(),
+                #[cfg(feature = "dev-tools")]
+                owner: transforms
+                    .get(cue.owner)
+                    .ok()
+                    .and_then(|(_, soldier)| soldier.map(|s| s.id)),
+                #[cfg(feature = "dev-tools")]
+                movement: if _layer == 0 {
+                    trace.record(cue, gain)
+                } else {
+                    None
+                },
             });
         }
     }
@@ -153,25 +226,39 @@ pub(super) fn play(
         if voice.driver.is_some_and(stopped) {
             return false;
         }
-        voice.delay -= time.delta_secs();
+        voice.delay -= dt;
         if voice.delay > 0. {
             return true;
+        }
+        let current = sample(&voice.voice);
+        if voice.driver.is_none() && current.gain <= voice.threshold {
+            return false;
         }
         let settings = if voice.driver.is_some() {
             PlaybackSettings::LOOP
         } else {
             PlaybackSettings::DESPAWN
         };
-        let mut entity = commands.spawn((
-            AudioPlayer::new(voice.source.clone()),
-            PlaybackSettings {
-                volume: Volume::Linear(voice.gain),
-                speed: playback_rate(voice.rate),
-                ..settings
-            },
-        ));
-        if let Some(driver) = voice.driver {
-            entity.insert(Looping(driver));
+        let _entity = commands
+            .spawn((
+                AudioPlayer::new(voice.source.clone()),
+                Active {
+                    queued: real.elapsed_secs_f64(),
+                    driver: voice.driver,
+                    voice: voice.voice.clone(),
+                    #[cfg(feature = "dev-tools")]
+                    seq: levels.record(voice, current),
+                },
+                PlaybackSettings {
+                    volume: Volume::Linear(current.gain),
+                    speed: playback_rate(voice.rate),
+                    ..settings
+                },
+            ))
+            .id();
+        #[cfg(feature = "dev-tools")]
+        if let Some(movement) = voice.movement {
+            commands.entity(_entity).insert(movement);
         }
         false
     });
@@ -198,13 +285,5 @@ mod tests {
                 assert!((from / divisor).checked_mul(to / divisor).is_some());
             }
         }
-    }
-
-    #[test]
-    fn distance_gain_respects_the_source_range() {
-        assert_eq!(attenuation(5., [5., 15.]), 1.);
-        assert_eq!(attenuation(15., [5., 15.]), 0.);
-        assert_eq!(attenuation(30., [5., 15.]), 0.);
-        assert!(attenuation(6., [5., 15.]) > attenuation(12., [5., 15.]));
     }
 }

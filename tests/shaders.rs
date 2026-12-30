@@ -66,6 +66,7 @@ fn native_pipelines() {
                 "dlss_motion" => &[&[], &["RR"]],
                 "depth_resolve" => &[&[], &["MULTISAMPLED"]],
                 "scene_output" => &[&[], &["WEAPON"]],
+                "native_fx_entry" => &[&[], &["MUZZLE_DEPTH"]],
                 _ if source.contains("NativeOutput") => MATERIAL_VARIANTS,
                 _ => &[&[]],
             };
@@ -121,6 +122,9 @@ fn multiplayer_materials() {
         ("gear", &[][..]),
         ("gear", &["MAY_DISCARD"]),
         ("gear", &["MAY_DISCARD", "STANDARD_MATERIAL_NORMAL_MAP"]),
+        ("gear", &["OPTIC_RETICLE"]),
+        ("gear", &["OPTIC_RETICLE", "VERTEX_COLORS"]),
+        ("gear", &["OPTIC_SCANNER"]),
         ("arsenal/camo", &[]),
         ("arsenal/camo", &["STANDARD_MATERIAL_NORMAL_MAP"]),
         ("effect", &[]),
@@ -148,7 +152,11 @@ fn multiplayer_materials() {
 
 #[test]
 fn ray_queries_and_hud() {
-    for dir in ["src/rendering/hybrid", "src/hud"] {
+    for dir in [
+        "src/rendering/hybrid",
+        "src/rendering/hybrid/emission",
+        "src/hud",
+    ] {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_none_or(|ext| ext != "wgsl") {

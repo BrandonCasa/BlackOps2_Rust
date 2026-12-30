@@ -85,6 +85,42 @@ struct Manifest {
     library: Library,
 }
 
+impl Manifest {
+    fn bind_rounds(&mut self) {
+        for id in ["knife_ballistic_mp", "usrpg_mp"] {
+            let Some(slot) = self
+                .library
+                .weapons
+                .get_mut(id)
+                .and_then(|weapon| weapon.slots.iter_mut().find(|slot| slot.index == 7))
+            else {
+                continue;
+            };
+            // The knife's view model contains the handle and an animated tag_clip,
+            // but its blade is only supplied as a projectile and a world attachment.
+            if id == "knife_ballistic_mp"
+                && slot.view.is_none()
+                && let Some(model) = self.objects.projectile.get(id)
+            {
+                slot.view = Some(Piece {
+                    model: model.clone(),
+                    tag: "tag_clip".into(),
+                    // The world blade projects 7.17 inches past the grip along
+                    // its axis. Match that reach in view: clip 4 + offset 4 +
+                    // projectile tip 3.07 - grip 3.92 = 7.15. The knife FX
+                    // socket marks the cutting edge, short of the actual tip.
+                    offset: [4., 0., 0.],
+                    angles: [0.; 3],
+                    round: true,
+                });
+            }
+            for part in slot.view.iter_mut().chain(&mut slot.world) {
+                part.round = true;
+            }
+        }
+    }
+}
+
 #[derive(Resource, Deserialize)]
 pub(super) struct Actors {
     pub teams: BTreeMap<String, [String; 2]>,
@@ -123,6 +159,8 @@ pub(super) struct Piece {
     pub tag: String,
     pub offset: [f32; 3],
     pub angles: [f32; 3],
+    #[serde(skip)]
+    pub round: bool,
 }
 
 #[derive(Deserialize)]
@@ -230,7 +268,9 @@ pub(super) fn load(mut commands: Commands, root: Res<AssetRoot>) {
         .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).map_err(|e| e.to_string()));
     match parsed {
         Ok(mut manifest) => {
+            manifest.bind_rounds();
             manifest.objects.resolve(&manifest.actors.teams);
+            super::sound::movement::load(&root.0, &mut manifest.library);
             commands.insert_resource(manifest.objects);
             commands.insert_resource(manifest.actors);
             commands.insert_resource(manifest.library);
@@ -247,6 +287,52 @@ pub(super) fn load(mut commands: Commands, root: Res<AssetRoot>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_knife_blade_uses_the_projectile_on_the_animated_socket_only_in_view() {
+        let mut manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "objects": {"world": {}, "projectile": {"knife_ballistic_mp": "blade"},
+                        "streak": {}, "objective": {}},
+            "actors": {"teams": {}, "groups": {}},
+            "camos": {"bindings": {}, "finishes": []},
+            "roots": {}, "clips": {}, "sounds": {},
+            "weapons": {"knife_ballistic_mp": {
+                "view": "handle", "world": "knife", "variants": [], "hide": [], "actions": {},
+                "slots": [{"index": 7, "view": null, "world": {
+                    "model": "world_blade", "tag": "j_gun", "offset": [-10., 0., -4.], "angles": [0,0,0]
+                }}]
+            }}
+        })).unwrap();
+        manifest.bind_rounds();
+        let knife = &manifest.library.weapons["knife_ballistic_mp"];
+        let view = knife.assemble(true, &[]);
+        let world = knife.assemble(false, &[]);
+        assert_eq!(view.parts.len(), 1);
+        assert_eq!(view.parts[0].model, "blade");
+        assert_eq!(view.parts[0].tag, "tag_clip");
+        let [forward, side, up] = view.parts[0].offset;
+        assert_eq!([side, up], [0., 0.]);
+        let exposed = 4. + forward + 3.07 - 3.92;
+        assert!((exposed - 7.17).abs() < 0.05);
+        assert!(view.parts[0].round && world.parts[0].round);
+        assert_eq!(world.parts.len(), 1);
+        assert_eq!(world.parts[0].model, "world_blade");
+        assert_eq!(world.parts[0].tag, "j_gun");
+
+        // Future exports with their own loaded blade must take precedence.
+        manifest
+            .objects
+            .projectile
+            .insert("knife_ballistic_mp".into(), "other".into());
+        manifest.bind_rounds();
+        assert_eq!(
+            manifest.library.weapons["knife_ballistic_mp"]
+                .assemble(true, &[])
+                .parts[0]
+                .model,
+            "blade"
+        );
+    }
 
     #[test]
     fn optic_and_grip_switch_their_own_meshes_without_hiding_both_versions() {

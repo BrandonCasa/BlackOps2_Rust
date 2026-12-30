@@ -70,6 +70,42 @@ struct SourceClip {
     looped: bool,
     notes: Vec<(String, f32)>,
 }
+
+// Base-only and older installs can lack specific player reload effects.
+// Keep a fallback on the weapon's note only, never on arbitrary world sounds.
+fn reload_note<'a>(audio: &crate::audio::AudioDefinition, clip: &str, alias: &'a str) -> &'a str {
+    if matches!(
+        alias,
+        "fly_gear_reload_plr" | "fly_reload_cloth_med" | "fly_reload_cloth_sm"
+    ) && (clip.contains("reload") || clip.contains("rechamber"))
+        && !audio.aliases.contains_key(alias)
+        && audio.aliases.contains_key("fly_cloth_plr")
+    {
+        return "fly_cloth_plr";
+    }
+    alias
+}
+
+fn player_dry_fire<'a>(
+    audio: &crate::audio::AudioDefinition,
+    weapon: &str,
+    alias: &'a str,
+) -> &'a str {
+    let fallback = match alias {
+        "wpn_crossbow_dryfire_plr" if weapon.starts_with("knife_ballistic_") => {
+            "wpn_bal_knife_dryfire_plr"
+        }
+        "wpn_raygun_raise_deny_plr" | "dryfire_pistol_plr" if weapon.starts_with("ray_gun_") => {
+            "wpn_generic_dryfire_plr"
+        }
+        _ => return alias,
+    };
+    if !audio.aliases.contains_key(alias) && audio.aliases.contains_key(fallback) {
+        return fallback;
+    }
+    alias
+}
+
 impl SourceClip {
     fn apply(
         &self,
@@ -93,21 +129,21 @@ impl SourceClip {
                 seconds: (seconds * self.fps).round() / self.fps,
             })
             .collect();
-        audio.timelines.insert(
-            animation.id.0.clone(),
-            self.notes
-                .iter()
-                .filter_map(|(note, seconds)| {
-                    let alias = note
-                        .strip_prefix("sndnt#")
-                        .or_else(|| note_sounds.get(note.as_str()).copied())?;
-                    Some(crate::audio::SoundNote {
-                        seconds: (seconds * self.fps).round() / self.fps,
-                        alias: alias.into(),
-                    })
+        let clip = animation.id.0.rsplit('.').next().unwrap_or_default();
+        let timeline = self
+            .notes
+            .iter()
+            .filter_map(|(note, seconds)| {
+                let alias = note
+                    .strip_prefix("sndnt#")
+                    .or_else(|| note_sounds.get(note.as_str()).copied())?;
+                Some(crate::audio::SoundNote {
+                    seconds: (seconds * self.fps).round() / self.fps,
+                    alias: reload_note(audio, clip, alias).into(),
                 })
-                .collect(),
-        );
+            })
+            .collect();
+        audio.timelines.insert(animation.id.0.clone(), timeline);
         Ok(())
     }
 }
@@ -672,6 +708,8 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         let equipped = equip("raiseSoundPlayer", &raise, &first_raise);
         let first = equip("firstRaiseSoundPlayer", &first_raise, &raise).or(equipped);
         let reload = text("reloadSoundPlayer");
+        let world = |field| text(field).filter(|alias| game.audio.aliases.contains_key(*alias));
+        let world_shot = world("fireSound");
         let explosion = match text("projExplosionSound") {
             // The regular Ray Gun plays its impact sound from the effect itself.
             Some("weap_rgun_exp") if name == "ray_gun_zm" => None,
@@ -688,8 +726,14 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ),
             ("last_shot", text("lastShotSoundPlayer").or(shot)),
             ("start_fire", text("startFireSoundPlayer")),
+            ("shot_world", world_shot),
+            ("last_shot_world", world("lastShotSound").or(world_shot)),
+            ("dry_fire_world", world("emptyFireSound")),
             ("zoom", text("adsZoomSound")),
-            ("dry_fire", text("emptyFireSoundPlayer")),
+            (
+                "dry_fire",
+                text("emptyFireSoundPlayer").map(|alias| player_dry_fire(&game.audio, name, alias)),
+            ),
             ("equip", equipped),
             ("first_equip", first),
             ("unequip", text("putawaySoundPlayer")),
@@ -770,6 +814,53 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
 }
 
 #[test]
+fn reload_and_dry_fire_fallbacks_are_scoped_and_prefer_installed_effects() {
+    let mut audio = crate::audio::AudioDefinition::default();
+    let cloth = "fly_reload_cloth_sm";
+    let crossbow = "wpn_crossbow_dryfire_plr";
+    let blade = "knife_ballistic_bowie_upgraded_zm";
+    let ray = "wpn_raygun_raise_deny_plr";
+    assert_eq!(reload_note(&audio, "reload", cloth), cloth);
+    assert_eq!(player_dry_fire(&audio, blade, crossbow), crossbow);
+    for alias in [
+        "fly_cloth_plr",
+        "wpn_bal_knife_dryfire_plr",
+        "wpn_generic_dryfire_plr",
+    ] {
+        audio
+            .aliases
+            .insert(alias.into(), crate::audio::Alias { native: vec![] });
+    }
+    for requested in [cloth, "fly_gear_reload_plr", "fly_reload_cloth_med"] {
+        assert_eq!(
+            reload_note(&audio, "viewmodel_reload_empty", requested),
+            "fly_cloth_plr"
+        );
+        assert_eq!(reload_note(&audio, "viewmodel_idle", requested), requested);
+    }
+    assert_eq!(
+        player_dry_fire(&audio, blade, crossbow),
+        "wpn_bal_knife_dryfire_plr"
+    );
+    assert_eq!(player_dry_fire(&audio, "crossbow_zm", crossbow), crossbow);
+    for requested in [ray, "dryfire_pistol_plr"] {
+        assert_eq!(
+            player_dry_fire(&audio, "ray_gun_zm", requested),
+            "wpn_generic_dryfire_plr"
+        );
+        assert_eq!(player_dry_fire(&audio, "m1911_zm", requested), requested);
+    }
+    for requested in [cloth, crossbow, ray] {
+        audio
+            .aliases
+            .insert(requested.into(), crate::audio::Alias { native: vec![] });
+    }
+    assert_eq!(reload_note(&audio, "reload", cloth), cloth);
+    assert_eq!(player_dry_fire(&audio, blade, crossbow), crossbow);
+    assert_eq!(player_dry_fire(&audio, "ray_gun_zm", ray), ray);
+}
+
+#[test]
 fn zombies_source_timing_and_motion_survive_weapon_binding() {
     use serde_json::json;
     use std::fs;
@@ -828,6 +919,10 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
     }
     for (key, value) in [
         ("fireTime", "0.4"),
+        ("fireSound", "test_npc_report"),
+        ("lastShotSound", "test_absent_npc_tail"),
+        ("emptyFireSound", "test_npc_empty"),
+        ("fireSoundPlayer", "test_player_report"),
         ("firstRaiseAnim", "DSR_RAISE"),
         ("firstRaiseTime", "0.75"),
         ("boltAction", "1"),
@@ -863,7 +958,23 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
         json!({(game.map.characters()[0]): {"dsr_raise": "raise.clip"}}),
     );
     write("source-viewmodel-clips.json", json!({}));
+    for alias in ["test_npc_report", "test_npc_empty", "test_player_report"] {
+        game.audio
+            .aliases
+            .insert(alias.into(), crate::audio::Alias { native: vec![] });
+    }
     bind(&mut game, &root).unwrap();
+    for (event, expected) in [
+        ("shot_world", "test_npc_report"),
+        ("last_shot_world", "test_npc_report"),
+        ("dry_fire_world", "test_npc_empty"),
+        ("shot", "test_player_report"),
+    ] {
+        assert_eq!(
+            game.audio.bindings[&format!("weapon.dsr50_zm.{event}")],
+            expected
+        );
+    }
     let gun = &game.content.weapons[0];
     assert_eq!(gun.animation_actions, server[0].animation_actions);
     assert_eq!(gun.mechanics.movement, server[0].mechanics.movement);

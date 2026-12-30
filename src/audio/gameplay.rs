@@ -178,6 +178,11 @@ pub(super) fn install(app: &mut App) {
             .after(GameStep::Rounds)
             .run_if(in_state(GameState::Playing)),
     );
+    install_weapon_notes(app);
+    app.add_systems(OnEnter(GameState::StartingSession), reset_gameplay_audio);
+}
+
+fn install_weapon_notes(app: &mut App) {
     // CameraPose runs after animation on both hosts.
     app.add_systems(
         PostUpdate,
@@ -186,7 +191,32 @@ pub(super) fn install(app: &mut App) {
             .before(AudioPlayback)
             .run_if(in_state(GameState::Playing)),
     );
-    app.add_systems(OnEnter(GameState::StartingSession), reset_gameplay_audio);
+}
+
+#[cfg(not(feature = "renzora"))]
+pub(super) fn install_survival_weapons(app: &mut App) {
+    // Only the local survivor has a first-person Player and animated rigs.
+    // Sample these after the authoritative inventory has been applied.
+    fn equip(
+        mut commands: Commands,
+        game: Res<GameDefinition>,
+        mut clock: Local<EquipClock>,
+        player: Query<(Entity, &crate::weapons::WeaponInventory), With<Player>>,
+    ) {
+        if let Ok((entity, inventory)) = player.single() {
+            clock.update(&mut commands, &game, entity, inventory);
+        } else {
+            *clock = EquipClock::default();
+        }
+    }
+    app.init_resource::<AudioState>().add_systems(
+        PostUpdate,
+        equip
+            .after(crate::presentation::CameraPose)
+            .before(AudioPlayback)
+            .run_if(in_state(GameState::Playing)),
+    );
+    install_weapon_notes(app);
 }
 fn reset_gameplay_audio(mut state: ResMut<AudioState>, mut choke: ResMut<VocalChoke>) {
     *state = AudioState::default();
@@ -890,6 +920,14 @@ fn gait(speed_squared: f32, sprint: bool, crouch: bool) -> usize {
     }
 }
 
+pub(crate) fn step_gait(body: &Player, sprinting: bool) -> &'static str {
+    GAITS[gait(
+        body.velocity.xz().length_squared(),
+        sprinting,
+        body.crouched,
+    )]
+}
+
 fn footstep_movement(speed_squared: f32, root_height: Option<f32>) -> usize {
     if root_height.is_some_and(|height| height < 6. * SOURCE_UNIT_METERS) {
         return 5;
@@ -1330,13 +1368,9 @@ fn movement(
         }
     };
     for step in steps.read().filter(|step| step.owner == player) {
-        let movement = gait(
-            body.velocity.xz().length_squared(),
-            sprint.sprinting,
-            body.crouched,
-        );
+        let movement = step_gait(body, sprint.sprinting);
         let alias = game.audio.surface_alias(
-            format_args!("fly_step_{}_plr", GAITS[movement]),
+            format_args!("fly_step_{movement}_plr"),
             surface_at(step.position),
         );
         emit(&mut commands, alias, source);

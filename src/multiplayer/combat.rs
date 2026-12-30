@@ -33,6 +33,10 @@ pub(super) use equipment::Throw;
 pub use motion::{MovementModifiers, step_player};
 #[cfg(feature = "dev-tools")]
 pub use players::{choose_class, choose_streaks, inspect_players};
+pub(super) use presentation::Effect;
+pub use presentation::MovementCue;
+#[cfg(feature = "dev-tools")]
+pub(super) use presentation::inspect_trails;
 
 pub struct CombatPlugin {
     pub headless: bool,
@@ -99,6 +103,16 @@ struct Status {
 }
 
 impl Soldier {
+    pub(super) fn hearing_range(&self, enemy: &Soldier) -> f32 {
+        if enemy.loadout.has_perk("dead_silence") {
+            0.
+        } else if self.loadout.has_perk("awareness") {
+            14.
+        } else {
+            6.
+        }
+    }
+
     pub fn remote_camera(&self) -> bool {
         self.status.remote.is_some()
     }
@@ -134,6 +148,7 @@ impl Plugin for CombatPlugin {
         .add_message::<damage::Impact>()
         .add_message::<equipment::Blast>()
         .add_message::<presentation::Effect>()
+        .add_message::<crate::environment::Footstep>()
         .init_resource::<KillFeed>()
         .init_resource::<presentation::ReplicaProps>()
         .init_resource::<replication::Peers>()

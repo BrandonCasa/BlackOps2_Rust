@@ -74,12 +74,11 @@ pub(super) fn movement(
         let survivor = &mut *survivor;
         let mut modifiers = MovementModifiers::new(entity);
         if let Some(weapon) = survivor.inventory.definition(&game.content.weapons) {
-            modifiers.weapon_speed = weapon.mechanics.movement;
-            modifiers.sprint_duration = weapon.mechanics.sprint_duration_scale;
+            modifiers.apply_weapon(weapon, survivor.inventory.ads);
         }
         let old_height = survivor.player.height;
         let mut bounds = collider.clone();
-        let landing = step_player(
+        let (landing, _) = step_player(
             &mut survivor.player,
             &mut pose,
             &mut bounds,

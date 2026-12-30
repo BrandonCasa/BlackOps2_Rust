@@ -2,6 +2,7 @@
 mod classes;
 mod hud;
 mod lobby;
+pub(super) mod music;
 mod options;
 mod profile;
 #[cfg(test)]

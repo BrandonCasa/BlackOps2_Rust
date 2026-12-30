@@ -50,9 +50,6 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
         .single(world)
         .ok()
         .map(|pose| pose.translation.to_array());
-    // Only the authority advances the mobility timers. A replica's default
-    // component would report a false negative throughout a remote dive.
-    let authority = !world.contains_resource::<super::Client>();
     let props: Vec<_> = world
         .query::<(Entity, &Device)>()
         .iter(world)
@@ -125,14 +122,26 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
                 if local {
                     value["camera_position"] = serde_json::json!(camera);
                 }
-                if authority {
-                    value["diving"] = mobility.dive.is_some().into();
-                    value["sliding"] = mobility
-                        .dive
-                        .is_some_and(|d| d.slide_remaining.is_some())
-                        .into();
-                    value["recovery"] = mobility.recovery.into();
+                if inventory
+                    .active()
+                    .is_some_and(|held| held.left_magazine.is_some())
+                {
+                    value["hand_reload"] = serde_json::json!([
+                        inventory.hand_reload_timing(false),
+                        inventory.hand_reload_timing(true)
+                    ]);
+                    value["hand_signals"] = serde_json::json!([
+                        inventory.hand_signal(false),
+                        inventory.hand_signal(true)
+                    ]);
                 }
+                value["mantling"] = mobility.mantle.is_some().into();
+                value["diving"] = mobility.dive.is_some().into();
+                value["sliding"] = mobility
+                    .dive
+                    .is_some_and(|d| d.slide_remaining.is_some())
+                    .into();
+                value["recovery"] = mobility.recovery.into();
                 value["status"] = serde_json::json!(soldier.status);
                 value["loadout"] = serde_json::json!(soldier.loadout);
                 value["devices"] = serde_json::json!(devices);
@@ -717,6 +726,7 @@ pub(super) fn objectives(
         &Transform,
         &mut Vitality,
         &CommandsForTick,
+        &Mobility,
     )>,
     mut present: Local<Vec<Presence>>,
 ) {
@@ -727,15 +737,15 @@ pub(super) fn objectives(
     present.extend(
         players
             .iter()
-            .filter(|(_, _, _, _, life, _)| health(life) > 0)
-            .map(|(_, soldier, player, pose, _, input)| Presence {
+            .filter(|(_, _, _, _, life, _, _)| health(life) > 0)
+            .map(|(_, soldier, player, pose, _, input, mobility)| Presence {
                 id: soldier.id,
                 position: feet(player, pose),
-                interacting: input.current.interact && !soldier.remote_camera(),
+                interacting: input.current.interact && !soldier.remote_camera() && !mobility.busy(),
             }),
     );
     rules.tick(time.delta_secs(), &present);
-    for (entity, mut soldier, _, _, mut vitality, _) in &mut players {
+    for (entity, mut soldier, _, _, mut vitality, _, _) in &mut players {
         if !rules.alive(soldier.id) && health(&vitality) > 0 {
             vitality.kill_human().unwrap();
             soldier.killer = None;

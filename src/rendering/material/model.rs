@@ -756,58 +756,70 @@ impl MaterialDefinition {
     }
 
     fn reticle(&self, server: &AssetServer) -> ModelResult {
-        let family = self.technique_set();
-
-        let two = family == "mc_sw4_3d_reticle_dynamic_2colors_5f888f0w";
-        let glow = self.constant("Glow_Color")?;
-        let reticle = self.hashed_constant("Reticle_Color")?;
+        let (program, constants) = self.reticle_constants()?;
         Ok((
             NativeModelMaterial::Reticle {
-                program: if two {
-                    NativeReticleProgram::DynamicTwoColor
-                } else if family == "mc_sw4_3d_reticle_static_35866wj0" {
-                    NativeReticleProgram::Static
-                } else {
-                    NativeReticleProgram::Dynamic
-                },
+                program,
                 textures: [
                     self.hashed_texture(server, "Detail_Map", "colorMap")?,
                     self.hashed_texture(server, "Color_Map", "colorMap")?,
                 ],
-                constants: NativeReticleConstants {
-                    source: [
-                        Vec4::new(
-                            glow.x,
-                            glow.y,
-                            glow.z,
-                            self.hashed_constant("Emissive_Amount")?.x,
-                        ),
-                        Vec4::new(
-                            self.constant("Noise_Scale")?.x,
-                            self.hashed_constant("Color_Map_Scale")?.x,
-                            self.hashed_constant("Glow_Falloff")?.x,
-                            self.hashed_constant("Color_Map_Noise")?.x,
-                        ),
-                        Vec4::new(
-                            self.constant("Background")?.x,
-                            reticle.x,
-                            reticle.y,
-                            reticle.z,
-                        ),
-                        if two {
-                            self.hashed_constant("Reticle_Alt_Color")?
-                        } else {
-                            Vec4::ZERO
-                        },
-                        if two {
-                            self.hashed_constant("Glow_Alt_Color")?
-                        } else {
-                            Vec4::ZERO
-                        },
-                    ],
-                },
+                constants,
             },
             self.state_bits_for(3, "disabled")?,
+        ))
+    }
+
+    // The multiplayer mesh already binds its color mask. Share the native
+    // reticle projection and color controls without loading a second mask.
+    pub(crate) fn reticle_constants(
+        &self,
+    ) -> Result<(NativeReticleProgram, NativeReticleConstants), String> {
+        let family = self.technique_set();
+        let two = family == "mc_sw4_3d_reticle_dynamic_2colors_5f888f0w";
+        let glow = self.constant("Glow_Color")?;
+        let reticle = self.hashed_constant("Reticle_Color")?;
+        let program = if two {
+            NativeReticleProgram::DynamicTwoColor
+        } else if family == "mc_sw4_3d_reticle_static_35866wj0" {
+            NativeReticleProgram::Static
+        } else {
+            NativeReticleProgram::Dynamic
+        };
+        Ok((
+            program,
+            NativeReticleConstants {
+                source: [
+                    Vec4::new(
+                        glow.x,
+                        glow.y,
+                        glow.z,
+                        self.hashed_constant("Emissive_Amount")?.x,
+                    ),
+                    Vec4::new(
+                        self.constant("Noise_Scale")?.x,
+                        self.hashed_constant("Color_Map_Scale")?.x,
+                        self.hashed_constant("Glow_Falloff")?.x,
+                        self.hashed_constant("Color_Map_Noise")?.x,
+                    ),
+                    Vec4::new(
+                        self.constant("Background")?.x,
+                        reticle.x,
+                        reticle.y,
+                        reticle.z,
+                    ),
+                    if two {
+                        self.hashed_constant("Reticle_Alt_Color")?
+                    } else {
+                        Vec4::ZERO
+                    },
+                    if two {
+                        self.hashed_constant("Glow_Alt_Color")?
+                    } else {
+                        Vec4::ZERO
+                    },
+                ],
+            },
         ))
     }
 

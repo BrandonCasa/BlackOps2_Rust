@@ -32,7 +32,9 @@ pub(super) fn intercept() -> bool {
 
 pub(super) fn test_window(mut window: Window) -> Window {
     if env::var_os("ORIGINS_MP_BRP_PORT").is_some() {
-        window.resolution = bevy::window::WindowResolution::new(1600, 900);
+        if env::var_os("ORIGINS_MP_BRP_NATIVE_WINDOW").is_none() {
+            window.resolution = bevy::window::WindowResolution::new(1600, 900);
+        }
         crate::validation::windowed(&mut window, env::var_os("ORIGINS_MP_BACKGROUND").is_none());
     }
     window
@@ -132,6 +134,7 @@ fn snapshot(world: &mut World) -> Value {
         "speed": world.resource::<Time<Virtual>>().relative_speed_f64(),
         "map": config.map(|cfg| &cfg.map),
         "menu": menu,
+        "music": menu::music::inspect(world),
         "rules": world.get_resource::<MatchRules>(),
         "players": [],
         "server": world.get_resource::<Server>().map(|s| json!({
@@ -141,6 +144,12 @@ fn snapshot(world: &mut World) -> Value {
             "lobby": c.lobby(), "slot": c.slot(), "error": c.error(), "ping_ms": c.ping_ms()
         }))
     });
+    if world.contains_resource::<Assets<super::scene::Gear>>() {
+        value["renderer"] = crate::rendering::hybrid::inspect();
+        if let Some(gear) = super::gear_light::inspect(world) {
+            value["renderer"]["gear"] = gear;
+        }
+    }
     if world.contains_resource::<Survival>() {
         let survival = world.resource::<Survival>();
         value["survival"] = json!({
@@ -150,9 +159,13 @@ fn snapshot(world: &mut World) -> Value {
         let mut actors = zombies::inspect(world);
         value["players"] = actors["players"].take();
         value["walkers"] = actors["walkers"].take();
+        if let Some(audio) = zombies::inspect_audio(world) {
+            value["survival"]["audio"] = audio;
+        }
     } else if config.is_some() {
         value["players"] = combat::inspect_players(world);
         value["arsenal"] = super::arsenal::inspect(world);
+        value["tracers"] = combat::inspect_trails(world);
         if world.contains_resource::<Assets<super::scene::Gear>>() {
             use bevy_pbr::{MeshMaterial3d, StandardMaterial};
             let mut meshes = world.query::<(
@@ -215,6 +228,13 @@ enum Action {
     },
     Viewmodel {
         visible: bool,
+    },
+    Blade {
+        visible: bool,
+    },
+    RenderFeature {
+        feature: crate::rendering::RenderFeature,
+        enabled: bool,
     },
     Screenshot,
     Quit,
@@ -354,12 +374,28 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
             }
             combat::choose_streaks(world, id, streaks).map_err(error)?;
         }
+        Action::RenderFeature { feature, enabled } => {
+            if !world.resource::<Time<Virtual>>().is_paused()
+                || !world.contains_resource::<Assets<super::scene::Gear>>()
+            {
+                return Err(error("Rendering comparisons require a paused graphical match"));
+            }
+            feature.set(enabled);
+        }
         Action::Viewmodel { visible } => {
             if !world.resource::<Time<Virtual>>().is_paused() {
                 return Err(error("Pause before comparing local weapon captures"));
             }
             if !super::arsenal::set_viewmodel_visible(world, visible) {
                 return Err(error("No local first-person model"));
+            }
+        }
+        Action::Blade { visible } => {
+            if !world.resource::<Time<Virtual>>().is_paused() {
+                return Err(error("Pause before comparing local blade captures"));
+            }
+            if !super::arsenal::set_blade_visible(world, visible) {
+                return Err(error("No local ballistic blade"));
             }
         }
         Action::Screenshot => {

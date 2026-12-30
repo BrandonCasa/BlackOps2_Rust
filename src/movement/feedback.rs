@@ -181,7 +181,7 @@ impl MotionFeedback {
         self.update_position(gait, weapon, walk_speed, ads, dt);
         let weight = (1. - ads * 2.).max(0.);
         let shift = self.offset * weight;
-        let position = Vec3::new(
+        let mut position = Vec3::new(
             shift.y + self.sway_position.y,
             shift.z + self.sway_position.x,
             -shift.x,
@@ -191,6 +191,14 @@ impl MotionFeedback {
             + (idle + oscillation) * (1. - scoped);
         let mut view = self.recoil.view + (idle.with_z(0.) + oscillation) * scoped
             - Vec3::new(view_bob.y, view_bob.x, 0.) * (ads * weapon.ads_view_bob);
+
+        if let Some(climb) = mobility.mantle {
+            // Dip the muzzle during the pull and bring it back before landing.
+            let pull = (climb.progress() * std::f32::consts::PI).sin();
+            position.y -= 6. * pull;
+            weapon_angles.x += 24. * pull;
+            weapon_angles.z -= 9. * pull;
+        }
 
         if self.damage_age < 0.5 {
             let scale = (1. - ads * 0.5) * (1. + scoped * 0.5);

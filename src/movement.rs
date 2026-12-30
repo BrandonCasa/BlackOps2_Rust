@@ -3,6 +3,8 @@ use bevy::prelude::*;
 mod stance;
 pub use stance::{Stance, StanceEye, StanceTuning};
 mod feedback;
+mod mantle;
+pub(crate) use mantle::Mantle;
 pub mod physics;
 pub mod platforms;
 // Rounding over eight seconds of 60 Hz steps stays below 0.1 ms.
@@ -222,6 +224,7 @@ pub struct Dive {
 pub struct Mobility {
     pub stance: Stance,
     pub dive: Option<Dive>,
+    pub(crate) mantle: Option<Mantle>,
     pub recovery: f32,
     pub since_dive: Option<f32>,
     pub jump_recovery: f32,
@@ -316,7 +319,7 @@ impl Mobility {
     }
 
     pub fn busy(&self) -> bool {
-        self.dive.is_some() || self.recovery > 0.
+        self.dive.is_some() || self.mantle.is_some() || self.recovery > 0.
     }
 }
 

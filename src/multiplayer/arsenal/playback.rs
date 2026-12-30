@@ -16,9 +16,45 @@ use bevy::prelude::*;
 pub(super) struct Clock {
     sequence: Option<(u64, WeaponSignal)>,
     elapsed: f32,
+    pending_blend: Option<(String, f32)>,
     aim: Option<BlendNodeIndex>,
     dive: Option<DivePlayback>,
     pub(super) sustained: bool,
+}
+
+impl Clock {
+    // A new clip can finish loading on a frame with no simulation delta.
+    // Retain just its missed blend time, without replaying sound or action clocks.
+    fn sample_pose(&mut self, path: &str, dt: f32, sample: impl FnOnce(f32) -> bool) -> bool {
+        let retry = self.pending_blend.take().filter(|(old, _)| old == path);
+        let elapsed = dt + retry.as_ref().map_or(0., |(_, missed)| *missed);
+        if sample(elapsed) {
+            return true;
+        }
+        let key = retry.map_or_else(|| path.to_owned(), |(key, _)| key);
+        self.pending_blend = Some((key, elapsed));
+        false
+    }
+}
+
+#[test]
+fn a_late_clip_uses_only_its_own_missed_blend_time_once() {
+    use crate::animation::GoalWeight;
+
+    let mut clock = Clock::default();
+    let mut blend = GoalWeight::default();
+    blend.set(1., 0.085);
+    assert!(!clock.sample_pose("fire", 0.2, |_| false));
+    assert!(!clock.sample_pose("reload", 0.03, |_| false));
+    assert!(!clock.sample_pose("reload", 0., |_| false));
+    assert!(clock.sample_pose("reload", 0.01, |dt| {
+        assert!((dt - 0.04).abs() < 1e-6);
+        assert!((0.46..0.49).contains(&blend.advance(dt)));
+        true
+    }));
+    assert!(clock.sample_pose("reload", 0., |dt| dt == 0.));
+    assert!(!clock.sample_pose("idle", 1.5, |_| false));
+    assert!(clock.sample_pose("idle", 0., |dt| blend.advance(dt) == 1.));
 }
 
 #[derive(Clone, Copy)]
@@ -223,6 +259,167 @@ fn sound(rig: &Playback, signal: WeaponSignal) -> Option<&str> {
     rig.actions.get(key).map(String::as_str)
 }
 
+// Several burst weapons carry the entire report on the opening round and
+// separate low-frequency or distant layers on each round. Sustained weapons
+// already start their own report in sustain().
+fn burst_report(rig: &Playback, first_round: bool) -> Option<&str> {
+    if !first_round && matches!(rig.clock.sequence, Some((_, WeaponSignal::Fire))) {
+        return None;
+    }
+    let (start, looping) = match rig.role {
+        Role::Hands => ("startFireSoundPlayer", "loopFireSoundPlayer"),
+        Role::Body => ("startFireSound", "loopFireSound"),
+        _ => return None,
+    };
+    if rig.actions.contains_key(looping) {
+        return None;
+    }
+    let alias = rig.actions.get(start)?;
+    // A suppressor can replace the per-shot report without clearing an
+    // inherited loud burst alias. Never layer it over the suppressed report.
+    if alias == "null_sound"
+        || sound(rig, WeaponSignal::Fire).is_some_and(|s| s.contains("_silencer_"))
+            && !alias.contains("_silencer_")
+    {
+        return None;
+    }
+    Some(alias)
+}
+
+// Reload timing is authoritative for both the pose and the clip's notes.
+// Ammo transfer can happen well before the end of this interval. Resuming a
+// paused frame or receiving an older snapshot must never replay a note.
+fn reload_playhead(start: f32, seconds: f32, timing: (f32, f32)) -> f32 {
+    let (duration, remaining) = timing;
+    start.max((1. - remaining / duration).clamp(0., 1.) * seconds)
+}
+
+fn crossed_note(at: f32, start: f32, end: f32, changed: bool) -> bool {
+    (changed && at == 0.) || (at > start && at <= end)
+}
+
+#[test]
+fn reload_notes_follow_ordinary_fast_and_interrupted_inventory_actions() {
+    use crate::weapons::{WeaponEmission, WeaponIntent};
+    let simulate = |fast: bool, interrupt: bool| {
+        let mut gun = super::Gun::new("mp7_mp");
+        if fast {
+            gun.attachments.push("dualclip".into());
+        }
+        let weapon = gun.definition().unwrap();
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(&weapon).unwrap();
+        let tick = |inventory: &mut WeaponInventory, input| {
+            inventory.tick(1. / 60., input, std::slice::from_ref(&weapon))
+        };
+        let events = tick(
+            &mut inventory,
+            WeaponIntent {
+                pressed: true,
+                held: true,
+                ..default()
+            },
+        );
+        assert!(events.iter().any(|e| matches!(e, WeaponEmission::Shot(_))));
+        for _ in 0..10 {
+            tick(&mut inventory, default());
+        }
+        tick(
+            &mut inventory,
+            WeaponIntent {
+                reload: true,
+                ..default()
+            },
+        );
+        let mut hits = [0; 4];
+        let mut elapsed = 0.;
+        let mut frames = 0;
+        let mut transferred = false;
+        while let Some(timing) = inventory.reload_timing(&weapon) {
+            assert!(frames < 150);
+            let end = reload_playhead(elapsed, 2.86667, timing);
+            for (i, at) in [0., 0.43333, 1.9, 2.6].into_iter().enumerate() {
+                if crossed_note(at, elapsed, end, frames == 0) {
+                    hits[i] += 1;
+                }
+                assert!(!crossed_note(at, end, end, false));
+            }
+            if matches!(
+                inventory.action,
+                WeaponAction::Reloading {
+                    transferred: true,
+                    ..
+                }
+            ) && !transferred
+            {
+                // A round is already usable, but the action has a remaining tail.
+                assert!(end < 2.86667);
+                transferred = true;
+            }
+            elapsed = end;
+            frames += 1;
+            tick(
+                &mut inventory,
+                WeaponIntent {
+                    sprint: interrupt && frames == 20,
+                    ..default()
+                },
+            );
+        }
+        assert_eq!(transferred, !interrupt);
+        assert_eq!(hits, if interrupt { [1, 1, 0, 0] } else { [1; 4] });
+        frames
+    };
+    let ordinary = simulate(false, false);
+    assert!(simulate(true, false) < ordinary);
+    assert_eq!(simulate(false, true), 20);
+    assert_eq!(reload_playhead(1.5, 3., (2., 1.5)), 1.5);
+}
+
+#[test]
+fn burst_start_is_separate_from_per_round_layers_and_sustained_fire() {
+    let mut rig = Playback {
+        owner: Entity::PLACEHOLDER,
+        role: Role::Hands,
+        left: false,
+        actions: std::sync::Arc::new(
+            [
+                ("startFireSoundPlayer", "report"),
+                ("fireSoundPlayer", "lfe"),
+                ("startFireSound", "remote"),
+                ("fireSound", "far"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+        ),
+        clock: default(),
+    };
+    assert_eq!(burst_report(&rig, true), Some("report"));
+    assert_eq!(sound(&rig, WeaponSignal::Fire), Some("lfe"));
+    rig.clock.sequence = Some((1, WeaponSignal::Fire));
+    assert_eq!(burst_report(&rig, false), None);
+    assert_eq!(sound(&rig, WeaponSignal::Fire), Some("lfe"));
+    // A new trigger can follow the last shot between two render frames.
+    assert_eq!(burst_report(&rig, true), Some("report"));
+    rig.role = Role::Body;
+    rig.clock.sequence = Some((2, WeaponSignal::Idle));
+    assert_eq!(burst_report(&rig, false), Some("remote"));
+    assert_eq!(sound(&rig, WeaponSignal::Fire), Some("far"));
+    rig.role = Role::Hands;
+    let set = |rig: &mut Playback, key: &str, value: &str| {
+        std::sync::Arc::make_mut(&mut rig.actions).insert(key.into(), value.into());
+    };
+    set(&mut rig, "fireSoundPlayer", "wpn_silencer_fire");
+    assert_eq!(burst_report(&rig, true), None);
+    set(&mut rig, "fireSoundPlayer", "lfe");
+    set(&mut rig, "startFireSoundPlayer", "null_sound");
+    assert_eq!(burst_report(&rig, true), None);
+    set(&mut rig, "startFireSoundPlayer", "spin-up");
+    set(&mut rig, "loopFireSoundPlayer", "sustained");
+    assert_eq!(burst_report(&rig, true), None);
+}
+
 fn sustain(driver: Entity, rig: &mut Playback, firing: bool, cues: &mut MessageWriter<Cue>) {
     if rig.clock.sustained == firing {
         return;
@@ -252,7 +449,10 @@ fn sustain(driver: Entity, rig: &mut Playback, firing: bool, cues: &mut MessageW
 // A paused BRP step advances virtual elapsed time through FixedMain, then
 // clears delta before Update. Consume that elapsed interval exactly once.
 #[cfg(feature = "dev-tools")]
-fn sample_delta(time: &Time, previous: &mut Option<std::time::Duration>) -> f32 {
+pub(in crate::multiplayer) fn sample_delta(
+    time: &Time,
+    previous: &mut Option<std::time::Duration>,
+) -> f32 {
     let now = time.elapsed();
     previous.replace(now).map_or(time.delta_secs(), |last| {
         now.saturating_sub(last).as_secs_f32()
@@ -321,13 +521,20 @@ pub(super) fn sample(
         let changed = rig.clock.sequence != Some(stamp);
         let start = if changed { 0. } else { rig.clock.elapsed };
         if changed {
+            if signal == WeaponSignal::Fire
+                && let Some(alias) = burst_report(
+                    &rig,
+                    !inventory.dual_wielding() && inventory.shots_in_run == 1,
+                )
+            {
+                cues.write(Cue::new(rig.owner, alias, rig.role == Role::Hands));
+            }
             rig.clock.sequence = Some(stamp);
+            rig.clock.pending_blend = None;
             if let Some(alias) = sound(&rig, signal) {
                 cues.write(Cue::new(rig.owner, alias, rig.role == Role::Hands));
             }
         }
-        let seconds = start + dt;
-        rig.clock.elapsed = seconds;
         sustain(
             driver,
             &mut rig,
@@ -340,7 +547,28 @@ pub(super) fn sample(
             action(signal, aiming, inventory.hand_last_shot(left)),
             &library,
         );
-        let active = event.filter(|t| seconds < t.seconds || signal == WeaponSignal::Prime);
+        let timing = if matches!(
+            signal,
+            WeaponSignal::Reload
+                | WeaponSignal::ReloadEmpty
+                | WeaponSignal::ShellInsert
+                | WeaponSignal::ReloadStart
+                | WeaponSignal::ReloadEnd
+        ) {
+            inventory.hand_reload_timing(left).or_else(|| {
+                inventory
+                    .definition(&soldier.weapons)
+                    .and_then(|weapon| inventory.reload_timing(weapon))
+            })
+        } else {
+            None
+        };
+        let seconds = event.zip(timing).map_or(start + dt, |(clip, reload)| {
+            reload_playhead(start, clip.seconds, reload)
+        });
+        rig.clock.elapsed = seconds;
+        let active = event
+            .filter(|t| timing.is_some() || seconds < t.seconds || signal == WeaponSignal::Prime);
         let empty = inventory.active().is_some_and(|g| {
             if left {
                 g.left_magazine == Some(0)
@@ -371,7 +599,7 @@ pub(super) fn sample(
             && let Some(clip) = event
         {
             for (at, alias) in &clip.notes {
-                if *at >= start && *at < seconds {
+                if crossed_note(*at, start, seconds, changed) {
                     cues.write(Cue::new(rig.owner, alias, true));
                 }
             }
@@ -420,17 +648,19 @@ pub(super) fn sample(
         } else {
             0.085
         };
-        let sampled = scenes.sample_transition(
-            Some(&clip.path),
-            sample_at,
-            looping,
-            ClipBlend::crossfade(transition),
-            1.,
-            dt,
-            &mut player,
-            &mut graph,
-            &mut graph_assets,
-        );
+        let sampled = rig.clock.sample_pose(&clip.path, dt, |blend_dt| {
+            scenes.sample_transition(
+                Some(&clip.path),
+                sample_at,
+                looping,
+                ClipBlend::crossfade(transition),
+                1.,
+                blend_dt,
+                &mut player,
+                &mut graph,
+                &mut graph_assets,
+            )
+        });
         if sampled
             && rig.role == Role::Hands
             && !left

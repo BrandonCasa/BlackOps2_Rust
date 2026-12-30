@@ -83,9 +83,47 @@ pub(super) fn update(
             image.image = server.load(format!("library://multiplayer/arsenal/scopes/{name}.dds"));
             loaded.0 = Some(name.to_owned());
         }
-        if inventory.ads >= 0.96 {
+        // A newly selected overlay can still be decoding when ADS finishes.
+        // Keep the view clear until the actual mask is available.
+        if inventory.ads >= 0.96 && server.is_loaded_with_dependencies(image.image.id()) {
             next = Visibility::Inherited;
         }
     }
     visible.set_if_neq(next);
+}
+
+#[test]
+fn full_aim_only_reveals_the_scope_after_the_mask_loads() {
+    use crate::multiplayer::{arsenal::Gun, combat::tests::fixture};
+    let (mut game, [player, _]) = fixture();
+    let mut assets = App::new();
+    assets
+        .add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>();
+    let server = assets.world().resource::<AssetServer>().clone();
+    let mask = server.add(Image::default());
+    let world = game.world_mut();
+    world.insert_resource(server);
+    let mut gun = Gun::new("dsr50_mp");
+    gun.attachments.push("vzoom".into());
+    let weapon = gun.definition().unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(&weapon).unwrap();
+    inventory.ads = 1.;
+    world.get_mut::<Soldier>(player).unwrap().weapons = vec![weapon];
+    world.entity_mut(player).insert((LocalPlayer, inventory));
+    let scope = world.spawn((Scope, Visibility::Hidden)).id();
+    world.spawn((
+        Reticle(Some("scope_overlay_vzoom".into())),
+        ImageNode::new(mask),
+    ));
+    let visibility = |world: &mut World| {
+        world.run_system_cached(update).unwrap();
+        *world.get::<Visibility>(scope).unwrap()
+    };
+    assert_eq!(visibility(world), Visibility::Hidden);
+    assets.update();
+    assert_eq!(visibility(world), Visibility::Inherited);
+    world.get_mut::<WeaponInventory>(player).unwrap().ads = 0.95;
+    assert_eq!(visibility(world), Visibility::Hidden);
 }

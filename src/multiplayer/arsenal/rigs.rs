@@ -23,7 +23,11 @@ use bevy::{
 };
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_2, sync::Arc};
 
+mod rounds;
+
 pub(super) fn install(app: &mut App) {
+    #[cfg(feature = "dev-tools")]
+    super::sound::movement::install_trace(app);
     app.add_observer(ready)
         .add_systems(
             Update,
@@ -33,13 +37,17 @@ pub(super) fn install(app: &mut App) {
                 position,
                 super::scope::update,
                 super::playback::sample,
+                super::sound::movement::queue,
                 super::sound::play,
             )
                 .chain()
                 .run_if(resource_exists::<Library>)
                 .after(CombatSet::Presentation),
         )
-        .add_systems(PostUpdate, hide_tags.in_set(AnimationPoseModifiers));
+        .add_systems(
+            PostUpdate,
+            (hide_tags, rounds::update).in_set(AnimationPoseModifiers),
+        );
 }
 
 #[derive(Component)]
@@ -66,6 +74,7 @@ struct Mount {
     child: Entity,
     socket: String,
     offset: Transform,
+    round: bool,
 }
 
 #[derive(Component)]
@@ -86,6 +95,7 @@ pub(super) enum Role {
     Hands,
     Gun,
     Part,
+    Round,
 }
 
 #[derive(Component)]
@@ -126,7 +136,7 @@ impl Build<'_> {
             model,
         ));
         if matches!(role, Role::Body | Role::Hands)
-            || self.local && self.library.roots.contains_key(name)
+            || self.local && role != Role::Round && self.library.roots.contains_key(name)
         {
             entity.insert((
                 Playback {
@@ -160,6 +170,7 @@ impl Build<'_> {
             child,
             socket: socket.into(),
             offset,
+            round: part.is_some_and(|p| p.round),
         }
     }
 
@@ -187,7 +198,7 @@ impl Build<'_> {
             let entity = self.model(
                 commands,
                 &part.model,
-                Role::Part,
+                if part.round { Role::Round } else { Role::Part },
                 left,
                 Model {
                     mounts: vec![],
@@ -413,16 +424,22 @@ fn ready(
     names: Query<&Name>,
     children: Query<&Children>,
     meshes: Query<(), With<Mesh3d>>,
+    worn: Query<&Worn>,
 ) {
     let Ok(model) = models.get(event.entity) else {
         return;
     };
+    let gun = model
+        .muzzle
+        .and_then(|m| worn.get(m.owner).ok().map(|weapon| (m.owner, weapon)));
     for child in children.iter_descendants(event.entity) {
         if meshes.contains(child) {
             if model.local {
-                commands
-                    .entity(child)
-                    .insert((NoFrustumCulling, RenderLayers::layer(1)));
+                commands.entity(child).insert((
+                    NoFrustumCulling,
+                    RenderLayers::layer(1),
+                    bevy::mesh::MeshTag::new(1),
+                ));
             }
             if model.camo != "none" {
                 commands
@@ -431,13 +448,20 @@ fn ready(
             }
         }
         if let Ok(name) = names.get(child) {
-            if name.as_str() == "tag_flash"
-                && let Some(muzzle) = model.muzzle
+            if let Some(muzzle) = model.muzzle
+                && (name.as_str() == "tag_flash" || (muzzle.left && name.as_str() == "tag_flash1"))
             {
                 commands.entity(child).insert(muzzle);
             }
             if model.hidden.iter().any(|tag| tag == name.as_str()) {
                 commands.entity(child).insert(HiddenTag);
+            } else if let Some((owner, weapon)) = gun
+                && model.local
+                && rounds::skinned(&weapon.id, name.as_str())
+            {
+                commands
+                    .entity(child)
+                    .insert(rounds::Round { owner, local: true });
             }
         }
     }
@@ -445,6 +469,14 @@ fn ready(
         let socket = children
             .iter_descendants(event.entity)
             .find(|&entity| names.get(entity).is_ok_and(|n| n.as_str() == mount.socket));
+        if mount.round
+            && let Some((owner, _)) = gun
+        {
+            commands.entity(mount.child).insert(rounds::Round {
+                owner,
+                local: model.local,
+            });
+        }
         if let Some(socket) = socket {
             commands.entity(mount.child).insert((
                 ChildOf(socket),
@@ -547,6 +579,98 @@ fn hide_tags(mut tags: Query<&mut Transform, With<HiddenTag>>) {
 }
 
 #[cfg(feature = "dev-tools")]
+pub(in crate::multiplayer) fn set_blade_visible(world: &mut World, visible: bool) -> bool {
+    // Suppress only the local projectile for a same-pose framebuffer comparison.
+    // The normal ammo and reload visibility on the parent remains authoritative.
+    #[derive(Component)]
+    struct Suppressed(Visibility);
+    let mut rounds = world.query_filtered::<(Entity, &rounds::Round), With<Model>>();
+    let Some((entity, _)) = rounds.iter(world).find(|(_, round)| {
+        round.local
+            && world
+                .get::<Worn>(round.owner)
+                .is_some_and(|worn| worn.local && worn.id == "knife_ballistic_mp")
+    }) else {
+        return false;
+    };
+    let mut stack = vec![entity];
+    let mut found = false;
+    while let Some(mesh) = stack.pop() {
+        if let Some(children) = world.get::<Children>(mesh) {
+            stack.extend(children.iter());
+        }
+        if world.get::<Mesh3d>(mesh).is_none() {
+            continue;
+        }
+        found = true;
+        let mut child = world.entity_mut(mesh);
+        if visible {
+            if let Some(old) = child.take::<Suppressed>() {
+                child.insert(old.0);
+            }
+        } else if !child.contains::<Suppressed>()
+            && let Some(&old) = child.get::<Visibility>()
+        {
+            child.insert((Suppressed(old), Visibility::Hidden));
+        }
+    }
+    found
+}
+
+#[cfg(all(test, feature = "dev-tools"))]
+#[test]
+fn paired_capture_suppresses_only_the_local_knife_meshes_and_restores_visibility() {
+    let mut world = World::new();
+    assert!(!set_blade_visible(&mut world, false));
+    let [local, remote] = [true, false].map(|local| {
+        let root = world.spawn_empty().id();
+        let owner = world
+            .spawn(Worn {
+                root,
+                local,
+                id: "knife_ballistic_mp".into(),
+                team: 0,
+                selection: None,
+            })
+            .id();
+        let part = world
+            .spawn((
+                ChildOf(root),
+                rounds::Round { owner, local },
+                Model {
+                    mounts: vec![],
+                    muzzle: None,
+                    hidden: vec![],
+                    local,
+                    camo: "none".into(),
+                },
+            ))
+            .id();
+        [Visibility::Inherited, Visibility::Hidden].map(|visibility| {
+            world
+                .spawn((ChildOf(part), Mesh3d::default(), visibility))
+                .id()
+        })
+    });
+    for _ in 0..2 {
+        assert!(set_blade_visible(&mut world, false));
+        for mesh in local {
+            assert_eq!(world.get::<Visibility>(mesh), Some(&Visibility::Hidden));
+        }
+        assert_eq!(
+            world.get::<Visibility>(remote[0]),
+            Some(&Visibility::Inherited)
+        );
+    }
+    assert!(set_blade_visible(&mut world, true));
+    assert_eq!(
+        world.get::<Visibility>(local[0]),
+        Some(&Visibility::Inherited)
+    );
+    assert_eq!(world.get::<Visibility>(local[1]), Some(&Visibility::Hidden));
+}
+
+#[cfg(feature = "dev-tools")]
 pub(in crate::multiplayer) fn set_viewmodel_visible(world: &mut World, visible: bool) -> bool {
     let mut avatars = world.query::<&mut Avatar>();
     let Some(mut avatar) = avatars.iter_mut(world).find(|a| a.local) else {
@@ -573,10 +697,12 @@ pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
         let mut visible = 0;
         let mut meshes = 0;
         let mut coated = 0;
+        let mut channels = worn.local.then(super::camo::ChannelCounts::default);
         let mut ready = 0;
         let mut players = 0;
         let mut sockets = serde_json::Map::new();
         let mut hands = vec![];
+        let mut parts = vec![];
         stack.push(worn.root);
         while let Some(child) = stack.pop() {
             if let Some(children) = world.get::<Children>(child) {
@@ -612,13 +738,28 @@ pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
                         .is_some_and(|v| v.get()),
                 );
                 coated += usize::from(super::camo::applied(world, child));
+                if let Some(counts) = &mut channels {
+                    counts.observe(world, child);
+                }
             }
             if let Some(name) = world.get::<Name>(child) {
+                if let Some(part) = rounds::inspect(world, child, name.as_str(), worn) {
+                    parts.push(part);
+                }
                 if world.get::<Model>(child).is_some() {
                     models.push(name.as_str());
+                } else if let Some(socket) = world.get::<combat::Muzzle>(child)
+                    && let Some(pose) = world.get::<GlobalTransform>(child)
+                {
+                    let key = if socket.left {
+                        "tag_flash_left"
+                    } else {
+                        "tag_flash"
+                    };
+                    sockets.insert(key.into(), json!(pose.translation().to_array()));
                 } else if matches!(
                     name.as_str(),
-                    "tag_weapon" | "tag_weapon_right" | "tag_flash"
+                    "tag_weapon" | "tag_weapon_right" | "tag_knife_fx" | "tag_knife_fx1"
                 ) && let Some(pose) = world.get::<GlobalTransform>(child)
                 {
                     sockets.insert(name.to_string(), json!(pose.translation().to_array()));
@@ -628,8 +769,13 @@ pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
         actors.push(json!({
             "id": soldier.id, "local": worn.local, "weapon": worn.id, "gun": worn.selection,
             "models": models, "meshes": meshes, "visible": visible, "coated": coated,
-            "players": players, "ready": ready, "sockets": sockets, "hands": hands,
+            "channels": channels,
+            "players": players, "ready": ready, "sockets": sockets, "hands": hands, "parts": parts,
         }));
     }
-    json!({"scope": scoped, "actors": actors})
+    json!({
+        "scope": scoped, "actors": actors,
+        "movement_audio": super::sound::movement::inspect(world),
+        "mix": super::sound::trace::inspect(world)
+    })
 }

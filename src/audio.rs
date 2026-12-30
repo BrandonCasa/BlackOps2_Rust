@@ -28,6 +28,8 @@ use output::RoomOutput;
 #[cfg(not(feature = "renzora"))]
 type MixTime<'w> = Res<'w, Time<Real>>;
 pub(crate) use dialogue::voice;
+#[cfg(not(feature = "renzora"))]
+pub(crate) use gameplay::step_gait;
 pub(crate) use narrative::{NarrativeEvent, NarrativeProgress, RobotPurgeReady, samantha};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -97,7 +99,7 @@ pub struct NativeLimit {
 pub struct SoundCurve(pub [[f32; 2]; 8]);
 
 impl SoundCurve {
-    fn falloff(curves: &[Self; 2], distance: f32, minimum: f32, maximum: f32) -> f32 {
+    pub(crate) fn falloff(curves: &[Self; 2], distance: f32, minimum: f32, maximum: f32) -> f32 {
         if distance < minimum {
             curves[1].sample(distance / minimum)
         } else if distance >= maximum {
@@ -1018,6 +1020,18 @@ impl SemanticPlayback {
             f32::from_bits(voice.peak.load(Ordering::Relaxed))
         })
     }
+
+    #[cfg(all(feature = "dev-tools", not(feature = "renzora")))]
+    pub(crate) fn voice_snapshot(&self) -> Option<serde_json::Value> {
+        let voice = self.voice.as_ref()?;
+        let read = |v: &std::sync::atomic::AtomicU32| f32::from_bits(v.load(Ordering::Relaxed));
+        Some(serde_json::json!({
+            "dry": read(&voice.dry), "wet": read(&voice.wet),
+            "stereo": voice.spatial.each_ref().map(read),
+            "speed": read(&voice.speed), "paused": voice.paused.load(Ordering::Acquire),
+            "done": self.finished(), "peak": self.rendered_peak(),
+        }))
+    }
 }
 
 impl Drop for SemanticPlayback {
@@ -1154,36 +1168,53 @@ pub(crate) struct RetiringSound;
 pub struct GameAudioPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AudioPlayback;
+
+// Both Zombies sessions use the same decoder, voice limits and listener.
+// Session-specific systems decide which events to send to this playback path.
+fn install_playback(app: &mut App) {
+    app.init_asset::<AudioSource>()
+        .init_asset_loader::<bevy::audio::AudioLoader>()
+        .add_systems(Last, output::submit);
+    app.init_resource::<ControlSettings>()
+        .init_resource::<Subtitle>()
+        .init_resource::<Mixer>()
+        .init_resource::<StoryReservation>()
+        .init_resource::<MusicOverride>()
+        .init_resource::<Lifetimes>()
+        .init_resource::<NativeDucks>()
+        .init_resource::<reverb::ListenerRoom>()
+        .add_message::<PlaybackEvent>()
+        .add_systems(
+            PostUpdate,
+            (playback::play, route, lifecycle, subtitles, maintain)
+                .chain()
+                .after(crate::presentation::CameraPose)
+                .before(bevy::transform::TransformSystems::Propagate)
+                .in_set(AudioPlayback),
+        );
+}
+
+#[cfg(not(feature = "renzora"))]
+pub(crate) fn install_survival(app: &mut App) {
+    install_playback(app);
+    app.init_resource::<crate::generators::Generators>()
+        .init_resource::<crate::environment::weather::Weather>()
+        .init_resource::<ambient::Listener>()
+        .add_systems(Update, reverb::update);
+    gameplay::install_survival_weapons(app);
+}
+
 impl Plugin for GameAudioPlugin {
     fn build(&self, app: &mut App) {
-        app.init_asset::<AudioSource>()
-            .init_asset_loader::<bevy::audio::AudioLoader>()
-            .add_systems(Last, output::submit);
-        app.init_resource::<ControlSettings>()
-            .init_resource::<Subtitle>()
-            .init_resource::<Mixer>()
-            .init_resource::<StoryReservation>()
-            .init_resource::<MusicOverride>()
-            .init_resource::<Lifetimes>()
-            .init_resource::<NativeDucks>()
-            .init_resource::<reverb::ListenerRoom>()
-            .add_message::<PlaybackEvent>()
-            .add_systems(
-                Update,
-                (settings, reverb::update)
-                    .chain()
-                    .after(crate::input::pause_and_restart),
-            )
-            .add_systems(
-                PostUpdate,
-                (playback::play, route, lifecycle, subtitles, maintain)
-                    .chain()
-                    .after(crate::presentation::CameraPose)
-                    .before(bevy::transform::TransformSystems::Propagate)
-                    .in_set(AudioPlayback),
-            )
-            .add_systems(OnEnter(GameState::GameOver), (stop, game_over).chain())
-            .add_systems(OnEnter(GameState::Loading), stop);
+        install_playback(app);
+        app.add_systems(
+            Update,
+            (settings, reverb::update)
+                .chain()
+                .after(crate::input::pause_and_restart),
+        )
+        .add_systems(OnEnter(GameState::GameOver), (stop, game_over).chain())
+        .add_systems(OnEnter(GameState::Loading), stop);
         app.add_systems(
             OnEnter(GameState::StartingSession),
             stop.before(crate::session::SessionSetup::Initialize),

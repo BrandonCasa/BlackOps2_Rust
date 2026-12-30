@@ -150,13 +150,7 @@ pub(super) fn think(
                 if distance > 90. * 90. || distance >= best {
                     continue;
                 }
-                let hearing = if other.loadout.has_perk("dead_silence") {
-                    0.
-                } else if soldier.loadout.has_perk("awareness") {
-                    14.
-                } else {
-                    6.
-                };
+                let hearing = soldier.hearing_range(other);
                 if distance > hearing * hearing
                     && forward.dot(delta.normalize_or_zero()) < 0.2
                     && !soldier.reveals(other)

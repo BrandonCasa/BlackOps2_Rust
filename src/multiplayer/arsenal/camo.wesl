@@ -1,14 +1,20 @@
+import package::multiplayer::gear_light::{gloss_roughness, shade, weapon_normal};
 import package::rendering::native_gbuffer::material_roughness;
+import package::rendering::native_world::{normal_slope, slope_normal, layered_color, ember_flicker};
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
-    mesh_view_bindings::globals,
+    mesh_view_bindings::{globals, view},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::calculate_tbn_mikktspace,
 };
 
 struct Finish {
-    scale_offset: vec4<f32>,
-    response: vec4<f32>,
+    parameters: vec4<f32>,
+    channels: vec4<u32>,
+    shape: vec4<f32>,
+    intensity: vec4<f32>,
+    movement_or_tint: vec4<f32>,
+    detail_scale: vec4<f32>,
 }
 
 const FINISH_PEAK: f32 = 3.0;
@@ -19,47 +25,126 @@ const FINISH_PEAK: f32 = 3.0;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var secondary: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var reveal: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var distortion: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var weapon_specular: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var weapon_occlusion: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var finish_specular: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var finish_normal: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(113) var base_normal: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(114) var base_detail: texture_2d<f32>;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var surface = pbr_input_from_standard_material(in, front);
-    let tile = in.uv * finish.scale_offset.xy + finish.scale_offset.zw;
-    // Keep the pattern and scrolling layers on the same mip across UV seams.
-    let dx = dpdx(tile);
-    let dy = dpdy(tile);
-    let uv = fract(tile);
+    let finish_type = finish.channels.x;
+    let paint = finish_type == 0u;
+    let p = finish.parameters;
+    let uv = in.uv * p.xy + select(vec2<f32>(0.0), p.zw, paint);
+    let mip = exp2(view.mip_bias);
+    let dx = dpdx(uv) * mip;
+    let dy = dpdy(uv) * mip;
     let sample_color = textureSampleGrad(pattern, pattern_sampler, uv, dx, dy);
-    let finish_type = u32(finish.response.x);
-    let base = surface.material.base_color.rgb;
-    let detail = clamp(dot(base, vec3<f32>(0.62, 1.2, 0.18)) + 0.68, 0.64, 1.24);
-    var color = sample_color.rgb;
+    let base = surface.material.base_color;
+    @if(VERTEX_TANGENTS) {
+        if (finish.channels.w & 8u) != 0u {
+            surface.N = weapon_normal(in.uv, surface.world_normal, in.world_tangent,
+                base_normal, base_detail, pattern_sampler, finish.detail_scale.xyz);
+        }
+    }
+    var color = sample_color.rgb * sample_color.rgb;
     var radiance = vec3<f32>(0.);
+    let intensity = finish.intensity;
+    let shape = finish.shape;
+    let motion = finish.movement_or_tint;
+    var weapon_gloss = vec4<f32>(0.5);
+    if finish.channels.y != 0u {
+        weapon_gloss = textureSampleBias(weapon_specular, pattern_sampler, in.uv, view.mip_bias);
+    }
+    if paint {
+        // The shared color map stays encoded. A glTF-only install has
+        // already decoded sRGB. Alpha preserves the bare weapon in both.
+        var occ = vec3<f32>(1.0, 1.0, 0.5);
+        if finish.channels.z != 0u {
+            occ = textureSampleBias(weapon_occlusion, pattern_sampler, in.uv, view.mip_bias).rgb;
+        }
+        let detail = saturate(sample_color.rgb + vec3<f32>(occ.b - 0.5));
+        let bare = select(sqrt(max(base.rgb, vec3<f32>(0.0))), base.rgb, (finish.channels.w & 4u) != 0u);
+        let encoded = mix(detail, bare, base.a);
+        color = encoded * encoded;
+        surface.diffuse_occlusion *= occ.r;
+        surface.specular_occlusion *= occ.g;
+        if finish.channels.y != 0u {
+            let painted_spec = saturate(weapon_gloss.rgb + vec3<f32>(sample_color.a - 0.5));
+            let spec = mix(painted_spec, weapon_gloss.rgb, base.a);
+            // Bevy uses F0 = 0.16 * reflectance^2 for a dielectric.
+            surface.material.reflectance = spec / 0.4;
+            surface.material.metallic = 0.0;
+            surface.material.perceptual_roughness = gloss_roughness(weapon_gloss.a);
+        } else {
+            let spec = surface.material.reflectance * 0.4;
+            let painted_spec = saturate(spec + vec3<f32>(sample_color.a - 0.5));
+            surface.material.reflectance = mix(painted_spec, spec, base.a) / 0.4;
+            surface.material.metallic *= base.a;
+        }
+    } else {
+        let metal = finish_type == 1u;
+        let diamond = finish_type == 2u;
+        // Match native_camo's separate diffuse and specular lobes. The
+        // metal tint belongs entirely to the reflection, never the diffuse.
+        surface.material.metallic = 0.0;
+        surface.material.perceptual_roughness = select(0.38, 0.31, metal);
+        if (finish.channels.w & 1u) != 0u {
+            let spec = textureSampleGrad(finish_specular, pattern_sampler, uv, dx, dy);
+            let blend = !diamond && finish.channels.y != 0u;
+            let gloss = select(spec.a, mix(spec.a, weapon_gloss.a, saturate(p.z)), blend);
+            surface.material.perceptual_roughness = gloss_roughness(gloss);
+            surface.material.reflectance = spec.rgb / 0.4;
+        }
+        @if(VERTEX_TANGENTS) {
+            if (finish.channels.w & 2u) != 0u {
+                let slope = normal_slope(textureSampleGrad(finish_normal, pattern_sampler, uv, dx, dy).rg);
+                let basis = calculate_tbn_mikktspace(surface.world_normal, in.world_tangent);
+                // The mapped weapon normal is a unit vector. Restore its
+                // tangent slope before adding the finish slope. Sparkles
+                // have their own normal map and no underlying weapon slot.
+                let weapon = surface.N / max(dot(surface.N, basis[2]), 0.01);
+                surface.N = slope_normal(slope * select(p.w, 1.0, diamond),
+                    select(weapon, basis[2], diamond), basis[0], basis[1]);
+            }
+        }
+    }
     if finish_type == 2u {
-        // Match the original WarpMap sampling and keep the full angular peak.
-        // Averaging phase across pixels turns isolated flashes into a steady glow.
-        let facets = textureSample(secondary, pattern_sampler, uv).rg;
-        let alignment = dot(surface.N, surface.V);
-        let phase = 38.0 * alignment + 17.0 * facets.x + 9.0 * sample_color.b;
-        let shine = pow(max(0.0, cos(phase)), 36.0);
-        color = mix(vec3<f32>(0.14, 0.2, 0.25), vec3<f32>(0.91, 0.98, 1.), facets.y);
-        radiance = color * shine * FINISH_PEAK;
+        // SparkleMap carries a distribution of facet directions, not
+        // diffuse color. Keep glints narrow and dependent on viewing angle.
+        let warp = textureSampleGrad(secondary, pattern_sampler, uv, dx, dy).rg - vec2<f32>(0.5);
+        let sparkle = textureSampleGrad(pattern, pattern_sampler, uv * shape.xy + warp,
+            dx * shape.xy, dy * shape.xy).rgb;
+        let facet = normalize(sparkle * 2.0 - vec3<f32>(1.0) + vec3<f32>(0., 0., 0.001));
+        let alignment = abs(dot(facet, reflect(-surface.V, surface.N)));
+        let glint = pow(saturate(alignment), shape.z) * shape.w;
+        let spec = surface.material.reflectance * 0.4;
+        color = motion.rgb * motion.rgb * intensity.y * spec;
+        radiance = glint * intensity.x * (vec3<f32>(intensity.z) + spec * intensity.w);
     } else if finish_type == 3u {
-        radiance = textureSampleGrad(secondary, pattern_sampler, uv, dx, dy).rgb * 1.7;
+        let glow = textureSampleGrad(secondary, pattern_sampler, uv, dx, dy).rgb * shape.x;
+        radiance = glow * glow;
     } else if finish_type == 4u {
-        let drift = globals.time * vec2<f32>(0.043, 0.071);
-        let heat = textureSampleGrad(distortion, pattern_sampler, fract(tile + drift), dx, dy).rg;
-        let warped = tile - drift + 0.11 * heat;
-        let embers = textureSampleGrad(secondary, pattern_sampler, fract(warped), dpdx(warped), dpdy(warped)).rgb;
-        let mask = textureSampleGrad(reveal, pattern_sampler, uv, dx, dy).r;
-        radiance = embers * smoothstep(0.01, 0.45, mask + 0.25 * heat.r) * 2.3;
+        let heat_uv = uv * shape.x + fract(globals.time * motion.xy * shape.x);
+        let ember_uv = uv * shape.y + fract(globals.time * motion.zw * shape.y);
+        let heat = textureSampleGrad(distortion, pattern_sampler, heat_uv, dx * shape.x, dy * shape.x).rgb;
+        let embers = textureSampleGrad(secondary, pattern_sampler, ember_uv, dx * shape.y, dy * shape.y).rgb;
+        let mask = textureSampleGrad(reveal, pattern_sampler, uv, dx, dy).rgb;
+        let flicker = ember_flicker(globals.time, shape.z, intensity.x, intensity.y);
+        let glow = (heat * intensity.z) * (embers * intensity.w) * (mask * flicker);
+        radiance = glow * glow;
     } else if finish_type == 5u {
         let drift = vec2<f32>(0., globals.time * 0.041);
-        let layer = textureSampleGrad(secondary, pattern_sampler, fract(tile + drift), dx, dy).rgb;
-        let bright = textureSampleGrad(reveal, pattern_sampler, uv, dx, dy).rgb;
-        color = mix(color, layer, sample_color.a);
-        radiance = bright * (1.2 + 0.4 * sin(globals.time * 1.9));
+        let layer = textureSampleGrad(secondary, pattern_sampler, uv + drift, dx, dy);
+        let bright = textureSampleGrad(reveal, pattern_sampler, uv, dx, dy);
+        let composed = layered_color(sample_color, layer, bright, vec2<f32>(1.0));
+        color = composed * composed;
+        radiance = color * (1.2 + 0.4 * sin(globals.time * 1.9));
     }
-    surface.material.base_color = vec4<f32>(color * detail, 1.);
+    surface.material.base_color = vec4<f32>(color, 1.);
     // These maps specify relative brightness. A full flash reaches white
     // after native film restores 4x radiance. Zero weight skips Bevy's
     // physical camera exposure for emission only.
@@ -71,8 +156,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             surface.material.perceptual_roughness, surface.N);
     }
     var out: FragmentOutput;
-    out.color = apply_pbr_lighting(surface);
-    out.color = main_pass_post_lighting_processing(surface, out.color);
-    out.color = vec4<f32>(sqrt(max(out.color.rgb, vec3<f32>(0.0))), 1.);
+    out.color = shade(surface);
     return out;
 }

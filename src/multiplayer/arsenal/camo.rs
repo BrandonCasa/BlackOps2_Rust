@@ -1,9 +1,12 @@
 use super::models::Library;
-use crate::multiplayer::scene::{BaseGear, Gear, specialize_equipment};
+use crate::multiplayer::{
+    AssetRoot,
+    scene::{BaseGear, Gear, equipment_base, specialize_equipment},
+};
 use bevy::{
-    asset::embedded_asset,
-    camera::visibility::RenderLayers,
+    asset::{AssetPath, RenderAssetUsages, embedded_asset},
     gltf::GltfMaterialName,
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     mesh::MeshVertexBufferLayoutRef,
     prelude::*,
     render::render_resource::{
@@ -11,13 +14,15 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use bevy_light::DirectionalLight;
 use bevy_pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
     MaterialPlugin, MeshMaterial3d, StandardMaterial,
 };
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+};
 
 #[derive(Component)]
 pub(super) struct Apply(pub String);
@@ -34,14 +39,28 @@ struct Binding {
     uv: [f32; 4],
 }
 
+impl Binding {
+    fn parameters(&self, effect: Effect) -> Vec4 {
+        let [x, y, z, w] = self.uv;
+        // Weapon detail scales about the UV center. For replacement
+        // materials Z and W are the weapon gloss and camo normal weights.
+        if effect == Effect::Paint {
+            Vec4::new(x, y, z + (1. - x) * 0.5, w + (1. - y) * 0.5)
+        } else {
+            Vec4::from_array(self.uv)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Finish {
     effect: Effect,
     textures: Vec<String>,
 }
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[repr(u32)]
 enum Effect {
     Paint,
     Metal,
@@ -49,14 +68,311 @@ enum Effect {
     Glow,
     Ember,
     Toxic,
+    #[serde(skip)]
+    Replacement,
+}
+
+impl Finish {
+    // The manifest groups simple replacement materials and pattern sets
+    // under "paint". Only the latter use the weapon's existing alpha mask.
+    fn effect(&self, option: &str) -> Effect {
+        if self.effect == Effect::Paint && matches!(option, "carbon" | "bacon" | "toxic" | "mystic")
+        {
+            Effect::Replacement
+        } else {
+            self.effect
+        }
+    }
+
+    fn material_name(&self) -> Option<String> {
+        let stem = Path::new(&self.textures[0]).file_stem()?.to_str()?;
+        let suffix = match stem {
+            "diamond_noise" => "diamond",
+            "~-gt6_camo_dayofdead_col" => "muertos",
+            "~-gt6_camo_ghost_col" => "ghost",
+            _ => stem.strip_prefix("~-gcamo_")?.strip_suffix("_col")?,
+        };
+        Some(format!("mc/mtl_weapon_camo_{suffix}"))
+    }
+}
+
+fn texture(server: &AssetServer, path: PathBuf) -> Handle<Image> {
+    server
+        .load_builder()
+        .with_settings(|settings: &mut ImageLoaderSettings| {
+            // Native materials filter encoded color before squaring it.
+            // Reveal, distortion, gloss and normal channels are data.
+            settings.is_srgb = false;
+            settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                address_mode_v: ImageAddressMode::Repeat,
+                anisotropy_clamp: 4,
+                ..ImageSamplerDescriptor::linear()
+            });
+        })
+        .load(AssetPath::from(path).with_source("library"))
+}
+
+// The multiplayer GLBs carry color and normal maps only. A shared local
+// installation can also supply the companion maps of the same material.
+#[derive(Deserialize)]
+struct Surface {
+    #[serde(default, rename = "techniqueSet")]
+    technique: String,
+    textures: Vec<Slot>,
+    #[serde(default)]
+    constants: Vec<Constant>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Constant {
+    name: Option<String>,
+    name_hash: Option<u32>,
+    literal: [f32; 4],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Slot {
+    name: Option<String>,
+    name_hash: Option<u32>,
+    image: String,
+}
+
+#[derive(Clone, Default)]
+pub(in crate::multiplayer) struct Maps {
+    color: Option<Handle<Image>>,
+    pub(in crate::multiplayer) specular: Option<Handle<Image>>,
+    pub(in crate::multiplayer) occlusion: Option<Handle<Image>>,
+    pub(in crate::multiplayer) normal: Option<Handle<Image>>,
+    pub(in crate::multiplayer) detail: Option<Handle<Image>>,
+    unlit: bool,
+    constants: Vec<Constant>,
+}
+
+// Share successful lookups and misses between plain and painted materials.
+// A gun may appear on several rigs with distinct glTF material handles.
+#[derive(Default, Resource)]
+pub(in crate::multiplayer) struct MapCache(HashMap<(String, String), Maps>);
+
+fn weapon_surface(name: &str) -> bool {
+    name.starts_with("mc/mtl_")
+        && ["_wpn_", "_attach_", "_weapon_"]
+            .iter()
+            .any(|s| name.contains(s))
+}
+
+impl MapCache {
+    pub(in crate::multiplayer) fn weapon(
+        &mut self,
+        server: &AssetServer,
+        root: &Path,
+        name: &str,
+        base: &mut StandardMaterial,
+    ) -> Maps {
+        if !weapon_surface(name) || base.alpha_mode != AlphaMode::Opaque {
+            return Maps::default();
+        }
+        let mut maps = base
+            .base_color_texture
+            .as_ref()
+            .and_then(Handle::path)
+            .map(|path| Surface::companions(self, server, root, name, path.path()))
+            .unwrap_or_default();
+        maps.apply(base);
+        maps
+    }
+}
+
+impl Maps {
+    fn apply(&mut self, base: &mut StandardMaterial) {
+        if let Some(color) = &self.color {
+            // Sample the encoded image with the material's anisotropic
+            // sampler. Both shaders square it only after filtering.
+            base.base_color_texture = Some(color.clone());
+        }
+        // Even an MP-only installation carries the original slope map in
+        // the glTF. Bypass Bevy's unit-vector decode for this texture.
+        self.normal = self.normal.take().or(base.normal_map_texture.take());
+    }
+
+    pub(in crate::multiplayer) fn channels(&self) -> UVec4 {
+        UVec4::new(
+            u32::from(self.color.is_some()),
+            u32::from(self.normal.is_some()),
+            u32::from(self.specular.is_some()),
+            u32::from(self.occlusion.is_some()),
+        )
+    }
+
+    pub(in crate::multiplayer) fn detail_and_emission(&self) -> Vec4 {
+        let mut values = Vec4::new(0., 0., 0., -1.);
+        for c in &self.constants {
+            if self.detail.is_some() && c.name.as_deref() == Some("detailScale") {
+                values = Vec4::from_array(c.literal).truncate().extend(values.w);
+            }
+            if self.unlit && self.color.is_some() && c.name_hash == Some(2875883048) {
+                values.w = c.literal[0];
+            }
+        }
+        values
+    }
+
+    // Keep the three packed vectors in sync with Finish in camo.wesl. The
+    // base multiplayer install may lack shared material metadata entirely.
+    fn controls(&self, effect: Effect) -> [Vec4; 3] {
+        let value = |name: &str, default: Vec4| {
+            // The source stores these names as numeric material slot IDs.
+            let hash = match name {
+                "Heat_Direction" => Some(2542495778),
+                "Ember_Direction" => Some(4131458919),
+                "Heat_Intensity" => Some(209960776),
+                "Ember_Intensity" => Some(523600589),
+                _ => None,
+            };
+            self.constants
+                .iter()
+                .find(|c| {
+                    c.name.as_deref() == Some(name) || (hash.is_some() && hash == c.name_hash)
+                })
+                .map_or(default, |c| Vec4::from_array(c.literal))
+        };
+        let scalar = |name, default| value(name, Vec4::splat(default)).x;
+        match effect {
+            Effect::Glow => [
+                Vec4::splat(scalar("Glow_Amount", 1.)),
+                Vec4::ZERO,
+                Vec4::ZERO,
+            ],
+            Effect::Ember => {
+                let heat = value("Heat_Direction", Vec4::new(0.043, 0.071, 0., 0.));
+                let ember = value("Ember_Direction", -heat);
+                [
+                    Vec4::new(
+                        scalar("Heat_Scale", 1.),
+                        scalar("Ember_Scale", 1.),
+                        scalar("Seed_Value", 0.),
+                        0.,
+                    ),
+                    Vec4::new(
+                        scalar("Flicker_Min", 0.5),
+                        scalar("Flicker_Max", 1.),
+                        scalar("Heat_Intensity", 6.),
+                        scalar("Ember_Intensity", 6.),
+                    ),
+                    Vec4::new(heat.x, heat.y, ember.x, ember.y),
+                ]
+            }
+            Effect::Diamond => {
+                let scale = value("SparkleScale", Vec4::ONE);
+                [
+                    Vec4::new(
+                        scale.x,
+                        scale.y,
+                        scalar("SparklePower", 256.),
+                        scalar("SparkleDensity", 1.),
+                    ),
+                    Vec4::new(
+                        scalar("SparkleBrightness", 1.),
+                        scalar("SparkleWash", 0.4),
+                        scalar("SparkleSpecAmount", 0.01),
+                        scalar("SparkleProbeAmount", 0.2),
+                    ),
+                    value("ColorBias", Vec4::splat(0.4)),
+                ]
+            }
+            _ => [Vec4::ZERO; 3],
+        }
+    }
+}
+
+impl Surface {
+    fn matches(&self, color: &str) -> bool {
+        self.textures.iter().any(|slot| {
+            (matches!(slot.name.as_deref(), Some("colorMap" | "SparkleMap"))
+                || slot.name_hash == Some(3053961470))
+                && slot.image == color
+        })
+    }
+
+    fn maps(self, mut load: impl FnMut(&str) -> Option<Handle<Image>>) -> Maps {
+        let unlit = self.technique == "mc_sw4_3d_viewmodel_unlit_j299w86e";
+        let native_color = self.technique.starts_with("mc_lit_sm_") || unlit;
+        let mut maps = Maps {
+            constants: self.constants,
+            unlit,
+            ..default()
+        };
+        for slot in self.textures {
+            let target = match slot.name.as_deref() {
+                Some("colorMap") if native_color => &mut maps.color,
+                _ if unlit && slot.name_hash == Some(3053961470) => &mut maps.color,
+                Some("SpecularAndGloss" | "specularMap") => &mut maps.specular,
+                Some("occlusionMap") => &mut maps.occlusion,
+                Some("normalMap") => &mut maps.normal,
+                Some("detailMap") => &mut maps.detail,
+                _ if matches!(slot.name_hash, Some(2485960688 | 132570893)) => &mut maps.normal,
+                _ => continue,
+            };
+            *target = load(&slot.image);
+        }
+        maps
+    }
+
+    fn companions(
+        cache: &mut MapCache,
+        server: &AssetServer,
+        root: &Path,
+        material: &str,
+        color: &Path,
+    ) -> Maps {
+        let Some(stem) = color.file_stem().and_then(|s| s.to_str()) else {
+            return Maps::default();
+        };
+        cache
+            .0
+            .entry((material.to_owned(), stem.to_owned()))
+            .or_insert_with(|| {
+                let relative = format!("materials/{material}.json");
+                for directory in ["", "levels/tranzit", "levels/dierise", "levels/buried"] {
+                    let directory = Path::new(directory);
+                    let Ok(bytes) = std::fs::read(root.join(directory).join(&relative)) else {
+                        continue;
+                    };
+                    let Ok(surface) = serde_json::from_slice::<Surface>(&bytes) else {
+                        continue;
+                    };
+                    if !surface.matches(stem) {
+                        continue;
+                    }
+                    return surface.maps(|image| {
+                        let path =
+                            directory.join(format!("images/{}.ktx2", image.replace('*', "_")));
+                        root.join(&path).is_file().then(|| texture(server, path))
+                    });
+                }
+                Maps::default()
+            })
+            .clone()
+    }
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct Camouflage {
     #[uniform(100)]
-    scale_offset: Vec4,
+    parameters: Vec4,
     #[uniform(100)]
-    response: Vec4,
+    channels: UVec4,
+    #[uniform(100)]
+    shape: Vec4,
+    #[uniform(100)]
+    intensity: Vec4,
+    #[uniform(100)]
+    movement_or_tint: Vec4,
+    #[uniform(100)]
+    detail_scale: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pattern: Handle<Image>,
@@ -66,9 +382,30 @@ struct Camouflage {
     reveal: Option<Handle<Image>>,
     #[texture(105)]
     distortion: Option<Handle<Image>>,
+    #[texture(106)]
+    weapon_specular: Option<Handle<Image>>,
+    #[texture(107)]
+    weapon_occlusion: Option<Handle<Image>>,
+    #[texture(108)]
+    finish_specular: Option<Handle<Image>>,
+    #[texture(109)]
+    finish_normal: Option<Handle<Image>>,
+    #[storage(110, read_only, buffer)]
+    lights: bevy::render::render_resource::Buffer,
+    #[texture(111, dimension = "cube")]
+    #[sampler(112)]
+    reflection: Option<Handle<Image>>,
+    #[texture(113)]
+    weapon_normal: Option<Handle<Image>>,
+    #[texture(114)]
+    weapon_detail: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for Camouflage {
+    fn vertex_shader() -> ShaderRef {
+        crate::multiplayer::scene::equipment_vertex_shader()
+    }
+
     fn alpha_mode() -> Option<AlphaMode> {
         Some(AlphaMode::Blend)
     }
@@ -99,33 +436,92 @@ type Coating = ExtendedMaterial<StandardMaterial, Camouflage>;
 pub(super) fn applied(world: &World, mesh: Entity) -> bool {
     world.get::<MeshMaterial3d<Coating>>(mesh).is_some()
 }
+
+/// Count the textures actually assigned to weapon meshes, excluding sleeves,
+/// gloves and player emblems. No disk lookups or per-frame rendering work.
+#[cfg(feature = "dev-tools")]
+#[derive(Default, serde::Serialize)]
+pub(super) struct ChannelCounts {
+    meshes: usize,
+    color: usize,
+    encoded_color: usize,
+    slopes: usize,
+    specular_gloss: usize,
+    occlusion: usize,
+    detail: usize,
+    unlit: usize,
+    finish_layers: usize,
+    finish_specular: usize,
+    finish_normal: usize,
+    pending: usize,
+}
+
+#[cfg(feature = "dev-tools")]
+impl ChannelCounts {
+    pub(super) fn observe(&mut self, world: &World, mesh: Entity) {
+        if !world
+            .get::<GltfMaterialName>(mesh)
+            .is_some_and(|name| weapon_surface(&name.0))
+        {
+            return;
+        }
+        self.meshes += 1;
+        let server = world.resource::<AssetServer>();
+        let mut count = |image: Option<&Handle<Image>>| {
+            let Some(image) = image else { return 0 };
+            if !server.is_loaded(image.id()) {
+                self.pending += 1;
+                return 0;
+            }
+            1
+        };
+        if let Some(handle) = world.get::<MeshMaterial3d<Coating>>(mesh)
+            && let Some(material) = world.resource::<Assets<Coating>>().get(&handle.0)
+        {
+            let ext = &material.extension;
+            let color = count(material.base.base_color_texture.as_ref());
+            self.color += color;
+            self.encoded_color += color * usize::from(ext.channels.w & 4 != 0);
+            self.slopes += count(ext.weapon_normal.as_ref());
+            self.specular_gloss += count(ext.weapon_specular.as_ref());
+            self.occlusion += count(ext.weapon_occlusion.as_ref());
+            self.detail += count(ext.weapon_detail.as_ref());
+            self.finish_layers += count(Some(&ext.pattern))
+                + count(ext.secondary.as_ref())
+                + count(ext.reveal.as_ref())
+                + count(ext.distortion.as_ref());
+            self.finish_specular += count(ext.finish_specular.as_ref());
+            self.finish_normal += count(ext.finish_normal.as_ref());
+        } else if let Some(handle) = world.get::<MeshMaterial3d<Gear>>(mesh)
+            && let Some(material) = world.resource::<Assets<Gear>>().get(&handle.0)
+        {
+            let ext = &material.extension;
+            let color = count(material.base.base_color_texture.as_ref());
+            self.color += color;
+            self.encoded_color += color * usize::from(ext.channels.x != 0);
+            self.slopes += count(ext.weapon_normal.as_ref());
+            self.specular_gloss += count(ext.weapon_specular.as_ref());
+            self.occlusion += count(ext.weapon_occlusion.as_ref());
+            self.detail += count(ext.weapon_detail.as_ref());
+            self.unlit += color * usize::from(ext.detail_and_emission.w >= 0.);
+        } else {
+            self.pending += 1;
+        }
+    }
+}
+
 type MaterialCache = HashMap<(AssetId<StandardMaterial>, String), Handle<Coating>>;
 
 pub(super) fn install(app: &mut App) {
     embedded_asset!(app, "camo.wesl");
-    app.add_plugins(MaterialPlugin::<Coating>::default())
-        .add_systems(Startup, kit_light)
+    app.init_resource::<MapCache>()
+        .add_plugins(MaterialPlugin::<Coating>::default())
         .add_systems(Update, customize.run_if(resource_exists::<Library>));
-}
-
-fn kit_light(mut commands: Commands) {
-    for (direction, lux) in [
-        (Vec3::new(0.55, -0.85, 0.36), 3_400.),
-        (Vec3::new(-0.65, -0.2, -0.8), 1_100.),
-    ] {
-        commands.spawn((
-            DirectionalLight {
-                illuminance: lux,
-                ..default()
-            },
-            RenderLayers::from_layers(&[0, 1]),
-            Transform::default().looking_to(direction, Vec3::Y),
-        ));
-    }
 }
 
 fn customize(
     mut commands: Commands,
+    lighting: Res<crate::multiplayer::gear_light::Lighting>,
     pending: Query<(
         Entity,
         &Apply,
@@ -134,15 +530,24 @@ fn customize(
         Option<&BaseGear>,
     )>,
     library: Res<Library>,
+    root: Res<AssetRoot>,
     server: Res<AssetServer>,
     base: Res<Assets<StandardMaterial>>,
     mut materials: ResMut<Assets<Coating>>,
     mut cache: Local<MaterialCache>,
+    mut maps: ResMut<MapCache>,
 ) {
+    if lighting.is_changed() {
+        for (_, material) in materials.iter_mut() {
+            material
+                .extension
+                .reflection
+                .clone_from(&lighting.reflection);
+        }
+    }
     for (child, camo, name, standard, gear) in &pending {
-        let Some(binding) = name
-            .and_then(|name| library.camos.bindings.get(&name.0))
-            .and_then(|bindings| bindings.get(&camo.0))
+        let Some((name, binding)) = name
+            .and_then(|name| Some((&name.0, library.camos.bindings.get(&name.0)?.get(&camo.0)?)))
         else {
             commands.entity(child).remove::<Apply>();
             continue;
@@ -157,24 +562,51 @@ fn customize(
             .entry((source.id(), camo.0.clone()))
             .or_insert_with(|| {
                 let finish = &library.camos.finishes[binding.finish];
-                let texture =
-                    |file: &String| server.load(format!("library://multiplayer/arsenal/{file}"));
-                let mut base = material.clone();
-                let (metallic, roughness) = match finish.effect {
-                    Effect::Metal => (0.73, 0.31),
-                    Effect::Diamond => (0.65, 0.16),
-                    Effect::Paint => (0.13, 0.56),
-                    _ => (0.29, 0.38),
-                };
-                base.metallic = metallic;
-                base.perceptual_roughness = roughness;
+                let effect = finish.effect(&camo.0);
+                let mut base = equipment_base(material, name);
+                let weapon = maps.weapon(&server, &root.0, name, &mut base);
+                let coating = finish
+                    .material_name()
+                    .map(|name| {
+                        Surface::companions(
+                            &mut maps,
+                            &server,
+                            &root.0,
+                            &name,
+                            Path::new(&finish.textures[0]),
+                        )
+                    })
+                    .unwrap_or_default();
+                let image =
+                    |file: &String| texture(&server, Path::new("multiplayer/arsenal").join(file));
+                let [shape, intensity, movement_or_tint] = coating.controls(effect);
                 let extension = Camouflage {
-                    scale_offset: Vec4::from_array(binding.uv),
-                    response: Vec4::new(finish.effect as u32 as f32, 0., 0., 0.),
-                    pattern: texture(&finish.textures[0]),
-                    secondary: finish.textures.get(1).map(texture),
-                    reveal: finish.textures.get(2).map(texture),
-                    distortion: finish.textures.get(3).map(texture),
+                    lights: lighting.buffer.clone(),
+                    reflection: lighting.reflection.clone(),
+                    parameters: binding.parameters(effect),
+                    shape,
+                    intensity,
+                    movement_or_tint,
+                    detail_scale: weapon.detail_and_emission(),
+                    channels: UVec4::new(
+                        effect as u32,
+                        u32::from(weapon.specular.is_some()),
+                        u32::from(weapon.occlusion.is_some()),
+                        u32::from(coating.specular.is_some())
+                            | (u32::from(coating.normal.is_some()) << 1)
+                            | (u32::from(weapon.color.is_some()) << 2)
+                            | (u32::from(weapon.normal.is_some()) << 3),
+                    ),
+                    pattern: image(&finish.textures[0]),
+                    secondary: finish.textures.get(1).map(image),
+                    reveal: finish.textures.get(2).map(image),
+                    distortion: finish.textures.get(3).map(image),
+                    weapon_specular: weapon.specular,
+                    weapon_occlusion: weapon.occlusion,
+                    weapon_normal: weapon.normal,
+                    weapon_detail: weapon.detail,
+                    finish_specular: coating.specular,
+                    finish_normal: coating.normal,
                 };
                 materials.add(ExtendedMaterial { base, extension })
             });
@@ -187,5 +619,193 @@ fn customize(
                 MeshMaterial3d<Gear>,
             )>()
             .insert(MeshMaterial3d(coated.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pattern_scale_preserves_center_and_only_paint_uses_an_offset() {
+        let binding = Binding {
+            finish: 0,
+            uv: [3.06, 1.5, 0.25, 0.75],
+        };
+        let p = binding.parameters(Effect::Paint);
+        let center = p.xy() * 0.5 + p.zw();
+        assert!(center.abs_diff_eq(Vec2::new(0.75, 1.25), 1e-6));
+        for effect in [
+            Effect::Metal,
+            Effect::Diamond,
+            Effect::Glow,
+            Effect::Ember,
+            Effect::Toxic,
+            Effect::Replacement,
+        ] {
+            assert_eq!(binding.parameters(effect).to_array(), binding.uv);
+        }
+    }
+
+    #[test]
+    fn replacement_materials_with_plain_color_maps_bypass_weapon_paint_mask() {
+        let finish = Finish {
+            effect: Effect::Paint,
+            textures: vec![],
+        };
+        for option in ["carbon", "bacon", "mystic", "toxic"] {
+            assert_eq!(finish.effect(option), Effect::Replacement);
+        }
+        assert_eq!(finish.effect("tiger_blue"), Effect::Paint);
+        let animated = Finish {
+            effect: Effect::Toxic,
+            textures: vec![],
+        };
+        assert_eq!(animated.effect("toxic"), Effect::Toxic);
+    }
+
+    #[test]
+    fn companion_maps_require_the_matching_color_or_sparkle_slot() {
+        let surface: Surface = serde_json::from_str(
+            r#"{"textures":[
+            {"nameHash":132570893, "image":"normal"},
+            {"name":"SpecularAndGloss","image":"specular"},
+            {"name":"colorMap","image":"gold"},
+            {"name":"SparkleMap","image":"facets"}
+        ]}"#,
+        )
+        .unwrap();
+        assert!(surface.matches("gold"));
+        assert!(surface.matches("facets"));
+        assert!(!surface.matches("normal"));
+        assert!(!surface.matches("specular"));
+        assert!(!surface.matches("gold_alt"));
+    }
+
+    #[test]
+    fn plain_weapon_uses_separate_native_color_slope_gloss_and_occlusion_maps() {
+        let surface: Surface = serde_json::from_str(
+            r#"{"techniqueSet":"mc_lit_sm_r0c0d0n0s0o0_9561jwz8","textures":[
+                {"name":"colorMap","image":"albedo"},
+                {"name":"normalMap","image":"slopes"},
+                {"name":"specularMap","image":"gloss"},
+                {"name":"occlusionMap","image":"ao"},
+                {"name":"detailMap","image":"detail"},
+                {"name":"colorDetailMap","image":"camo_off_pattern"}
+            ],"constants":[{"name":"detailScale","literal":[12,12,1,0]}]}"#,
+        )
+        .unwrap();
+        let mut images = Assets::<Image>::default();
+        let slots: HashMap<_, _> = ["albedo", "slopes", "gloss", "ao", "detail"]
+            .map(|name| (name, images.add(Image::default())))
+            .into_iter()
+            .collect();
+        let mut maps = surface.maps(|name| Some(slots[name].clone()));
+        let mut base = StandardMaterial {
+            normal_map_texture: Some(images.add(Image::default())),
+            ..default()
+        };
+        maps.apply(&mut base);
+        assert_eq!(maps.channels(), UVec4::ONE);
+        assert_eq!(maps.detail_and_emission(), Vec4::new(12., 12., 1., -1.));
+        assert_eq!(base.base_color_texture.as_ref(), slots.get("albedo"));
+        assert!(base.normal_map_texture.is_none());
+        assert_eq!(maps.normal.as_ref(), slots.get("slopes"));
+        assert_eq!(maps.specular.as_ref(), slots.get("gloss"));
+        assert_eq!(maps.occlusion.as_ref(), slots.get("ao"));
+        assert_eq!(maps.detail.as_ref(), slots.get("detail"));
+    }
+
+    #[test]
+    fn missing_companions_keep_the_gltf_color_and_original_slope_bytes() {
+        let mut images = Assets::<Image>::default();
+        let color = images.add(Image::default());
+        let slope = images.add(Image::default());
+        let mut base = StandardMaterial {
+            base_color_texture: Some(color.clone()),
+            normal_map_texture: Some(slope.clone()),
+            metallic: 0.25,
+            perceptual_roughness: 0.54,
+            ..default()
+        };
+        let mut maps = Maps::default();
+        maps.apply(&mut base);
+        assert_eq!(maps.channels(), UVec4::new(0, 1, 0, 0));
+        assert_eq!(base.base_color_texture, Some(color));
+        assert_eq!(maps.normal, Some(slope));
+        assert!(base.normal_map_texture.is_none());
+        assert_eq!((base.metallic, base.perceptual_roughness), (0.25, 0.54));
+    }
+
+    #[test]
+    fn only_a_matched_opaque_unlit_sight_uses_its_emission_scale() {
+        let surface: Surface = serde_json::from_str(
+            r#"{"techniqueSet":"mc_sw4_3d_viewmodel_unlit_j299w86e",
+                "textures":[{"nameHash":3053961470,"image":"red_dot"},
+                    {"name":"radiantDiffuseMap","image":"placeholder"}],
+                "constants":[{"nameHash":2875883048,"literal":[1.5,0,0,1]}]}"#,
+        )
+        .unwrap();
+        assert!(surface.matches("red_dot"));
+        assert!(!surface.matches("placeholder"));
+        let mut maps = surface.maps(|_| Some(Handle::default()));
+        assert_eq!(maps.detail_and_emission().w, 1.5);
+        maps.color = None;
+        assert_eq!(maps.detail_and_emission().w, -1.);
+    }
+
+    #[test]
+    fn ember_controls_keep_each_layers_direction_and_intensity_separate() {
+        let constants: Vec<Constant> = serde_json::from_str(
+            r#"[
+                {"name":"Heat_Scale","literal":[3,0,0,1]},
+                {"name":"Ember_Scale","literal":[1,0,0,1]},
+                {"name":"Seed_Value","literal":[2,0,0,1]},
+                {"name":"Flicker_Min","literal":[0.25,0,0,1]},
+                {"name":"Flicker_Max","literal":[0.5,0,0,1]},
+                {"nameHash":2542495778,"literal":[0.2,-0.1,0,1]},
+                {"nameHash":4131458919,"literal":[-0.1,0.1,0,1]},
+                {"nameHash":209960776,"literal":[9,0,0,1]},
+                {"nameHash":523600589,"literal":[7,0,0,1]}
+            ]"#,
+        )
+        .unwrap();
+        let maps = Maps {
+            constants,
+            ..default()
+        };
+        assert_eq!(
+            maps.controls(Effect::Ember),
+            [
+                Vec4::new(3., 1., 2., 0.),
+                Vec4::new(0.25, 0.5, 9., 7.),
+                Vec4::new(0.2, -0.1, -0.1, 0.1)
+            ]
+        );
+        assert_eq!(maps.controls(Effect::Paint), [Vec4::ZERO; 3]);
+    }
+
+    #[test]
+    fn shared_material_selection_keeps_the_diamond_trim_distinct() {
+        let material = |file: &str| {
+            Finish {
+                effect: Effect::Metal,
+                textures: vec![format!("images/{file}.dds")],
+            }
+            .material_name()
+        };
+        assert_eq!(
+            material("diamond_noise").as_deref(),
+            Some("mc/mtl_weapon_camo_diamond")
+        );
+        assert_eq!(
+            material("~-gcamo_diamond_alt_col").as_deref(),
+            Some("mc/mtl_weapon_camo_diamond_alt")
+        );
+        assert_eq!(
+            material("~-gt6_camo_dayofdead_col").as_deref(),
+            Some("mc/mtl_weapon_camo_muertos")
+        );
+        assert!(material("t6_camo_tiger_blue_pattern").is_none());
     }
 }

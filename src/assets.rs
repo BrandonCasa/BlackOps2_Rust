@@ -23,7 +23,7 @@ pub const ATTRIBUTE_SURFACE: bevy::mesh::MeshVertexAttribute = bevy::mesh::MeshV
     bevy::render::render_resource::VertexFormat::Float32,
 );
 
-const ENGINE_SURFACES: [&str; 33] = [
+pub(crate) const ENGINE_SURFACES: [&str; 33] = [
     "default",
     "bark",
     "brick",

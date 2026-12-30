@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     life::Vitality,
-    movement::{Dive, Mobility, MotionFeedback, SprintState},
+    movement::{Dive, Mantle, Mobility, MotionFeedback, SprintState},
     multiplayer::{
         MatchConfig,
         arsenal::Loadout,
@@ -151,6 +151,8 @@ struct Actor<'a> {
     sprinting: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dive: Option<Dive>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mantle: Option<Mantle>,
     #[serde(default)]
     recovery: f32,
     hp: u32,
@@ -237,6 +239,7 @@ pub(super) fn send_frame(
             grounded: player.grounded,
             sprinting: sprint.sprinting,
             dive: mobility.dive,
+            mantle: mobility.mantle,
             recovery: mobility.recovery,
             hp: health(life),
             equipment: [soldier.grenades, soldier.tactical],
@@ -333,6 +336,7 @@ impl Actor<'_> {
             self.angles,
             self.height,
         ) && self.hp <= 100
+            && self.mantle.is_none_or(|m| m.valid() && self.dive.is_none())
             && self.recovery.is_finite()
             && self.recovery >= 0.
             && self.dive.is_none_or(|d| {
@@ -376,6 +380,7 @@ impl Actor<'_> {
         }
         player.velocity = self.velocity;
         mobility.dive = self.dive;
+        mobility.mantle = self.mantle;
         mobility.recovery = self.recovery;
         player.crouched = player.height < battle.tuning.standing_height;
         player.prone = player.height == battle.tuning.mobility.prone_height;
@@ -688,6 +693,7 @@ mod tests {
             grounded: true,
             sprinting: false,
             dive: None,
+            mantle: None,
             recovery: 0.,
             hp: 100,
             equipment: [1, 2],

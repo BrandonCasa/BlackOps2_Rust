@@ -66,16 +66,30 @@ pub fn run(args: Vec<OsString>) -> Result<AppExit, String> {
     super::validation::install(&mut app);
     app.add_systems(
         Last,
-        move |mut requests: MessageReader<Launch>, mut exit: MessageWriter<AppExit>| {
-            let Some(next) = requests.read().last() else {
-                return;
-            };
+        move |mut requests: MessageReader<Launch>,
+              mut exit: MessageWriter<AppExit>,
+              mut pending: Local<Option<(Launch, Instant)>>,
+              mut music: Option<ResMut<menu::music::Music>>| {
             #[cfg(feature = "dev-tools")]
             if super::validation::intercept() {
+                requests.clear();
                 return;
             }
-            let _ = sender.send(next.clone());
-            exit.write(AppExit::Success);
+            if let Some(next) = requests.read().last()
+                && pending.is_none()
+            {
+                *pending = Some((next.clone(), Instant::now()));
+            }
+            if let Some((_, since)) = pending.as_ref()
+                && since.elapsed() < Duration::from_millis(400)
+                && music.as_mut().is_some_and(|m| m.fade_for_exit())
+            {
+                return;
+            }
+            if let Some((next, _)) = pending.take() {
+                let _ = sender.send(next);
+                exit.write(AppExit::Success);
+            }
         },
     );
     let exit = app.run();
@@ -415,6 +429,7 @@ fn prepare(root: &Path, launch: Launch, headless: bool) -> Result<App, String> {
             root,
             &directory,
             if survival { "Zombies" } else { "Multiplayer" },
+            survival,
         )
     };
     app.insert_resource(AssetRoot(root.to_owned()))
@@ -443,7 +458,7 @@ fn prepare(root: &Path, launch: Launch, headless: bool) -> Result<App, String> {
 }
 
 fn menu_app(root: &Path, failure: Option<String>) -> App {
-    let mut app = window(root, root, "Main Menu");
+    let mut app = window(root, root, "Main Menu", false);
     if let Some(error) = failure {
         app.insert_resource(LaunchError(error));
     }
@@ -453,7 +468,7 @@ fn menu_app(root: &Path, failure: Option<String>) -> App {
     app
 }
 
-fn window(root: &Path, level: &Path, title: &str) -> App {
+fn window(root: &Path, level: &Path, title: &str, survival: bool) -> App {
     let mut app = App::new();
     let primary = crate::window::primary(title);
     #[cfg(feature = "dev-tools")]
@@ -463,9 +478,16 @@ fn window(root: &Path, level: &Path, title: &str) -> App {
         AssetSourceBuilder::platform_default(&root.to_string_lossy(), None),
     )
     .insert_resource(crate::run_log::RunLog::open().expect("Create the game run log"));
+    let mut plugins = DefaultPlugins.build();
+    if survival {
+        // Zombies opens one native room output, just as in solo.
+        plugins = plugins.disable::<bevy::audio::AudioPlugin>();
+    } else {
+        menu::music::install(&mut app, root);
+    }
     crate::window::install(
         &mut app,
-        DefaultPlugins.build(),
+        plugins,
         primary,
         level.to_string_lossy().into_owned(),
     );

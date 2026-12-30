@@ -14,11 +14,13 @@ use crate::{
     session::{SessionClock, SessionId},
 };
 use bevy::{
+    gltf::GltfMaterialName,
     mesh::MeshVertexBufferLayoutRef,
     prelude::*,
     render::render_resource::{
-        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+        AsBindGroup, BlendState, RenderPipelineDescriptor, SpecializedMeshPipelineError,
     },
+    shader::{ShaderDefVal, ShaderRef},
 };
 use bevy_pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
@@ -131,6 +133,8 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
         prop.modes.is_empty() || prop.modes.iter().any(|mode| mode == config.mode.id())
     });
     let vision = native_vision::multiplayer(app.world().resource::<AssetServer>(), &root, zone)?;
+    bevy::asset::embedded_asset!(app, "equipment_vertex.wesl");
+    super::gear_light::install(app);
     bevy::asset::embedded_asset!(app, "gear.wesl");
     bevy::asset::embedded_asset!(app, "effect.wesl");
     app.add_plugins((
@@ -239,13 +243,127 @@ fn reveal(
 pub(crate) struct BaseGear(pub Handle<StandardMaterial>);
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
-pub(crate) struct NativePass {}
+#[bind_group_data(GearSurface)]
+pub(crate) struct NativePass {
+    surface: GearSurface,
+    #[uniform(100)]
+    reticle: [Vec4; 3],
+    #[uniform(100)]
+    pub(super) channels: UVec4,
+    #[uniform(100)]
+    pub(super) detail_and_emission: Vec4,
+    #[texture(101)]
+    #[sampler(102)]
+    reticle_noise: Option<Handle<Image>>,
+    #[texture(103)]
+    #[sampler(104)]
+    pub(super) weapon_normal: Option<Handle<Image>>,
+    #[texture(105)]
+    #[sampler(106)]
+    pub(super) weapon_specular: Option<Handle<Image>>,
+    #[texture(107)]
+    pub(super) weapon_occlusion: Option<Handle<Image>>,
+    #[texture(108)]
+    pub(super) weapon_detail: Option<Handle<Image>>,
+    #[storage(110, read_only, buffer)]
+    lights: bevy::render::render_resource::Buffer,
+    #[texture(111, dimension = "cube")]
+    #[sampler(112)]
+    reflection: Option<Handle<Image>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum GearSurface {
+    Solid,
+    Masked,
+    Glass,
+    Reticle,
+    Scanner,
+}
+
+impl GearSurface {
+    fn select(name: &str, alpha: AlphaMode) -> Self {
+        // The scanner's exported noise map is opaque. Its native pass adds
+        // light over the scene. The rangefinder uses a true alpha mask.
+        if name.ends_with("_optic_mms_display") {
+            Self::Scanner
+        } else if matches!(alpha, AlphaMode::Mask(_)) {
+            Self::Masked
+        } else if alpha != AlphaMode::Blend {
+            Self::Solid
+        } else if name.contains("_reticle") && !name.ends_with("_rangefinder_reticle") {
+            Self::Reticle
+        } else {
+            Self::Glass
+        }
+    }
+}
+
+fn reticle_controls(root: &Path, name: &str) -> [Vec4; 3] {
+    use crate::rendering::{material::MaterialDefinition, native_model::NativeReticleProgram};
+
+    // The pistol RMR uses the same red-dot mask as the long-gun reflex.
+    let name = match name {
+        "mc/mtl_t6_attach_optic_rmr_reticle" => "mc/mtl_t6_attach_optic_reflex_reticle",
+        _ => name,
+    };
+    let path = format!("materials/{name}.json");
+    for directory in ["", "levels/tranzit", "levels/dierise", "levels/buried"] {
+        let Ok((program, constants)) = MaterialDefinition::read(&root.join(directory).join(&path))
+            .and_then(|material| material.reticle_constants())
+        else {
+            continue;
+        };
+        let [glow, mut projection, tint, ..] = constants.source;
+        if program == NativeReticleProgram::Static {
+            projection.y = 0.;
+        }
+        return [glow, projection, tint];
+    }
+
+    // An MP-only installation can lack the shared material definitions.
+    // Keep the static scanner on mesh UVs and size each dynamic aperture
+    // independently, even without a companion material.
+    let (scale, falloff, background) = match name.rsplit_once("_optic_").map(|v| v.1) {
+        Some("acog_reticle") => (47., 1.5, 0.),
+        Some("holo_reticle") => (12.8, 1.21, 0.),
+        Some("combo_reticle_up") => (39.99, 1.21, 1.),
+        Some("combo_reticle_down") => (25., 2.65, 1.),
+        Some("m32_reticle") => (7., 1.27, 0.),
+        Some("mms_reticle") => (0., 0.7, 0.5),
+        _ => (30., 2.7, 0.),
+    };
+    [
+        Vec4::new(1., 0., 0., 9.),
+        Vec4::new(5., scale, falloff, 0.1),
+        Vec4::new(background, 1., 0.4, 0.2),
+    ]
+}
+
+impl From<&NativePass> for GearSurface {
+    fn from(pass: &NativePass) -> Self {
+        pass.surface
+    }
+}
 
 pub(crate) type Gear = ExtendedMaterial<StandardMaterial, NativePass>;
+
+pub(crate) fn equipment_vertex_shader() -> ShaderRef {
+    concat!(
+        "embedded://",
+        env!("CARGO_PKG_NAME"),
+        "/multiplayer/equipment_vertex.wesl"
+    )
+    .into()
+}
 
 impl MaterialExtension for NativePass {
     fn alpha_mode() -> Option<AlphaMode> {
         Some(AlphaMode::Blend)
+    }
+
+    fn vertex_shader() -> ShaderRef {
+        equipment_vertex_shader()
     }
 
     fn fragment_shader() -> bevy::shader::ShaderRef {
@@ -261,9 +379,9 @@ impl MaterialExtension for NativePass {
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _: &MeshVertexBufferLayoutRef,
-        _: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        specialize_equipment(descriptor);
+        specialize_gear(descriptor, key.bind_group_data);
         Ok(())
     }
 }
@@ -294,10 +412,50 @@ impl MaterialExtension for EffectPass {
     }
 }
 
-// Queue equipment in the forward pass after native world shading. The meshes
-// still write depth and occlude one another, unlike smoke and tracers.
+// Camouflage and solid hardware share the same forward depth pass.
 pub(crate) fn specialize_equipment(descriptor: &mut RenderPipelineDescriptor) {
-    native_targets(descriptor, true);
+    specialize_gear(descriptor, GearSurface::Solid);
+}
+
+fn specialize_gear(descriptor: &mut RenderPipelineDescriptor, surface: GearSurface) {
+    // The native renderer projects positions in inches. Express that same
+    // depth row in terms of Bevy's clip W (metres) and a constant term.
+    let mut rows = [Vec4::ZERO; 4];
+    rows[3] = Vec4::X;
+    let depth = crate::rendering::native_weapon_view::viewmodel_projection(rows)[2];
+    descriptor.vertex.shader_defs.extend([
+        ShaderDefVal::UInt("WEAPON_DEPTH_SCALE".into(), depth.x.to_bits()),
+        ShaderDefVal::UInt(
+            "WEAPON_DEPTH_BIAS".into(),
+            (depth.w * SOURCE_UNIT_METERS).to_bits(),
+        ),
+    ]);
+    native_targets(
+        descriptor,
+        matches!(surface, GearSurface::Solid | GearSurface::Masked),
+    );
+    let Some(fragment) = &mut descriptor.fragment else {
+        return;
+    };
+    let Some(Some(color)) = fragment.targets.first_mut() else {
+        return;
+    };
+    match surface {
+        GearSurface::Solid => {}
+        // Scheduling equipment in the forward blend pass suppresses Bevy's
+        // mask flag. Restore its cutoff for cutouts and empty emblem plates.
+        GearSurface::Masked => fragment.shader_defs.push("MAY_DISCARD".into()),
+        GearSurface::Glass => color.blend = Some(BlendState::ALPHA_BLENDING),
+        GearSurface::Reticle | GearSurface::Scanner => {
+            color.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+            let mask = if surface == GearSurface::Reticle {
+                "OPTIC_RETICLE"
+            } else {
+                "OPTIC_SCANNER"
+            };
+            fragment.shader_defs.push(mask.into());
+        }
+    }
 }
 
 fn native_targets(descriptor: &mut RenderPipelineDescriptor, solid: bool) {
@@ -317,14 +475,40 @@ fn native_targets(descriptor: &mut RenderPipelineDescriptor, solid: bool) {
     }
 }
 
+pub(crate) fn equipment_base(material: &StandardMaterial, name: &str) -> StandardMaterial {
+    let mut base = material.clone();
+    // The glTF marks the whole attachment double-sided. The authored opaque
+    // housing culls the backs of the caps that cross the ACOG sight line.
+    if name.contains("_attach_optic_")
+        && GearSurface::select(name, base.alpha_mode) == GearSurface::Solid
+    {
+        base.double_sided = false;
+        base.cull_mode = Some(bevy::render::render_resource::Face::Back);
+    }
+    base
+}
+
 fn bind_equipment(
     mut commands: Commands,
+    lighting: Res<super::gear_light::Lighting>,
+    root: Res<super::AssetRoot>,
+    server: Res<AssetServer>,
+    names: Query<&GltfMaterialName>,
     base: Res<Assets<StandardMaterial>>,
     mut gear: ResMut<Assets<Gear>>,
+    mut maps: ResMut<super::arsenal::MapCache>,
     mut cache: Local<std::collections::HashMap<AssetId<StandardMaterial>, Handle<Gear>>>,
     incoming: Query<(Entity, &MeshMaterial3d<StandardMaterial>)>,
     pending: Query<(Entity, &BaseGear), Without<MeshMaterial3d<Gear>>>,
 ) {
+    if lighting.is_changed() {
+        for (_, material) in gear.iter_mut() {
+            material
+                .extension
+                .reflection
+                .clone_from(&lighting.reflection);
+        }
+    }
     for (entity, source) in &incoming {
         commands
             .entity(entity)
@@ -340,9 +524,52 @@ fn bind_equipment(
             continue;
         };
         let handle = cache.entry(source.id()).or_insert_with(|| {
+            let name = names.get(entity).map_or("", |n| n.0.as_str());
+            let surface = GearSurface::select(name, material.alpha_mode);
+            let (reticle, reticle_noise) = if surface == GearSurface::Reticle {
+                let noise = "multiplayer/arsenal/images/mtl_t6_attach_optic_reticle_noise.dds";
+                let noise = root.0.join(noise).is_file().then(|| {
+                    server
+                        .load_builder()
+                        .with_settings(|s: &mut bevy::image::ImageLoaderSettings| {
+                            use bevy::image::{
+                                ImageAddressMode, ImageSampler, ImageSamplerDescriptor,
+                            };
+                            s.is_srgb = false;
+                            s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                                address_mode_u: ImageAddressMode::Repeat,
+                                address_mode_v: ImageAddressMode::Repeat,
+                                anisotropy_clamp: 4,
+                                ..ImageSamplerDescriptor::linear()
+                            });
+                        })
+                        .load(bevy::asset::AssetPath::from(noise).with_source("library"))
+                });
+                (reticle_controls(&root.0, name), noise)
+            } else {
+                ([Vec4::ZERO; 3], None)
+            };
+            let mut base = equipment_base(material, name);
+            let weapon = if surface == GearSurface::Solid {
+                maps.weapon(&server, &root.0, name, &mut base)
+            } else {
+                default()
+            };
             gear.add(ExtendedMaterial {
-                base: material.clone(),
-                extension: NativePass {},
+                base,
+                extension: NativePass {
+                    surface,
+                    reticle,
+                    reticle_noise,
+                    channels: weapon.channels(),
+                    detail_and_emission: weapon.detail_and_emission(),
+                    weapon_normal: weapon.normal,
+                    weapon_specular: weapon.specular,
+                    weapon_occlusion: weapon.occlusion,
+                    weapon_detail: weapon.detail,
+                    lights: lighting.buffer.clone(),
+                    reflection: lighting.reflection.clone(),
+                },
             })
         });
         commands
@@ -352,14 +579,118 @@ fn bind_equipment(
 }
 
 #[test]
+fn solid_wall_occludes_world_equipment_but_not_the_first_person_rig() {
+    let mut pipeline = RenderPipelineDescriptor::default();
+    specialize_equipment(&mut pipeline);
+    let coefficient = |name: &str| {
+        pipeline
+            .vertex
+            .shader_defs
+            .iter()
+            .find_map(|def| match def {
+                ShaderDefVal::UInt(key, bits) if key == name => Some(f32::from_bits(*bits)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let scale = coefficient("WEAPON_DEPTH_SCALE");
+    let bias = coefficient("WEAPON_DEPTH_BIAS");
+    let weapon = |metres: f32| (scale * metres + bias) / metres;
+    let world = |metres: f32| 4. * SOURCE_UNIT_METERS / metres;
+
+    // Reverse Z: greater values pass. A 30 cm wall conceals a dropped rifle
+    // at 85 cm, but the player's muzzle and hands still occlude one another.
+    let wall = world(0.30);
+    assert!(world(0.85) < wall);
+    assert!(wall < weapon(0.85) && weapon(0.85) < weapon(0.20));
+    assert!(weapon(0.85) > 63. / 64.);
+    assert!(world(0.03) > 1. && weapon(0.03) < 1.);
+    assert!((weapon(0.1 * SOURCE_UNIT_METERS) - 1.).abs() < 1e-6);
+    assert!(weapon(0.001) > 1.);
+}
+
+#[test]
+fn optic_housings_cull_their_inside_faces_without_changing_glass_or_weapons() {
+    use bevy::render::render_resource::Face;
+    let mut source = StandardMaterial {
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    };
+    for optic in ["acog_camo1", "combo"] {
+        let material = equipment_base(&source, &format!("mc/mtl_t6_attach_optic_{optic}"));
+        assert_eq!(material.cull_mode, Some(Face::Back));
+        assert!(!material.double_sided);
+    }
+    assert_eq!(equipment_base(&source, "mc/mtl_t6_an94").cull_mode, None);
+    source.alpha_mode = AlphaMode::Blend;
+    let lens = equipment_base(&source, "mc/mtl_t6_attach_optic_acog_lens");
+    assert_eq!(lens.cull_mode, None);
+    assert!(lens.double_sided);
+}
+
+#[test]
+fn optic_projection_preserves_distinct_apertures_without_shared_assets() {
+    let directory = tempfile::tempdir().unwrap();
+    let controls =
+        |name: &str| reticle_controls(directory.path(), &format!("mc/mtl_t6_attach_optic_{name}"));
+    let reflex = controls("reflex_reticle");
+    assert_eq!(reflex, controls("rmr_reticle"));
+    assert_eq!(reflex[1].y, 30.);
+    assert!(controls("holo_reticle")[1].y < reflex[1].y);
+    assert!(controls("acog_reticle")[1].y > reflex[1].y);
+    assert_eq!(controls("mms_reticle")[1].y, 0.);
+    assert_eq!(reflex[2].x, 0.);
+    assert_eq!(controls("combo_reticle_up")[2].x, 1.);
+    assert_ne!(
+        controls("combo_reticle_down")[1].y,
+        controls("combo_reticle_up")[1].y
+    );
+}
+
+#[test]
+fn optic_glass_and_rgb_reticles_specialize_independently_of_solid_housings() {
+    use GearSurface::*;
+    for name in ["mc/mtl_clan_tag", "mc/mtl_player_icon"] {
+        assert_eq!(GearSurface::select(name, AlphaMode::Mask(0.5)), Masked);
+    }
+    for (name, alpha, expected) in [
+        ("reflex", AlphaMode::Opaque, Solid),
+        ("scope_inside", AlphaMode::Opaque, Solid),
+        ("reflex_lens", AlphaMode::Blend, Glass),
+        ("acog_shade", AlphaMode::Blend, Glass),
+        ("acog_crosshair", AlphaMode::Blend, Glass),
+        ("rangefinder_reticle", AlphaMode::Blend, Glass),
+        ("reflex_reticle", AlphaMode::Blend, Reticle),
+        ("combo_reticle_down", AlphaMode::Blend, Reticle),
+        ("mms_display", AlphaMode::Opaque, Scanner),
+    ] {
+        assert_eq!(
+            GearSurface::select(&format!("mc/mtl_t6_attach_optic_{name}"), alpha),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn forward_equipment_writes_native_depth_and_particles_keep_their_blend() {
+    use GearSurface::*;
     use bevy::render::render_resource::{
-        BlendState, ColorTargetState, ColorWrites, CompareFunction, DepthStencilState,
-        FragmentState, TextureFormat,
+        ColorTargetState, ColorWrites, CompareFunction, DepthStencilState, FragmentState,
+        TextureFormat,
     };
 
-    for solid in [true, false] {
-        let blend = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+    let blend = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+    for (surface, expected, mask) in [
+        (None, Some(blend), None),
+        (Some(Solid), None, None),
+        (Some(Masked), None, Some("MAY_DISCARD")),
+        (Some(Glass), Some(BlendState::ALPHA_BLENDING), None),
+        (Some(Reticle), Some(blend), Some("OPTIC_RETICLE")),
+        (Some(Scanner), Some(blend), Some("OPTIC_SCANNER")),
+    ] {
+        let solid = matches!(surface, Some(Solid | Masked));
         let mut pipeline = RenderPipelineDescriptor {
             fragment: Some(FragmentState {
                 targets: vec![Some(ColorTargetState {
@@ -378,12 +709,25 @@ fn forward_equipment_writes_native_depth_and_particles_keep_their_blend() {
             }),
             ..default()
         };
-        native_targets(&mut pipeline, solid);
+        if let Some(surface) = surface {
+            specialize_gear(&mut pipeline, surface);
+            let mut solid = RenderPipelineDescriptor::default();
+            specialize_equipment(&mut solid);
+            assert_eq!(pipeline.vertex.shader_defs, solid.vertex.shader_defs);
+        } else {
+            native_targets(&mut pipeline, false);
+        }
         let fragment = pipeline.fragment.unwrap();
+        assert!(
+            fragment
+                .shader_defs
+                .into_iter()
+                .eq(mask.map(ShaderDefVal::from))
+        );
         let color = fragment.targets[0].as_ref().unwrap();
         let depth = pipeline.depth_stencil.unwrap();
         assert_eq!(color.format, crate::rendering::frame::NATIVE_COLOR_FORMAT);
-        assert_eq!(color.blend, (!solid).then_some(blend));
+        assert_eq!(color.blend, expected);
         assert_eq!(depth.format, crate::rendering::frame::NATIVE_DEPTH_FORMAT);
         assert_eq!(depth.depth_write_enabled, Some(solid));
         assert_eq!(depth.depth_compare, Some(CompareFunction::GreaterEqual));

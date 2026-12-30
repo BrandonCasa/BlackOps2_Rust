@@ -10,11 +10,25 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use bevy_pbr::{MeshMaterial3d, StandardMaterial};
+mod trails;
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Startup, prepare)
-        .add_systems(Update, (tick, emit).chain().after(CombatSet::Presentation));
+        .add_systems(
+            Update,
+            (tick, trails::advance).after(CombatSet::Presentation),
+        )
+        .add_systems(
+            PostUpdate,
+            emit.after(crate::animation::AnimationPoseModifiers)
+                .before(bevy::transform::TransformSystems::Propagate),
+        );
+    #[cfg(feature = "dev-tools")]
+    app.init_resource::<trails::Journal>();
 }
+
+#[cfg(feature = "dev-tools")]
+pub(in crate::multiplayer) use trails::inspect;
 
 #[derive(Resource)]
 pub(super) struct Palette {
@@ -22,6 +36,7 @@ pub(super) struct Palette {
     pub steel: Handle<EffectMaterial>,
     card: Handle<Mesh>,
     tracer: Handle<EffectMaterial>,
+    vapor: Handle<EffectMaterial>,
     blood: Handle<EffectMaterial>,
     flame: Handle<EffectMaterial>,
     dust: Handle<EffectMaterial>,
@@ -33,7 +48,6 @@ struct Particle {
     velocity: Vec3,
     gravity: f32,
     spin: f32,
-    billboard: bool,
     scale: Vec3,
     age: f32,
     duration: f32,
@@ -90,10 +104,11 @@ fn prepare(
         card: meshes.add(Rectangle::default()),
         steel: material(Color::srgb(0.14, 0.18, 0.14), false, AlphaMode::Blend),
         tracer: material(
-            Color::linear_rgba(4.4, 2.6, 0.7, 0.68),
-            false,
+            Color::linear_rgba(2.6, 1.3, 0.45, 0.58),
+            true,
             AlphaMode::Add,
         ),
+        vapor: material(Color::srgba(0.86, 0.86, 0.86, 0.22), true, AlphaMode::Blend),
         blood: material(
             Color::srgba(0.43, 0.025, 0.016, 0.88),
             true,
@@ -110,8 +125,12 @@ fn tick(
     camera: Query<&Transform, With<CombatCamera>>,
     mut particles: Query<(Entity, &mut Transform, &mut Particle), Without<CombatCamera>>,
     clock: Res<Time>,
+    #[cfg(feature = "dev-tools")] mut previous: Local<Option<std::time::Duration>>,
 ) {
     let Ok(view) = camera.single() else { return };
+    #[cfg(feature = "dev-tools")]
+    let dt = crate::multiplayer::arsenal::sample_delta(&clock, &mut previous);
+    #[cfg(not(feature = "dev-tools"))]
     let dt = clock.delta_secs();
     for (entity, mut transform, mut particle) in &mut particles {
         particle.age += dt;
@@ -122,28 +141,27 @@ fn tick(
         let t = particle.age / particle.duration;
         transform.translation += particle.velocity * dt;
         particle.velocity.y -= particle.gravity * dt;
-        if particle.billboard {
-            transform.rotation = view.rotation * Quat::from_rotation_z(particle.spin * (0.3 + t));
-            transform.scale = particle.scale * (0.4 + 0.6 * t) * ((1. - t) * 4.).min(1.);
-        } else {
-            transform.scale = particle.scale * Vec3::new(1. - t, 1. - t, 1.);
-        }
+        transform.rotation = view.rotation * Quat::from_rotation_z(particle.spin * (0.3 + t));
+        transform.scale = particle.scale * (0.4 + 0.6 * t) * ((1. - t) * 4.).min(1.);
     }
 }
 
 fn emit(
     mut commands: Commands,
     mut events: MessageReader<Effect>,
-    camera: Query<(&Transform, &GlobalTransform), With<CombatCamera>>,
-    sockets: Query<(&Muzzle, &GlobalTransform)>,
-    actors: Query<(&Soldier, &WeaponInventory, Has<LocalPlayer>)>,
+    camera: Query<&Transform, With<CombatCamera>>,
+    sockets: Query<(Entity, &Muzzle)>,
+    poses: bevy::transform::helper::TransformHelper,
+    actors: Query<(Entity, &Soldier, &WeaponInventory, Has<LocalPlayer>)>,
     palette: Res<Palette>,
     clock: Res<Time>,
     props: Res<ReplicaProps>,
     mut seed: Local<u64>,
     mut smoke_step: Local<f32>,
+    mut cadence: Local<trails::Cadence>,
+    #[cfg(feature = "dev-tools")] mut journal: ResMut<trails::Journal>,
 ) {
-    let Ok((view, previous_view)) = camera.single() else {
+    let Ok(view) = camera.single() else {
         return;
     };
     let mut count = 0;
@@ -164,7 +182,6 @@ fn emit(
                 velocity,
                 gravity,
                 spin,
-                billboard: true,
                 scale: size,
                 age: 0.,
                 duration,
@@ -205,19 +222,12 @@ fn emit(
         }
     }
     let mut trails = Vec::new();
-    let scoped = actors.iter().find_map(|(soldier, inventory, local)| {
-        (local
-            && inventory.ads >= 0.96
-            && inventory
-                .definition(&soldier.weapons)
-                .is_some_and(|weapon| inventory.ads_overlay(weapon).is_some()))
-        .then_some(soldier.id)
-    });
     for event in events.read() {
         if count > 128 {
             continue;
         }
         let (position, normal, pieces) = match *event {
+            Effect::Movement { .. } => continue,
             Effect::Shot {
                 owner,
                 left,
@@ -227,51 +237,55 @@ fn emit(
             } => {
                 // A fixed tick can start and finish a shot between rendered
                 // frames. Consume each emission once, independently of animation.
-                if scoped == Some(owner) {
+                let Some((entity, soldier, inventory, local)) =
+                    actors.iter().find(|(_, s, ..)| s.id == owner)
+                else {
+                    continue;
+                };
+                let Some(weapon) = inventory.definition(&soldier.weapons) else {
+                    continue;
+                };
+                let profile = trails::profile(&weapon.id.0);
+                let draw = cadence.next(entity, profile);
+                if local && inventory.ads >= 0.96 && inventory.ads_overlay(weapon).is_some() {
                     continue;
                 }
-                let mut start = origin;
-                for (socket, pose) in &sockets {
-                    let Ok((soldier, _, local)) = actors.get(socket.owner) else {
-                        continue;
-                    };
-                    if socket.left != left || soldier.id != owner {
-                        continue;
-                    }
-                    // Socket globals still reflect the previous PostUpdate.
-                    // Keep the viewmodel relative to the current camera.
-                    let point = if local {
-                        view.transform_point(
-                            previous_view
-                                .affine()
-                                .inverse()
-                                .transform_point3(pose.translation()),
-                        )
-                    } else {
-                        pose.translation()
-                    };
-                    if point.distance_squared(origin) < 1.5 * 1.5 {
-                        start = point;
-                    }
-                    break;
+                // Sample the animated barrel after this frame's pose modifiers.
+                // Never substitute a camera-origin line while the rig is loading.
+                let muzzle = sockets
+                    .iter()
+                    .find(|(_, socket)| socket.owner == entity && socket.left == left)
+                    .and_then(|(bone, _)| poses.compute_global_transform(bone).ok())
+                    .map(|pose| pose.translation())
+                    .filter(|point| point.distance_squared(origin) < 1.5 * 1.5);
+                let Some(start) = muzzle.or_else(|| (!local).then_some(origin)) else {
+                    continue;
+                };
+                let reference = if local { view.translation } else { origin };
+                if !trails::forward(reference, start, end) {
+                    continue;
                 }
+                #[cfg(feature = "dev-tools")]
+                journal.record(owner, left, start, end, draw, muzzle.is_some());
                 if flash {
                     debris(
                         start,
                         Vec3::ZERO,
-                        0.035,
-                        0.19,
+                        0.018,
+                        0.13,
                         0.,
                         random() * 3.,
                         &palette.flame,
                     );
                 }
-                trails.push((start, end));
+                if draw {
+                    trails.push((start, end, profile));
+                }
                 count += 1;
                 continue;
             }
             Effect::Tracer { origin, end } => {
-                trails.push((origin, end));
+                trails.push((origin, end, trails::profile("weapon.minigun_mp")));
                 count += 1;
                 continue;
             }
@@ -335,35 +349,22 @@ fn emit(
                         );
                     }
                 }
-                Effect::Shot { .. } | Effect::Tracer { .. } => unreachable!(),
+                Effect::Movement { .. } | Effect::Shot { .. } | Effect::Tracer { .. } => {
+                    unreachable!()
+                }
             }
             count += 1;
         }
     }
-    for (origin, end) in trails {
-        let delta = end - origin;
-        let Ok(direction) = Dir3::new(delta) else {
-            continue;
-        };
-        let length = delta.length().min(120.);
-        let scale = Vec3::new(0.008, 0.008, length);
-        commands.spawn((
-            Particle {
-                velocity: Vec3::ZERO,
-                gravity: 0.,
-                spin: 0.,
-                billboard: false,
-                scale,
-                age: 0.,
-                duration: 0.045,
-            },
-            Mesh3d(palette.cube.clone()),
-            MeshMaterial3d(palette.tracer.clone()),
-            Transform {
-                translation: origin + *direction * length * 0.5,
-                rotation: Quat::from_rotation_arc(Vec3::Z, *direction),
-                scale,
-            },
-        ));
+    for (start, end, profile) in trails {
+        trails::spawn(
+            &mut commands,
+            &palette,
+            view.translation,
+            clock.elapsed(),
+            start,
+            end,
+            profile,
+        );
     }
 }

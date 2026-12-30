@@ -224,3 +224,47 @@ fn override_input(mut inputs: Query<(&super::combat::ScriptedControl, &mut Input
 pub(super) fn inspect(world: &mut World) -> serde_json::Value {
     replication::inspect(world)
 }
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn inspect_audio(world: &mut World) -> Option<serde_json::Value> {
+    use crate::audio::{PlayingSound, SemanticPlayback, SoundRequest, SoundSource};
+    use serde_json::json;
+
+    // Sample the existing mixer only when a graphical client is inspected.
+    let listener = world
+        .query_filtered::<&GlobalTransform, With<crate::rendering::GameCamera>>()
+        .single(world)
+        .ok()?
+        .translation();
+    let local = world.get_resource::<Client>().map_or(Some(0), Client::slot);
+    let pending = world.query::<&SoundRequest>().iter(world).count();
+    let mut voices = world.query::<(Entity, &PlayingSound, &SemanticPlayback, &Transform)>();
+    let levels = &world.resource::<crate::input::ControlSettings>().audio;
+    let voices = voices
+        .iter(world)
+        .map(|(id, sound, playback, pose)| {
+            let owner = match sound.source {
+                SoundSource::Entity { entity, .. } => Some(entity),
+                SoundSource::World(_) => None,
+            };
+            let player = owner.and_then(|entity| {
+                world.get::<Survivor>(entity).map(|s| s.id).or_else(|| {
+                    let view = world.get::<crate::presentation::Rig>(entity)
+                        .map_or(entity, |rig| rig.owner);
+                    world.get::<Player>(view).and(local)
+                })
+            });
+            let walker = owner.and_then(|entity| world.get::<Walker>(entity).map(|w| w.id));
+            json!({
+                "id": id.to_bits(), "alias": sound.alias, "channel": format!("{:?}", sound.channel),
+                "player": player, "walker": walker, "looping": sound.looping,
+                "position": pose.translation.to_array(), "distance": listener.distance(pose.translation),
+                "accepted": playback.accepted, "mix": playback.voice_snapshot(),
+            })
+        })
+        .collect::<Vec<_>>();
+    Some(json!({
+        "listener": listener.to_array(), "pending": pending, "voices": voices,
+        "master": levels.master, "effects": levels.effects, "dialogue": levels.dialogue, "music": levels.music,
+    }))
+}

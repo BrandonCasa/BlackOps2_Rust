@@ -259,6 +259,7 @@ pub(super) fn activate(
         &CommandsForTick,
         &mut WeaponInventory,
         &Throw,
+        &crate::movement::Mobility,
         Entity,
     )>,
     mut pulses: Local<Vec<u32>>,
@@ -267,8 +268,15 @@ pub(super) fn activate(
         return;
     }
     pulses.clear();
-    for (mut soldier, life, player, pose, input, mut inventory, hand, entity) in &mut players {
-        if health(life) == 0 || soldier.remote_camera() || soldier.jammed() || hand.busy() {
+    for (mut soldier, life, player, pose, input, mut inventory, hand, mobility, entity) in
+        &mut players
+    {
+        if health(life) == 0
+            || soldier.remote_camera()
+            || soldier.jammed()
+            || hand.busy()
+            || mobility.busy()
+        {
             continue;
         }
         let id = soldier.id;

@@ -76,6 +76,8 @@ impl Control {
             input.crouch = false;
         }
         let mut command = Self::from_input(input, yaw, pitch);
+        // Movement uses the held state for sprint and the edge for takeoff.
+        command.jump |= actions.state(Action::Jump).held;
         command.slot = command.slot.filter(|&slot| slot < 2);
         if inventory.dual_wielding() {
             // The network's aim button is the left trigger while dual wielding.
@@ -150,6 +152,13 @@ pub(super) struct CommandsForTick {
 #[derive(Component)]
 pub struct ScriptedControl(pub Control);
 
+// A scripted pawn keeps its simulated aim between fixed ticks. The input
+// collector must still drain desktop motion while BRP holds a frame.
+#[cfg(feature = "dev-tools")]
+type DevicePawn = (With<LocalPlayer>, Without<ScriptedControl>);
+#[cfg(not(feature = "dev-tools"))]
+type DevicePawn = With<LocalPlayer>;
+
 pub(super) fn install(app: &mut App, headless: bool) {
     if !headless {
         settings::install(app, settings::local_path());
@@ -207,7 +216,7 @@ fn look(
     settings: Res<ControlSettings>,
     battle: Res<Battle>,
     blocked: Option<Res<InputBlocked>>,
-    mut player: Query<(&mut Player, &WeaponInventory), With<LocalPlayer>>,
+    mut player: Query<(&mut Player, &WeaponInventory), DevicePawn>,
 ) {
     let delta = std::mem::take(&mut input.look);
     if blocked.is_some_and(|menu| menu.0) {
@@ -231,7 +240,7 @@ fn sample_local(
     mut actions: ResMut<Actions>,
     settings: Res<ControlSettings>,
     blocked: Option<Res<InputBlocked>>,
-    mut pawn: Query<(&Player, &WeaponInventory, &mut CommandsForTick), With<LocalPlayer>>,
+    mut pawn: Query<(&Player, &WeaponInventory, &mut CommandsForTick), DevicePawn>,
 ) {
     let Ok((player, inventory, mut commands)) = pawn.single_mut() else {
         input.clear();
@@ -315,6 +324,11 @@ mod tests {
         let sent = actor.get::<CommandsForTick>().unwrap().current;
         assert!((sent.yaw - 1.5).abs() < 1e-5 && sent.pitch == -0.4);
         assert_eq!((player.yaw, player.pitch), (sent.yaw, sent.pitch));
+        let world = app.world_mut();
+        let mut devices = world.query_filtered::<Entity, DevicePawn>();
+        assert!(devices.iter(world).next().is_none());
+        world.entity_mut(pawn).remove::<ScriptedControl>();
+        assert_eq!(devices.single(world).unwrap(), pawn);
     }
 
     #[test]
