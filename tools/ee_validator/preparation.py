@@ -122,12 +122,22 @@ def craft(client, recipe):
     target = bench_target(client.state(), "open_table" if recipe == "equip_dieseldrone_zm" else recipe)
     label = "Maxis Drone" if recipe == "equip_dieseldrone_zm" else "staff"
     stage_near(client, target, f"{label} workbench", focus=True, radii=(1.4, 1.8))
+
+    def focused_prompt():
+        focus = client.state()["interaction"]
+        if focus["target"] != target["entity"] or focus["rejection"]:
+            raise ValidationFailure(f"The requested recipe is not focused: {recipe}; {focus}")
+        return focus["prompt"]
+
+    prompt = focused_prompt()
     if recipe == "equip_dieseldrone_zm":
-        client.input(1, ("buildable",), aim=target["position"], label="Select Maxis Drone on the ordinary workbench")
-        client.input(1, aim=target["position"])
-    state = client.state()
-    if state["interaction"]["target"] != target["entity"] or state["interaction"]["rejection"]:
-        raise ValidationFailure(f"The requested recipe is not focused: {recipe}; {state['interaction']}")
+        # A complete Drone can already be the table's default choice.
+        if "Zombie Shield" in prompt and "Switch recipe" in prompt:
+            client.input(1, ("buildable",), aim=target["position"], label="Select Maxis Drone on the ordinary workbench")
+            client.input(1, aim=target["position"])
+            prompt = focused_prompt()
+        if not prompt.startswith("Hold ") or " to craft the Maxis Drone" not in prompt:
+            raise ValidationFailure(f"Workbench is not offering the Maxis Drone for crafting: {prompt}")
     client.input(240, ("interact",), aim=target["position"], label=f"Craft the {label}")
     client.input(1)
     if recipe not in client.state()["crafting"]["crafted"]:
