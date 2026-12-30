@@ -46,11 +46,34 @@ def stage_near(client, target, label, *, focus=False, radii=(1.4,), view=None,
                heights=(-1.3, -0.2, 0.8), elevation=(-0.4, 2.1), bullet_view=False):
     """Inspect nearby floors before requesting the collision-checked staging cheat."""
     x, y, z = target["position"]
-    if view is None and target.get("target"):
-        kind = target["target"]["kind"]
+    kind = target.get("target", {}).get("kind")
+    if view is None and kind:
         offset = {"craft_part": 0.35, "bench": 0.35, "capture_reward": 0.8128,
                   "mound": 0.508, "hidden": 0.508, "generator": 1.6256}.get(kind, 0)
         view = [x, y + offset, z]
+
+    def face_target(player=None):
+        ticks = 120
+        if kind in ("bench", "mound"):
+            # Turn while settling. The controller caps each axis at 90 degrees/s.
+            player = player or client.state()["player"]
+            dx, dy, dz = (b - a for a, b in zip(player["eye"], view))
+            yaw = math.remainder(math.atan2(-dx, -dz) - player["yaw"], math.tau)
+            pitch = math.atan2(dy, math.hypot(dx, dz)) - player["pitch"]
+            ticks = max(12, math.ceil(max(abs(yaw), abs(pitch)) * 60 / (math.pi / 2)) + 3)
+        client.input(ticks, aim=view or target["position"], label=f"Inspect the ordinary interaction for {label}")
+        state = client.state()
+        if (state["interaction"]["target"] == target["entity"]
+                and (kind not in ("bench", "mound") or state["player"]["grounded"])):
+            return state
+
+    if focus and kind == "bench":
+        # Adjacent staff pedestals can share a standing spot even when the
+        # remaining floor is crowded. Let normal targeting decide visibility.
+        player = client.state()["player"]
+        if player["grounded"] and math.dist(player["eye"], view) <= 2.54:
+            if state := face_target(player):
+                return state
     points = [[x + radius * math.cos(i * math.pi / 4), y + height,
                z + radius * math.sin(i * math.pi / 4)] for radius in radii
               for height in heights for i in range(8)]
@@ -64,25 +87,34 @@ def stage_near(client, target, label, *, focus=False, radii=(1.4,), view=None,
               and elevation[0] <= y - p["feet"][1] <= elevation[1] and (view is None or p["view_clear"])]
     if not floors:
         raise ValidationFailure(f"No clear supporting floor beside {label}: {target['position']}")
-    current = client.state()["player"]["feet"]
-    if target.get("target", {}).get("kind") == "pack_a_punch":
+    if kind == "bench":
+        # A probe can be deflected. Leave room for a shove during the hold.
+        current = target["position"]
+    elif kind == "pack_a_punch":
         current = [x - 2, y, z]
+    else:
+        current = client.state()["player"]["feet"]
     for feet in sorted(floors, key=lambda p: distance(p, current)):
         receipt = client.send({"op": "teleport", "feet": feet}, label=f"Stage beside {label}", allow_rejection=True)
         if receipt["phase"] == "rejected":
             continue
-        client.input(12)
+        if not focus or kind not in ("bench", "mound"):
+            client.input(12)
         if not focus:
             return
-        client.input(120, aim=view or target["position"], label=f"Inspect the ordinary interaction for {label}")
-        if client.state()["interaction"]["target"] == target["entity"]:
-            return
+        if state := face_target():
+            return state
     raise ValidationFailure(f"No inspected floor gives ordinary interaction access to {label}")
 
 
 def part_target(state, name):
     return next(t for t in state["targets"] if t["target"]["kind"] in ("part", "craft_part", "capture_reward")
                 and t["target"]["value"] == name)
+
+
+def draw_zombies_away(client, place):
+    stage_near(client, {"position": [20.02, 3.52, -11.95]}, "open combat area")
+    client.input(1100, label=f"Draw zombies away from the {place}")
 
 
 def collect_part(client, name, *, stage=True):
@@ -97,8 +129,7 @@ def collect_part(client, name, *, stage=True):
             client.input(1)
             state = client.state()
         if state["parts"]["pieces"][name]["state"] != "owned":
-            stage_near(client, {"position": [20.02, 3.52, -11.95]}, "open combat area")
-            client.input(1100, label="Draw zombies away from the dig")
+            draw_zombies_away(client, "dig")
             stage_near(client, target, label, focus=True, radii=(0.8, 1.4))
             state = use_target(client, target, "Collect the exposed staff part")
     else:
@@ -118,10 +149,68 @@ def bench_target(state, recipe):
     return min(choices, key=lambda t: distance(t["position"], state["player"]["feet"]))
 
 
+def focus_staff_bench(client, target, state):
+    if state["interaction"]["target"] == target["entity"] and state["player"]["grounded"]:
+        return state
+    if any(e["life"] == "ActorAlive" and math.dist(e["position"], target["position"]) <= 2.54
+           for e in state["enemies"]):
+        draw_zombies_away(client, "staff workbench")
+    return stage_near(client, target, "staff workbench", focus=True, radii=(1.4, 1.8))
+
+
+def use_staff_bench(client, target, state, *, take=False):
+    recipe = target["target"]["recipe"]
+    entity = target["entity"]
+    x, y, z = target["position"]
+    aim = [x, y + 0.35, z]
+    pieces = [f"part.{recipe}.{part}" for part in ("gem", "upper_staff", "middle_staff", "lower_staff")]
+    action = "Take the crafted staff" if take else "Craft the staff"
+    for _ in range(3):
+        state = focus_staff_bench(client, target, state)
+        before = state["interaction"]
+        if (before["target"] != entity or before["rejection"] or not state["player"]["grounded"]
+                or not before["prompt"].startswith("Press " if take else "Hold ")
+                or (recipe in state["crafting"]["crafted"]) != take):
+            raise ValidationFailure(f"{action}: {recipe} is unavailable: {before}")
+        owned = {"state": "owned", "player": state["player"]["entity"]}
+        if not take and any(state["parts"]["pieces"].get(piece) != owned for piece in pieces):
+            raise ValidationFailure(f"Missing owned parts for {recipe}")
+        # Keep the inspected sight line for the entire hold and release on
+        # the next tick, without an extra round trip while zombies approach.
+        client.send([{"op": "input", "ticks": 12 if take else 240, "held": ["interact"], "aim": aim},
+                     {"op": "input", "ticks": 1}], label=action)
+        state = client.state()
+        after = state["interaction"]
+        if after["accepted"] == before["accepted"] + 1:
+            if (recipe in state["crafting"]["crafted"]
+                    and all(piece in state["crafting"]["consumed"] for piece in pieces)
+                    and any(e["kind"] == "interaction" and e["data"]["target"] == entity
+                            and e["data"]["accepted"] == after["accepted"] for e in state["evidence"]["events"])):
+                return state
+            break
+        # Lost focus resets progress. Never repeat an accepted interaction,
+        # a rejected action, or a full uninterrupted hold that failed.
+        if (after["accepted"] != before["accepted"] or after["rejection"] or after["target"] == entity
+                or (recipe in state["crafting"]["crafted"]) != take):
+            break
+    raise ValidationFailure(f"{action} did not complete for {recipe}: {after}")
+
+
 def craft(client, recipe):
-    target = bench_target(client.state(), "open_table" if recipe == "equip_dieseldrone_zm" else recipe)
-    label = "Maxis Drone" if recipe == "equip_dieseldrone_zm" else "staff"
-    stage_near(client, target, f"{label} workbench", focus=True, radii=(1.4, 1.8))
+    state = client.state()
+    target = bench_target(state, "open_table" if recipe == "equip_dieseldrone_zm" else recipe)
+    if recipe.startswith("elemental_staff_"):
+        state = use_staff_bench(client, target, state)
+        focus_staff_bench(client, target, state)
+        x, y, z = target["position"]
+        client.input(60, aim=[x, y + 0.75, z], label="Look at the staff on the pedestal")
+        capture(client, f"pedestal-{recipe.removeprefix('elemental_staff_')}")
+        state = use_staff_bench(client, target, client.state(), take=True)
+        expected = f"weapon.{recipe.removeprefix('elemental_')}_zm"
+        if state["player"]["weapon"] != expected:
+            raise ValidationFailure(f"Taking {recipe} did not equip {expected}")
+        return
+    stage_near(client, target, "Maxis Drone workbench", focus=True, radii=(1.4, 1.8))
 
     def focused_prompt():
         focus = client.state()["interaction"]
@@ -130,29 +219,20 @@ def craft(client, recipe):
         return focus["prompt"]
 
     prompt = focused_prompt()
-    if recipe == "equip_dieseldrone_zm":
-        # A complete Drone can already be the table's default choice.
-        if "Zombie Shield" in prompt and "Switch recipe" in prompt:
-            client.input(1, ("buildable",), aim=target["position"], label="Select Maxis Drone on the ordinary workbench")
-            client.input(1, aim=target["position"])
-            prompt = focused_prompt()
-        if not prompt.startswith("Hold ") or " to craft the Maxis Drone" not in prompt:
-            raise ValidationFailure(f"Workbench is not offering the Maxis Drone for crafting: {prompt}")
-    client.input(240, ("interact",), aim=target["position"], label=f"Craft the {label}")
+    # A complete Drone can already be the table's default choice.
+    if "Zombie Shield" in prompt and "Switch recipe" in prompt:
+        client.input(1, ("buildable",), aim=target["position"], label="Select Maxis Drone on the ordinary workbench")
+        client.input(1, aim=target["position"])
+        prompt = focused_prompt()
+    if not prompt.startswith("Hold ") or " to craft the Maxis Drone" not in prompt:
+        raise ValidationFailure(f"Workbench is not offering the Maxis Drone for crafting: {prompt}")
+    client.input(240, ("interact",), aim=target["position"], label="Craft the Maxis Drone")
     client.input(1)
     if recipe not in client.state()["crafting"]["crafted"]:
         raise ValidationFailure(f"Crafting did not complete: {recipe}")
-    if recipe.startswith("elemental_staff_"):
-        x, y, z = target["position"]
-        client.input(60, aim=[x, y + 0.75, z], label="Look at the staff on the pedestal")
-        capture(client, f"pedestal-{recipe.removeprefix('elemental_staff_')}")
-    state = use_target(client, target, f"Take the crafted {label}")
-    if recipe == "equip_dieseldrone_zm" and recipe not in state["buildables"]["owned"]:
+    state = use_target(client, target, "Take the crafted Maxis Drone")
+    if recipe not in state["buildables"]["owned"]:
         raise ValidationFailure("The crafted Maxis Drone was not taken")
-    if recipe.startswith("elemental_staff_"):
-        expected = f"weapon.{recipe.removeprefix('elemental_')}_zm"
-        if state["player"]["weapon"] != expected:
-            raise ValidationFailure(f"Taking {recipe} did not equip {expected}")
 
 
 def collect_crystal(client, element, index):
@@ -222,6 +302,33 @@ def select_snow(client):
         raise ValidationFailure("Weather opportunity did not resolve normally")
 
 
+def dig_mound(client, mound):
+    x, y, z = mound["position"]
+    entity = mound["entity"]
+    for _ in range(3):
+        # Use the grounded focus we just observed. A second poll or a fixed
+        # two-second turn gives approaching zombies time to block the shovel.
+        before = stage_near(client, mound, f"snow dig in {mound['zone']}", focus=True)
+        if not before["player"]["shovel"] or before["weather"]["kind"] != "snow":
+            raise ValidationFailure("Snow dig requires a shovel and active snowfall")
+        if before["interaction"]["rejection"]:
+            raise ValidationFailure(f"Snow dig is unavailable: {before['interaction']}")
+        accepted = before["interaction"]["accepted"]
+        client.input(12, ("interact",), aim=[x, y + 0.508, z], label="Dig the ordinary snow mound")
+        client.input(1)
+        after = client.state()
+        focus = after["interaction"]
+        present = any(t["entity"] == entity for t in after["targets"])
+        if focus["accepted"] == accepted + 1 and not present and any(
+                event["kind"] == "interaction" and event["data"]["target"] == entity
+                and event["data"]["accepted"] == accepted + 1 for event in after["evidence"]["events"]):
+            return
+        if (focus["accepted"] != accepted or not present or focus["rejection"]
+                or focus["target"] == entity):
+            break
+    raise ValidationFailure(f"Snow mound {entity} was not dug: {focus}")
+
+
 def dig_snow_parts(client):
     regions = {"lower_staff": "bunker", "middle_staff": "nml", "upper_staff": "village"}
     client.input(180, label="Allow native snow presentation and mound replenishment")
@@ -240,9 +347,7 @@ def dig_snow_parts(client):
         if not mounds:
             return
         mound = min(mounds, key=lambda t: distance(t["position"], state["player"]["feet"]))
-        stage_near(client, mound, f"snow dig in {mound['zone']}", focus=True)
-        x, y, z = mound["position"]
-        use_target(client, mound, "Dig the ordinary snow mound", aim=[x, y + 0.508, z])
+        dig_mound(client, mound)
         client.input(60, label="Let the normal dig reward rise")
 
 
@@ -401,8 +506,7 @@ def wind_parts(client):
 
 def preparation(client):
     result = {"opportunities": opportunity_rejections(client)}
-    speed = int(client.state()["speed"])
-    client.input(120 * speed, label="Preparation: power the map, gather parts, and craft the four staffs")
+    client.input(120, label="Preparation: power the map, gather parts, and craft the four staffs")
     result["unpowered"] = pack_a_punch(client, powered=False)
     for suffix in ("tank_trench", "mid_trench", "nml_right", "nml_left", "church"):
         generator = f"generator.generator_{suffix}"
@@ -450,5 +554,5 @@ def preparation(client):
             stage_near(client, target_of(client.state(), "generator", generator), generator)
             activate_generator(client, generator, f"recapture-{generator.split('.')[-1]}")
     result["staffs"] = capture(client, "four-staffs-crafted")
-    client.input(180 * speed, label="Preparation complete: inspect the four crafted staffs")
+    client.input(180, label="Preparation complete: inspect the four crafted staffs")
     return result
