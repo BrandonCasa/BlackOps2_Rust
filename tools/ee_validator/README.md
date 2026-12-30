@@ -36,8 +36,8 @@ launch does not install it; builds without `dev-tools` exclude it.
 With a dev-tools build and the three maps exported, run one campaign per side.
 
 ```powershell
-python tools/ee_validator/campaign.py --side maxis --background
-python tools/ee_validator/campaign.py --side richtofen --background
+python tools/ee_validator/campaign.py --side maxis --windowed
+python tools/ee_validator/campaign.py --side richtofen --windowed
 ```
 
 Each campaign starts with a new, isolated profile. The script plays TranZit, Die
@@ -51,15 +51,15 @@ one game to the next, keeping the original files and per-visit evidence next to
 For individual assisted matches use the following commands.
 
 ```powershell
-python tools/ee_validator/run.py --map tranzit --side maxis --until finale --background --quit
-python tools/ee_validator/run.py --map dierise --side richtofen --until finale --background --quit
-python tools/ee_validator/run.py --map buried --side maxis --until finale --background --quit
-python tools/ee_validator/run.py --map dierise --until combat --background --quit
-python tools/ee_validator/run.py --map dierise --until stations --background --quit
-python tools/ee_validator/run.py --map dierise --until ejection --speed 1 --background --quit
-python tools/ee_validator/run.py --map buried --until combat --background --quit
-python tools/ee_validator/run.py --map tranzit --until equipment --background --quit
-python tools/ee_validator/run.py --map buried --until collectibles --background --quit
+python tools/ee_validator/run.py --map tranzit --side maxis --until finale --windowed --quit
+python tools/ee_validator/run.py --map dierise --side richtofen --until finale --windowed --quit
+python tools/ee_validator/run.py --map buried --side maxis --until finale --windowed --quit
+python tools/ee_validator/run.py --map dierise --until combat --windowed --quit
+python tools/ee_validator/run.py --map dierise --until stations --windowed --quit
+python tools/ee_validator/run.py --map dierise --until ejection --speed 1 --windowed --quit
+python tools/ee_validator/run.py --map buried --until combat --windowed --quit
+python tools/ee_validator/run.py --map tranzit --until equipment --windowed --quit
+python tools/ee_validator/run.py --map buried --until collectibles --windowed --quit
 ```
 
 The Die Rise combat run leaves power off until round ten and checks the perfect
@@ -84,7 +84,7 @@ inside the report directory. Each command launches one game and waits for shutdo
 
 ```powershell
 $python = "target/tools/python-3.13.9/tools/python.exe"
-$options = @("tools/ee_validator/run.py", "--until", "rendering", "--speed", "1", "--background", "--quit")
+$options = @("tools/ee_validator/run.py", "--until", "rendering", "--speed", "1", "--windowed", "--quit")
 foreach ($map in "tranzit", "dierise", "buried", "origins") {
     & $python @options --map $map --renderer balanced
     if ($LASTEXITCODE -ne 0) { throw "Native RT check failed on $map" }
