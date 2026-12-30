@@ -89,6 +89,49 @@ fn admission_waits_for_a_loaded_client_before_starting_survival() {
 }
 
 #[test]
+fn round_respawn_keeps_kills_until_the_match_restarts() {
+    let game = game();
+    let mut world = World::new();
+    let [standing, dead] =
+        [0, 1].map(|id| world.spawn(Survivor::spawn(id, id.to_string(), &game)).id());
+    world.get_mut::<Survivor>(standing).unwrap().kills = 2;
+    world.get_mut::<Survivor>(dead).unwrap().kills = 7;
+    world
+        .get_mut::<Vitality>(dead)
+        .unwrap()
+        .kill_human()
+        .unwrap();
+    world.insert_resource(game);
+    world.init_resource::<ColliderTrees>();
+    world.init_resource::<Session>();
+    world.init_resource::<crate::access::ZoneAccess>();
+    let mut clock = Time::<Fixed>::default();
+    clock.advance_by(std::time::Duration::from_millis(16));
+    world.insert_resource(clock);
+    world.insert_resource(Survival {
+        round: 1,
+        intermission: 0.01,
+        ..default()
+    });
+
+    world.run_system_once(encounters::rounds).unwrap();
+    assert_eq!(world.resource::<Survival>().round, 2);
+    assert_eq!(
+        world.get::<Vitality>(dead).unwrap().state(),
+        crate::life::LifeState::Standing
+    );
+    assert_eq!(world.get::<Survivor>(dead).unwrap().kills, 7);
+    assert_eq!(world.get::<Survivor>(standing).unwrap().kills, 2);
+
+    world.resource_mut::<Survival>().over = true;
+    world.run_system_once(encounters::rounds).unwrap();
+    assert_eq!(world.resource::<Survival>().round, 0);
+    for id in [standing, dead] {
+        assert_eq!(world.get::<Survivor>(id).unwrap().kills, 0);
+    }
+}
+
+#[test]
 fn a_survivor_out_of_spawn_range_does_not_stall_the_wave() {
     let mut game = game();
     game.content.navigation_nodes.clear();

@@ -61,6 +61,10 @@ impl Survivor {
     }
 
     fn spawn(id: u8, name: String, game: &GameDefinition) -> impl Bundle {
+        Self::new(id, name, game).into_bundle(game)
+    }
+
+    fn into_bundle(self, game: &GameDefinition) -> impl Bundle {
         let profile = &game.tuning;
         let health = game.player_health.maximum;
         let vitality = Vitality::human(
@@ -72,7 +76,7 @@ impl Survivor {
         .expect("Invalid player health");
         let position = Vec3::from_array(game.spawn) + Vec3::Y * (profile.standing_height * 0.5);
         (
-            Self::new(id, name, game),
+            self,
             Input(Control::looking(game.yaw, 0.)),
             Transform::from_translation(position),
             Visibility::Inherited,

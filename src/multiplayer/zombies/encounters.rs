@@ -83,9 +83,9 @@ pub(super) fn rounds(
         };
         for (entity, s, _, life) in &players {
             if life.state() == LifeState::HumanTerminal {
-                commands
-                    .entity(entity)
-                    .insert(Survivor::spawn(s.id, s.name.clone(), &game));
+                let mut player = Survivor::new(s.id, s.name.clone(), &game);
+                player.kills = s.kills;
+                commands.entity(entity).insert(player.into_bundle(&game));
             }
         }
     }
