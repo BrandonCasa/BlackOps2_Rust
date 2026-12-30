@@ -55,6 +55,8 @@ struct Worn {
 struct Avatar {
     owner: Entity,
     local: bool,
+    #[cfg(feature = "dev-tools")]
+    hidden_for_capture: bool,
 }
 
 #[derive(Component)]
@@ -363,7 +365,12 @@ fn synchronize(
         };
         let root = commands
             .spawn((
-                Avatar { owner, local },
+                Avatar {
+                    owner,
+                    local,
+                    #[cfg(feature = "dev-tools")]
+                    hidden_for_capture: false,
+                },
                 Name::new(if local {
                     "First-person weapon"
                 } else {
@@ -506,7 +513,11 @@ fn position(
             let Ok(view) = camera.single() else { continue };
             let using_scope =
                 !throwing.is_some_and(Throw::busy) && super::scope::scoped(inventory, soldier);
-            visible.set_if_neq(if using_scope {
+            #[cfg(feature = "dev-tools")]
+            let hidden = using_scope || avatar.hidden_for_capture;
+            #[cfg(not(feature = "dev-tools"))]
+            let hidden = using_scope;
+            visible.set_if_neq(if hidden {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
@@ -536,6 +547,16 @@ fn hide_tags(mut tags: Query<&mut Transform, With<HiddenTag>>) {
 }
 
 #[cfg(feature = "dev-tools")]
+pub(in crate::multiplayer) fn set_viewmodel_visible(world: &mut World, visible: bool) -> bool {
+    let mut avatars = world.query::<&mut Avatar>();
+    let Some(mut avatar) = avatars.iter_mut(world).find(|a| a.local) else {
+        return false;
+    };
+    avatar.hidden_for_capture = !visible;
+    true
+}
+
+#[cfg(feature = "dev-tools")]
 pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
     use serde_json::{Value, json};
     if !world.contains_resource::<Library>() {
@@ -555,6 +576,7 @@ pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
         let mut ready = 0;
         let mut players = 0;
         let mut sockets = serde_json::Map::new();
+        let mut hands = vec![];
         stack.push(worn.root);
         while let Some(child) = stack.pop() {
             if let Some(children) = world.get::<Children>(child) {
@@ -563,6 +585,24 @@ pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
             if let Some(clips) = world.get::<SceneClips>(child) {
                 players += 1;
                 ready += usize::from(clips.ready);
+                if let Some(rig) = world.get::<Playback>(child)
+                    && rig.role == Role::Hands
+                    && !rig.left
+                    && let Some(player) = world.get::<AnimationPlayer>(child)
+                {
+                    // Inspect the blended player, not the requested action. A clip
+                    // can still be loading or have negligible weight during a fade.
+                    let library = world.resource::<Library>();
+                    for (path, seek, weight) in clips.playing(player) {
+                        if let Some((action, clip)) = rig.actions.iter().find(|(_, name)| {
+                            library.clips.get(*name).is_some_and(|c| c.path == path)
+                        }) {
+                            hands.push(json!({
+                                "action": action, "clip": clip, "seek": seek, "weight": weight
+                            }));
+                        }
+                    }
+                }
             }
             if world.get::<Mesh3d>(child).is_some() {
                 meshes += 1;
@@ -588,7 +628,7 @@ pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
         actors.push(json!({
             "id": soldier.id, "local": worn.local, "weapon": worn.id, "gun": worn.selection,
             "models": models, "meshes": meshes, "visible": visible, "coated": coated,
-            "players": players, "ready": ready, "sockets": sockets,
+            "players": players, "ready": ready, "sockets": sockets, "hands": hands,
         }));
     }
     json!({"scope": scoped, "actors": actors})

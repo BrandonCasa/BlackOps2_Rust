@@ -78,6 +78,80 @@ fn fixture() -> (App, [Entity; 2]) {
 }
 
 #[test]
+fn one_tick_sprint_tap_reaches_a_dive_and_a_repress_can_leave_prone() {
+    use super::Control;
+    use crate::movement::{Mobility, SprintState};
+    let (mut app, [_, runner]) = fixture();
+    let advance = |app: &mut App, control: Control, ticks: u32| {
+        for _ in 0..ticks {
+            app.world_mut()
+                .get_mut::<CommandsForTick>(runner)
+                .unwrap()
+                .current = control;
+            app.update();
+        }
+    };
+    let forward = Control {
+        movement: [0., 1.],
+        sprint_toggle: true,
+        ..default()
+    };
+    let tap = Control {
+        sprint: true,
+        sprint_pressed: true,
+        ..forward
+    };
+    advance(&mut app, tap, 1);
+    advance(&mut app, forward, 23);
+    let sprint = app.world().get::<SprintState>(runner).unwrap();
+    assert!(sprint.sprinting && sprint.continuous_seconds() > 0.3);
+    advance(
+        &mut app,
+        Control {
+            prone: true,
+            ..forward
+        },
+        1,
+    );
+    let world = app.world();
+    assert!(world.get::<Mobility>(runner).unwrap().dive.is_some());
+    let player = world.get::<Player>(runner).unwrap();
+    // The hull descends in two stages. The launch begins at crouch height.
+    assert!(player.crouched && !player.grounded && player.velocity.y > 0.);
+    assert_eq!(
+        world.get::<Mobility>(runner).unwrap().stance,
+        crate::movement::Stance::Prone
+    );
+    let held = Control {
+        sprint: true,
+        ..forward
+    };
+    advance(&mut app, held, 80);
+    let world = app.world();
+    assert!(world.get::<Player>(runner).unwrap().prone);
+    assert!(!world.get::<Mobility>(runner).unwrap().busy());
+    // A release and fresh press can both land between two server steps.
+    advance(&mut app, tap, 1);
+    assert!(!app.world().get::<Player>(runner).unwrap().prone);
+    assert_eq!(
+        app.world().get::<Mobility>(runner).unwrap().stance,
+        crate::movement::Stance::Standing
+    );
+    advance(&mut app, held, 28);
+    assert!(app.world().get::<SprintState>(runner).unwrap().sprinting);
+    advance(
+        &mut app,
+        Control {
+            fire: true,
+            ..forward
+        },
+        1,
+    );
+    advance(&mut app, forward, 20);
+    assert!(!app.world().get::<SprintState>(runner).unwrap().sprinting);
+}
+
+#[test]
 fn a_loading_client_replaces_the_last_bot_only_when_ready() {
     use super::{
         damage::Wounds,

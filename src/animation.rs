@@ -90,6 +90,17 @@ pub(crate) fn clip_binding<'a>(
 }
 
 impl SceneClips {
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn playing<'a>(
+        &'a self,
+        player: &'a AnimationPlayer,
+    ) -> impl Iterator<Item = (&'a str, f32, f32)> + 'a {
+        self.nodes.iter().filter_map(move |(path, &node)| {
+            let active = player.animation(node)?;
+            Some((path.as_str(), active.seek_time(), active.weight()))
+        })
+    }
+
     // Physics needs two consecutive poses to estimate velocity.
     pub(crate) fn handoff(&self, player: &mut AnimationPlayer, dt: f32) -> bool {
         if !self.ready || self.layers.is_empty() {

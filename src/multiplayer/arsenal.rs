@@ -13,7 +13,7 @@ mod sound;
 pub use ballistics::damage_at;
 pub use models::Models;
 #[cfg(feature = "dev-tools")]
-pub(super) use rigs::inspect;
+pub(super) use rigs::{inspect, set_viewmodel_visible};
 #[cfg(test)]
 mod tests;
 

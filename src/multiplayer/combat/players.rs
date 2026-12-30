@@ -45,6 +45,14 @@ impl From<&MatchConfig> for Selection {
 
 #[cfg(feature = "dev-tools")]
 pub fn inspect_players(world: &mut World) -> serde_json::Value {
+    let camera = world
+        .query_filtered::<&Transform, With<super::CombatCamera>>()
+        .single(world)
+        .ok()
+        .map(|pose| pose.translation.to_array());
+    // Only the authority advances the mobility timers. A replica's default
+    // component would report a false negative throughout a remote dive.
+    let authority = !world.contains_resource::<super::Client>();
     let props: Vec<_> = world
         .query::<(Entity, &Device)>()
         .iter(world)
@@ -61,6 +69,7 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
         &Transform,
         &Player,
         &SprintState,
+        &Mobility,
         &WeaponInventory,
         &Throw,
         Has<LocalPlayer>,
@@ -69,7 +78,7 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
     let mut players = query
         .iter(world)
         .map(
-            |(soldier, life, pose, player, sprint, inventory, hand, local, bot)| {
+            |(soldier, life, pose, player, sprint, mobility, inventory, hand, local, bot)| {
                 let weapon = inventory.definition(&soldier.weapons);
                 let devices = props
                     .iter()
@@ -113,6 +122,17 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
                     "killer": soldier.killer,
                     "jammed": soldier.jammed(),
                 });
+                if local {
+                    value["camera_position"] = serde_json::json!(camera);
+                }
+                if authority {
+                    value["diving"] = mobility.dive.is_some().into();
+                    value["sliding"] = mobility
+                        .dive
+                        .is_some_and(|d| d.slide_remaining.is_some())
+                        .into();
+                    value["recovery"] = mobility.recovery.into();
+                }
                 value["status"] = serde_json::json!(soldier.status);
                 value["loadout"] = serde_json::json!(soldier.loadout);
                 value["devices"] = serde_json::json!(devices);

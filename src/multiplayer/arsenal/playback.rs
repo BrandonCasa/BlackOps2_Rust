@@ -5,8 +5,8 @@ use super::{
 };
 use crate::{
     animation::{BlendGraphHandle, BlendNodeIndex, ClipAssets, ClipBlend, SceneClips},
-    movement::SprintState,
-    multiplayer::combat::Throw,
+    movement::{Dive, Mobility, SprintState},
+    multiplayer::combat::{Soldier, Throw},
     player::Player,
     weapons::{WeaponAction, WeaponInventory, WeaponSignal},
 };
@@ -17,7 +17,14 @@ pub(super) struct Clock {
     sequence: Option<(u64, WeaponSignal)>,
     elapsed: f32,
     aim: Option<BlendNodeIndex>,
+    dive: Option<DivePlayback>,
     pub(super) sustained: bool,
+}
+
+#[derive(Clone, Copy)]
+enum DivePlayback {
+    Flight(f32),
+    Landing(f32),
 }
 
 fn movement(player: &Player, sprint: &SprintState, inventory: &WeaponInventory) -> &'static str {
@@ -102,6 +109,108 @@ fn track<'a>(rig: &Playback, keys: &[&str], library: &'a Library) -> Option<&'a 
         .find_map(|&key| library.clips.get(rig.actions.get(key)?))
 }
 
+fn dive_track<'a>(
+    rig: &mut Playback,
+    dive: Option<Dive>,
+    [enter, cycle, leave]: [f32; 3],
+    empty: bool,
+    dt: f32,
+    library: &'a Library,
+) -> Option<(&'a Clip, f32, bool)> {
+    use DivePlayback::*;
+    // Advance between snapshots, catching up to the simulation if a frame was missed.
+    rig.clock.dive = match (dive, rig.clock.dive) {
+        (Some(d), prior) if d.slide_remaining.is_none() => Some(Flight(match prior {
+            Some(Flight(age)) => (age + dt).max(d.elapsed),
+            _ => d.elapsed,
+        })),
+        (_, Some(Landing(age))) if dive.is_some() || age + dt < leave => Some(Landing(age + dt)),
+        (Some(_), _) | (None, Some(Flight(_))) => Some(Landing(0.)),
+        _ => None,
+    };
+    let (keys, elapsed, duration, looping) = match rig.clock.dive? {
+        Flight(age) if age < enter => (["dtp_empty_in", "dtp_in"], age, enter, false),
+        Flight(age) => (["dtp_empty_loop", "dtp_loop"], age - enter, cycle, true),
+        Landing(age) if age < leave => (["dtp_empty_out", "dtp_out"], age, leave, false),
+        Landing(_) => return None,
+    };
+    let clip = track(rig, if empty { &keys } else { &keys[1..] }, library)?;
+    (duration > 0.).then(|| (clip, elapsed / duration * clip.seconds, looping))
+}
+
+#[test]
+fn dive_uses_weapon_timing_between_snapshots_and_lands_once() {
+    let mut library: Library = serde_json::from_value(serde_json::json!({
+        "camos": {"bindings": {}, "finishes": []},
+        "roots": {}, "weapons": {}, "clips": {}, "sounds": {}
+    }))
+    .unwrap();
+    let mut actions = std::collections::BTreeMap::new();
+    for key in ["dtp_in", "dtp_loop", "dtp_out", "dtp_empty_in"] {
+        actions.insert(key.to_owned(), key.to_owned());
+        library.clips.insert(
+            key.to_owned(),
+            Clip {
+                path: key.to_owned(),
+                seconds: 0.5,
+                notes: vec![],
+            },
+        );
+    }
+    let mut rig = Playback {
+        owner: Entity::PLACEHOLDER,
+        role: Role::Hands,
+        left: false,
+        actions: actions.into(),
+        clock: default(),
+    };
+    let mut sample = |dive, empty, dt| {
+        dive_track(&mut rig, dive, [0.125, 1., 0.25], empty, dt, &library)
+            .map(|(clip, at, looping)| (clip.path.clone(), at, looping))
+    };
+    let mut dive = Dive {
+        launch_height: 0.,
+        elapsed: 0.,
+        slide_remaining: None,
+    };
+    assert_eq!(sample(None, false, 0.), None);
+    assert_eq!(
+        sample(Some(dive), false, 0.),
+        Some(("dtp_in".into(), 0., false))
+    );
+    assert_eq!(
+        sample(Some(dive), true, 0.0625),
+        Some(("dtp_empty_in".into(), 0.25, false))
+    );
+    // An empty weapon without a separate loop still uses its normal dive loop.
+    dive.elapsed = 0.625;
+    assert_eq!(
+        sample(Some(dive), true, 0.0625),
+        Some(("dtp_loop".into(), 0.25, true))
+    );
+    dive.slide_remaining = Some(0.3);
+    assert_eq!(
+        sample(Some(dive), true, 0.0625),
+        Some(("dtp_out".into(), 0., false))
+    );
+    assert_eq!(sample(Some(dive), true, 0.25), None);
+    assert_eq!(sample(Some(dive), true, 0.01), None);
+    assert_eq!(sample(None, true, 0.01), None);
+
+    // A short slide can fall entirely between two network snapshots.
+    dive.slide_remaining = None;
+    sample(Some(dive), false, 0.);
+    assert_eq!(
+        sample(None, false, 0.1),
+        Some(("dtp_out".into(), 0., false))
+    );
+    assert_eq!(
+        sample(None, false, 0.125),
+        Some(("dtp_out".into(), 0.25, false))
+    );
+    assert_eq!(sample(None, false, 0.125), None);
+}
+
 fn sound(rig: &Playback, signal: WeaponSignal) -> Option<&str> {
     use WeaponSignal::*;
     let key = match (rig.role, signal) {
@@ -140,12 +249,49 @@ fn sustain(driver: Entity, rig: &mut Playback, firing: bool, cues: &mut MessageW
     }
 }
 
+// A paused BRP step advances virtual elapsed time through FixedMain, then
+// clears delta before Update. Consume that elapsed interval exactly once.
+#[cfg(feature = "dev-tools")]
+fn sample_delta(time: &Time, previous: &mut Option<std::time::Duration>) -> f32 {
+    let now = time.elapsed();
+    previous.replace(now).map_or(time.delta_secs(), |last| {
+        now.saturating_sub(last).as_secs_f32()
+    })
+}
+
+#[cfg(all(test, feature = "dev-tools"))]
+#[test]
+fn paused_steps_advance_weapon_blends_once_per_simulated_interval() {
+    use std::time::Duration;
+
+    let mut time: Time = Time::default();
+    let mut previous = None;
+    time.advance_by(Duration::from_millis(10));
+    assert_eq!(sample_delta(&time, &mut previous), 0.01);
+    for _ in 0..5 {
+        time.advance_by(Duration::from_millis(20));
+    }
+    time.advance_by(Duration::ZERO);
+    assert_eq!(sample_delta(&time, &mut previous), 0.1);
+    assert_eq!(sample_delta(&time, &mut previous), 0.);
+    time.advance_by(Duration::from_millis(15));
+    assert_eq!(sample_delta(&time, &mut previous), 0.015);
+}
+
 pub(super) fn sample(
     mut graph_assets: ClipAssets,
     library: Res<Library>,
     mut cues: MessageWriter<Cue>,
     time: Res<Time>,
-    actors: Query<(&Player, &SprintState, &WeaponInventory, Option<&Throw>)>,
+    #[cfg(feature = "dev-tools")] mut previous: Local<Option<std::time::Duration>>,
+    actors: Query<(
+        &Player,
+        &SprintState,
+        &Mobility,
+        &WeaponInventory,
+        &Soldier,
+        Option<&Throw>,
+    )>,
     mut rigs: Query<(
         Entity,
         &mut Playback,
@@ -155,9 +301,13 @@ pub(super) fn sample(
         Option<&mut Visibility>,
     )>,
 ) {
+    #[cfg(feature = "dev-tools")]
+    let dt = sample_delta(&time, &mut previous);
+    #[cfg(not(feature = "dev-tools"))]
     let dt = time.delta_secs();
     for (driver, mut rig, mut scenes, mut player, mut graph, visible) in &mut rigs {
-        let Ok((actor, sprint, inventory, throwing)) = actors.get(rig.owner) else {
+        let Ok((actor, sprint, mobility, inventory, soldier, throwing)) = actors.get(rig.owner)
+        else {
             continue;
         };
         let left = rig.left;
@@ -191,7 +341,33 @@ pub(super) fn sample(
             &library,
         );
         let active = event.filter(|t| seconds < t.seconds || signal == WeaponSignal::Prime);
+        let empty = inventory.active().is_some_and(|g| {
+            if left {
+                g.left_magazine == Some(0)
+            } else {
+                g.magazine == 0
+            }
+        });
+        let dive = if rig.role != Role::Body
+            && held.is_none()
+            && (mobility.dive.is_some() || rig.clock.dive.is_some())
+            && (mobility.busy() || active.is_none() && inventory.ads == 0.)
+            && let Some(weapon) = inventory.definition(&soldier.weapons)
+        {
+            dive_track(
+                &mut rig,
+                mobility.dive,
+                weapon.mechanics.dive_seconds,
+                empty,
+                dt,
+                &library,
+            )
+        } else {
+            rig.clock.dive = None;
+            None
+        };
         if rig.role == Role::Hands
+            && dive.is_none()
             && let Some(clip) = event
         {
             for (at, alias) in &clip.notes {
@@ -207,6 +383,8 @@ pub(super) fn sample(
                 .get(name)
                 .or_else(|| library.clips.get("pb_stand_alert"));
             (clip, time.elapsed_secs(), true)
+        } else if let Some((clip, at, looping)) = dive {
+            (Some(clip), at, looping)
         } else if let Some(clip) = active {
             let at = match inventory.action {
                 WeaponAction::Equipping {
@@ -222,16 +400,9 @@ pub(super) fn sample(
             };
             (Some(clip), at, false)
         } else {
-            let empty = inventory.active().is_some_and(|g| {
-                if left {
-                    g.left_magazine == Some(0)
-                } else {
-                    g.magazine == 0
-                }
-            });
             let keys: &[&str] = if sprint.sprinting {
                 &["sprintLoopAnim", "idleAnim"]
-            } else if actor.prone && actor.velocity.length_squared() > 0.1 {
+            } else if actor.prone && !mobility.busy() && actor.velocity.length_squared() > 0.1 {
                 &["crawlForwardAnim", "idleAnim"]
             } else if empty {
                 &["emptyIdleAnim", "idleAnim"]
@@ -244,7 +415,7 @@ pub(super) fn sample(
         if let Some(old) = rig.clock.aim.take() {
             player.stop(old);
         }
-        let transition = if signal == WeaponSignal::Fire && !looping {
+        let transition = if dive.is_none() && signal == WeaponSignal::Fire && !looping {
             0.015
         } else {
             0.085
@@ -264,6 +435,7 @@ pub(super) fn sample(
             && rig.role == Role::Hands
             && !left
             && held.is_none()
+            && dive.is_none()
             && let Some(aim) = track(&rig, &["adsUpAnim"], &library)
             && let Some((node, duration)) = scenes.node(&aim.path, &mut graph, &mut graph_assets)
         {

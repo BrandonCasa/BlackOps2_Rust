@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     life::Vitality,
-    movement::{MotionFeedback, SprintState},
+    movement::{Dive, Mobility, MotionFeedback, SprintState},
     multiplayer::{
         MatchConfig,
         arsenal::Loadout,
@@ -122,6 +122,8 @@ pub(super) fn receive_commands(
             input.current = control;
         } else if peer.queue.stale() {
             input.current = Control::looking(input.current.yaw, input.current.pitch);
+        } else {
+            input.current.sprint_pressed = false;
         }
     }
 }
@@ -147,6 +149,10 @@ struct Actor<'a> {
     height: [f32; 2],
     grounded: bool,
     sprinting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dive: Option<Dive>,
+    #[serde(default)]
+    recovery: f32,
     hp: u32,
     equipment: [u8; 2],
     throwing: Option<(Item, bool)>,
@@ -177,6 +183,7 @@ pub(super) fn send_frame(
         &Vitality,
         &WeaponInventory,
         &SprintState,
+        &Mobility,
         &Throw,
     )>,
     devices: Query<(Entity, &Device)>,
@@ -212,7 +219,7 @@ pub(super) fn send_frame(
             .chain(shots.iter().map(|(id, shot)| shot.prop(id)))
             .collect(),
     };
-    for (player, pose, soldier, life, inventory, sprint, hand) in &players {
+    for (player, pose, soldier, life, inventory, sprint, mobility, hand) in &players {
         let Some(active) = inventory.active() else {
             continue;
         };
@@ -229,6 +236,8 @@ pub(super) fn send_frame(
             height: [player.height, player.eye_height],
             grounded: player.grounded,
             sprinting: sprint.sprinting,
+            dive: mobility.dive,
+            recovery: mobility.recovery,
             hp: health(life),
             equipment: [soldier.grenades, soldier.tactical],
             throwing: hand.phase(),
@@ -252,7 +261,42 @@ pub(super) fn send_frame(
 #[derive(Component)]
 pub(super) struct RemotePose {
     goal: Vec3,
+    eye_height: f32,
     remaining: u8,
+}
+
+impl RemotePose {
+    fn target(
+        &mut self,
+        player: &mut Player,
+        pose: &mut Transform,
+        center: Vec3,
+        [height, eye_height]: [f32; 2],
+        snap: bool,
+    ) {
+        // A change of stance moves the collider center, even on level ground.
+        // Preserve the current feet and interpolate only the actual movement.
+        pose.translation.y += (height - player.height) * 0.5;
+        player.height = height;
+        self.goal = center;
+        self.eye_height = eye_height;
+        if snap || center.distance_squared(pose.translation) > 4. {
+            pose.translation = center;
+            player.eye_height = eye_height;
+            self.remaining = 0;
+        } else {
+            self.remaining = 3;
+        }
+    }
+
+    fn advance(&mut self, player: &mut Player, pose: &mut Transform) {
+        if self.remaining > 0 {
+            let fraction = 1. / f32::from(self.remaining);
+            pose.translation = pose.translation.lerp(self.goal, fraction);
+            player.eye_height = player.eye_height.lerp(self.eye_height, fraction);
+            self.remaining -= 1;
+        }
+    }
 }
 
 // Human and bot IDs occupy separate ranges. Validate the whole roster before
@@ -289,6 +333,14 @@ impl Actor<'_> {
             self.angles,
             self.height,
         ) && self.hp <= 100
+            && self.recovery.is_finite()
+            && self.recovery >= 0.
+            && self.dive.is_none_or(|d| {
+                d.launch_height.is_finite()
+                    && d.elapsed.is_finite()
+                    && d.elapsed >= 0.
+                    && d.slide_remaining.is_none_or(|t| t.is_finite() && t >= 0.)
+            })
             && self.playback.valid()
             && rules
                 .player(self.id)
@@ -306,6 +358,7 @@ impl Actor<'_> {
         life: &mut Vitality,
         inventory: &mut WeaponInventory,
         sprint: &mut SprintState,
+        mobility: &mut Mobility,
         feedback: &mut MotionFeedback,
     ) {
         let respawning = health(life) == 0 && self.hp > 0;
@@ -322,7 +375,8 @@ impl Actor<'_> {
             [player.yaw, player.pitch] = self.angles;
         }
         player.velocity = self.velocity;
-        [player.height, player.eye_height] = self.height;
+        mobility.dive = self.dive;
+        mobility.recovery = self.recovery;
         player.crouched = player.height < battle.tuning.standing_height;
         player.prone = player.height == battle.tuning.mobility.prone_height;
         player.grounded = self.grounded;
@@ -364,6 +418,7 @@ pub(super) fn receive_frame(
         &mut Vitality,
         &mut WeaponInventory,
         &mut SprintState,
+        &mut Mobility,
         &mut MotionFeedback,
         &mut RemotePose,
         &mut PreviousEye,
@@ -397,11 +452,12 @@ pub(super) fn receive_frame(
         for (
             entity,
             mut player,
-            pose,
+            mut pose,
             mut soldier,
             mut life,
             mut inventory,
             mut sprint,
+            mut mobility,
             mut feedback,
             mut remote,
             _,
@@ -414,13 +470,13 @@ pub(super) fn receive_frame(
                 continue;
             };
             hand.replica = actor.throwing;
-            remote.goal = actor.position;
-            remote.remaining =
-                if actor.position.distance_squared(pose.translation) > 4. || battle.headless {
-                    1
-                } else {
-                    3
-                };
+            remote.target(
+                &mut player,
+                &mut pose,
+                actor.position,
+                actor.height,
+                battle.headless || health(&life) == 0,
+            );
             if (health(&life) == 0) != (actor.hp == 0) {
                 commands.entity(entity).insert(if actor.hp == 0 {
                     Visibility::Hidden
@@ -437,6 +493,7 @@ pub(super) fn receive_frame(
                 &mut life,
                 &mut inventory,
                 &mut sprint,
+                &mut mobility,
                 &mut feedback,
             );
         }
@@ -453,6 +510,7 @@ pub(super) fn receive_frame(
                 class,
                 rules.settings.hardcore,
             );
+            [pawn.player.height, pawn.player.eye_height] = actor.height;
             actor.apply(
                 &battle,
                 &rules,
@@ -462,6 +520,7 @@ pub(super) fn receive_frame(
                 &mut pawn.vitality,
                 &mut pawn.inventory,
                 &mut pawn.sprint,
+                &mut pawn.mobility,
                 &mut pawn.feedback,
             );
             pawn.throwing.replica = actor.throwing;
@@ -476,6 +535,7 @@ pub(super) fn receive_frame(
                 ColliderDisabled,
                 RemotePose {
                     goal: actor.position,
+                    eye_height: actor.height[1],
                     remaining: 0,
                 },
             ));
@@ -487,20 +547,45 @@ pub(super) fn receive_frame(
             }
         }
     }
-    for (_, player, mut pose, _, _, _, _, _, mut remote, mut previous_eye, _, _) in &mut actors {
+    for (_, mut player, mut pose, _, _, _, _, _, _, mut remote, mut previous_eye, _, _) in
+        &mut actors
+    {
         previous_eye.0 = player.eye(&pose);
-        if remote.remaining != 0 {
-            pose.translation = pose
-                .translation
-                .lerp(remote.goal, 1. / remote.remaining as f32);
-            remote.remaining -= 1;
-        }
+        remote.advance(&mut player, &mut pose);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stance_snapshots_preserve_feet_and_interpolate_the_eye_without_a_reverse_pop() {
+        let mut player = Player::standing(&default(), 0.);
+        let mut pose = Transform::from_xyz(1., player.height * 0.5, 2.);
+        let mut remote = RemotePose {
+            goal: pose.translation,
+            eye_height: player.eye_height,
+            remaining: 0,
+        };
+        for [height, eye] in [[0.75, 1.47], [0.75, 1.30], [1.8, 1.45], [1.8, 1.6]] {
+            let from = player.eye(&pose).y;
+            let center = Vec3::new(1., height * 0.5, 2.);
+            remote.target(&mut player, &mut pose, center, [height, eye], false);
+            assert!((player.eye(&pose).y - from).abs() < 1e-5);
+            for i in 1..=3 {
+                remote.advance(&mut player, &mut pose);
+                assert!((pose.translation.y - height * 0.5).abs() < 1e-5);
+                assert!((player.eye(&pose).y - from.lerp(eye, i as f32 / 3.)).abs() < 1e-5);
+            }
+        }
+        let center = Vec3::new(15., 6., 4.);
+        remote.target(&mut player, &mut pose, center, [0.75, 0.35], false);
+        assert_eq!(
+            (pose.translation, player.eye_height, remote.remaining),
+            (center, 0.35, 0)
+        );
+    }
 
     #[test]
     fn closing_on_the_winning_tick_delivers_the_guest_result_once() {
@@ -602,6 +687,8 @@ mod tests {
             height: [1.8, 1.6],
             grounded: true,
             sprinting: false,
+            dive: None,
+            recovery: 0.,
             hp: 100,
             equipment: [1, 2],
             throwing: None,
@@ -622,6 +709,21 @@ mod tests {
             assert!(rules.join(id, 0));
         }
         let actors = [actor(bot), actor(0)];
+        let mut sliding = actor(0);
+        sliding.dive = Some(Dive {
+            launch_height: -3.5,
+            elapsed: 0.8,
+            slide_remaining: Some(0.2),
+        });
+        let wire = serde_json::to_vec(&sliding).unwrap();
+        let replica: Actor = serde_json::from_slice(&wire).unwrap();
+        assert!(replica.valid(&rules));
+        assert_eq!(replica.dive.unwrap().slide_remaining, Some(0.2));
+        sliding.dive.as_mut().unwrap().elapsed = f32::NAN;
+        assert!(!sliding.valid(&rules));
+        sliding.dive = None;
+        sliding.recovery = -1.;
+        assert!(!sliding.valid(&rules));
         let slots = index_actors(&actors, &rules).unwrap();
         assert_eq!(slots[0].unwrap().id, 0);
         assert_eq!(slots[bot as usize].unwrap().id, bot);

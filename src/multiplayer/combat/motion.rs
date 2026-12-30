@@ -94,6 +94,11 @@ pub fn step_player(
     mobility.step_adjustment = 0.;
     mobility.recover(dt, &mut player.velocity, m);
     let mut jump = input.jump && !previous.jump;
+    let sprint_requested = input.wants_sprint(sprint.sprinting);
+    let sprint_pressed = input.sprint_pressed || input.sprint && !previous.sprint;
+    if sprint_pressed {
+        sprint.on_sprint_press();
+    }
     let mut requested = mobility.stance;
     let mut launch_dive = false;
     if !mobility.busy() {
@@ -101,14 +106,15 @@ pub fn step_player(
             requested = Stance::Standing;
             jump = false;
         } else if input.prone && !previous.prone {
-            launch_dive = input.sprint
+            launch_dive = sprint_requested
                 && !input.ads
                 && input.movement[1] > 0.1
                 && mobility.can_dive(player, sprint, m)
+                && inventory.action.ready_or_reloading()
                 && !input.lethal
                 && !input.tactical;
             requested = requested.toggle_prone();
-        } else if input.sprint && !previous.sprint && input.movement[1] >= 105. / 127. {
+        } else if sprint_pressed && input.movement[1] >= 105. / 127. {
             requested = Stance::Standing;
         } else if input.crouch {
             requested = Stance::Crouched;
@@ -198,7 +204,7 @@ pub fn step_player(
         * if modifiers.extra_sprint { 2. } else { 1. };
     sprint.update(
         dt,
-        input.sprint,
+        sprint_requested,
         sprint_eligible,
         input.jump,
         duration,
@@ -398,9 +404,47 @@ pub(super) fn feedback(
                 inventory,
                 weapon,
                 inventory.ads,
-                battle.tuning.walk_speed,
+                battle.tuning.walk_speed / crate::assets::SOURCE_UNIT_METERS,
                 time.delta_secs(),
             );
         }
+    }
+}
+
+#[test]
+fn weapon_motion_scales_between_authored_minimum_and_walk_speed() {
+    use super::players::Pawn;
+    use crate::assets::SOURCE_UNIT_METERS as UNIT;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let battle = Battle {
+        tuning: Tuning::default(),
+        headless: true,
+        tick: 0,
+    };
+    let walk = battle.tuning.walk_speed;
+    let mut pawn = Pawn::new(&battle, 0, "P0".into(), 0, Vec3::ZERO, 0., default(), false);
+    for weapon in &mut pawn.soldier.weapons {
+        let motion = &mut weapon.mechanics.view_motion;
+        *motion = default();
+        motion.move_rate = [60.; 2];
+        motion.movement[0].minimum_speed = 110.;
+        motion.movement[0].offset = [1., 0., 0.];
+    }
+    let mut world = World::new();
+    let mut time = Time::<Fixed>::from_hz(60.);
+    time.advance_by(Duration::from_secs_f32(1. / 60.));
+    world.insert_resource(time);
+    world.insert_resource(battle);
+    let id = world.spawn(pawn).id();
+    for fraction in [0., 0.5, 1.] {
+        let speed = (110. * UNIT).lerp(walk, fraction);
+        world.get_mut::<Player>(id).unwrap().velocity = Vec3::NEG_Z * speed;
+        world.run_system_once(feedback).unwrap();
+        let pose = world
+            .get::<MotionFeedback>(id)
+            .unwrap()
+            .weapon_pose(1., Quat::IDENTITY);
+        assert!((pose.translation.length() / UNIT - fraction).abs() < 1e-5);
     }
 }

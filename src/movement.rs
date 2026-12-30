@@ -72,6 +72,12 @@ impl SprintState {
         self.restart_blocked = false;
     }
 
+    pub(crate) fn on_sprint_press(&mut self) {
+        // A release and repress between ticks has no empty command.
+        self.exhausted = false;
+        self.restart_blocked = false;
+    }
+
     pub fn new(capacity: f32) -> Self {
         Self {
             remaining: capacity,
@@ -206,7 +212,7 @@ impl Default for MobilityTuning {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Dive {
     pub launch_height: f32,
     pub elapsed: f32,

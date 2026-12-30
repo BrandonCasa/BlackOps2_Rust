@@ -207,6 +207,9 @@ enum Action {
         id: u32,
         streaks: [String; 3],
     },
+    Viewmodel {
+        visible: bool,
+    },
     Screenshot,
     Quit,
 }
@@ -344,6 +347,14 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
                 return Err(error("Only the server can change spawn streaks"));
             }
             combat::choose_streaks(world, id, streaks).map_err(error)?;
+        }
+        Action::Viewmodel { visible } => {
+            if !world.resource::<Time<Virtual>>().is_paused() {
+                return Err(error("Pause before comparing local weapon captures"));
+            }
+            if !super::arsenal::set_viewmodel_visible(world, visible) {
+                return Err(error("No local first-person model"));
+            }
         }
         Action::Screenshot => {
             use bevy::render::view::screenshot::{Screenshot, save_to_disk};

@@ -2,7 +2,6 @@ use super::{Battle, CombatSet, LocalPlayer};
 use crate::{
     GameState,
     input::{self, Action, Actions, ControlSettings, GameInput, PressMode, settings},
-    movement::SprintState,
     multiplayer::menu::InputBlocked,
     player::Player,
     weapons::{WeaponIntent, WeaponInventory},
@@ -18,6 +17,10 @@ pub struct Control {
     pub yaw: f32,
     pub pitch: f32,
     pub sprint: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sprint_pressed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sprint_toggle: bool,
     pub crouch: bool,
     pub prone: bool,
     pub jump: bool,
@@ -42,6 +45,8 @@ impl Control {
             yaw,
             pitch,
             sprint: input.sprint,
+            sprint_pressed: false,
+            sprint_toggle: false,
             crouch: input.crouch,
             prone: std::mem::take(&mut input.prone),
             jump,
@@ -113,6 +118,10 @@ impl Control {
         }
     }
 
+    pub(super) fn wants_sprint(self, running: bool) -> bool {
+        self.sprint || (self.sprint_toggle && running)
+    }
+
     pub(crate) fn normalized(mut self) -> Option<Self> {
         if !self.yaw.is_finite()
             || !self.pitch.is_finite()
@@ -126,6 +135,7 @@ impl Control {
         self.pitch = self.pitch.clamp(-limit, limit);
         self.yaw = (self.yaw + PI).rem_euclid(TAU) - PI;
         self.movement = self.movement.map(|axis| axis.clamp(-1., 1.));
+        self.sprint_pressed &= self.sprint;
         Some(self)
     }
 }
@@ -221,17 +231,9 @@ fn sample_local(
     mut actions: ResMut<Actions>,
     settings: Res<ControlSettings>,
     blocked: Option<Res<InputBlocked>>,
-    mut pawn: Query<
-        (
-            &Player,
-            &SprintState,
-            &WeaponInventory,
-            &mut CommandsForTick,
-        ),
-        With<LocalPlayer>,
-    >,
+    mut pawn: Query<(&Player, &WeaponInventory, &mut CommandsForTick), With<LocalPlayer>>,
 ) {
-    let Ok((player, sprint, inventory, mut commands)) = pawn.single_mut() else {
+    let Ok((player, inventory, mut commands)) = pawn.single_mut() else {
         input.clear();
         return;
     };
@@ -240,14 +242,6 @@ fn sample_local(
         input.clear();
         return;
     }
-    if settings.sprint_mode == PressMode::Toggle
-        && !sprint.sprinting
-        && commands.current.sprint
-        && !actions.state(Action::Sprint).held
-    {
-        actions.clear_toggle(Action::Sprint);
-        input.sprint = false;
-    }
     commands.current = Control::sample(
         &mut input,
         &mut actions,
@@ -255,6 +249,14 @@ fn sample_local(
         player.yaw,
         player.pitch,
     );
+    // A guest can tap and release before the next snapshot. Send the button
+    // and let the motor that knows whether the sprint started sustain it.
+    let sprint = actions.state(Action::Sprint);
+    commands.current.sprint_pressed = sprint.pressed;
+    if settings.sprint_mode == PressMode::Toggle {
+        commands.current.sprint_toggle = input.sprint;
+        commands.current.sprint = sprint.held || sprint.pressed;
+    }
     commands.current.streak = [Action::Mine, Action::Buildable, Action::Drone]
         .into_iter()
         .position(|action| actions.state(action).pressed);
