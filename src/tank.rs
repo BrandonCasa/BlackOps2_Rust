@@ -1008,7 +1008,7 @@ pub(crate) fn interact(
     mut focus: ResMut<InteractionFocus>,
     mut session: ResMut<Session>,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         tank.latched = false;
     }
     let Ok((owner, _, _, health, inventory, grenades, tactical, mines, drinking)) =

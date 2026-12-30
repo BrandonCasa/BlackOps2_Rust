@@ -1768,7 +1768,7 @@ pub(crate) fn evacuate(
         With<Player>,
     >,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         robots.latched = false;
     }
     let Some(occupancy) = robots.occupancy else {

@@ -241,6 +241,7 @@ impl TriggerSearch<'_, '_> {
 
 fn begin_search(
     mut search: ResMut<InteractionSearch>,
+    mut focus: ResMut<InteractionFocus>,
     input: Res<GameInput>,
     sensors: crate::environment::SceneSensors,
     players: Query<(
@@ -252,8 +253,13 @@ fn begin_search(
     )>,
 ) {
     search.owner = Entity::PLACEHOLDER;
-    if !input.use_held {
+    // A release and a new press can both arrive between fixed ticks.
+    // End the previous hold before its target lock filters the new offers.
+    if !input.continuing_use() {
         search.locked = None;
+        focus.latched = false;
+        focus.progress = 0.;
+        focus.rejection = None;
     }
     let Ok((owner, player, body, health, feedback)) = players.single() else {
         return;
@@ -277,7 +283,7 @@ fn resolve_focus(
     let winner = search.take_best();
     focus.native_trigger = winner.and_then(|offer| offer.native_trigger);
     let target = winner.map(|offer| offer.rank.2);
-    let reset = target != focus.target || !input.use_held;
+    let reset = target != focus.target;
     if reset {
         focus.progress = 0.;
     }
@@ -692,7 +698,8 @@ pub(crate) fn interact(
         && selected.is_some_and(|(_, usable, _)| {
             matches!(usable.source.action, InteractionAction::Barrier { .. })
         });
-    let barrier_use_held = barriers.update_use(repairing, time.delta_secs());
+    let barrier_use_held =
+        barriers.update_use(repairing, input.continuing_use(), time.delta_secs());
     let Ok((
         player_entity,
         _,
@@ -710,10 +717,6 @@ pub(crate) fn interact(
         focus.cancel();
         return;
     };
-    if !input.use_held {
-        focus.latched = false;
-        focus.progress = 0.;
-    }
     if vitality.state() != LifeState::Standing {
         focus.cancel();
         focus.latched = input.use_held;
@@ -1123,6 +1126,7 @@ mod selection_tests {
 
         let mut app = crate::test_support::physics_app();
         app.init_resource::<InteractionSearch>()
+            .init_resource::<InteractionFocus>()
             .init_resource::<GameInput>()
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(16),
@@ -1177,6 +1181,51 @@ mod selection_tests {
         assert_eq!(winner.rank.2, a.min(b));
         assert_eq!(winner.native_trigger, Some(trigger));
         assert_eq!(search.take_best(), None);
+    }
+
+    #[test]
+    fn pressing_use_again_between_ticks_starts_a_fresh_hold_before_selection() {
+        use crate::input::{Action::Interact, Actions, finish_tick, scripted_tick};
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<InteractionSearch>();
+        world.init_resource::<InteractionFocus>();
+        world.init_resource::<GameInput>();
+        world.init_resource::<Actions>();
+        let first = world.spawn_empty().id();
+        let next = world.spawn_empty().id();
+        let select = |world: &mut World, target| {
+            world.run_system_once(begin_search).unwrap();
+            world
+                .resource::<InteractionSearch>()
+                .offer(target, 1., false);
+            world.run_system_once(resolve_focus).unwrap();
+            world.run_system_once(finish_tick).unwrap();
+        };
+        scripted_tick(&mut world, &[Interact], Vec2::ZERO);
+        select(&mut world, first);
+        for target in [first, next] {
+            {
+                let mut focus = world.resource_mut::<InteractionFocus>();
+                focus.latched = true;
+                focus.progress = 0.5;
+                focus.rejection = Some(InteractionRejection::Busy);
+            }
+            scripted_tick(&mut world, &[Interact], Vec2::ZERO);
+            select(&mut world, first);
+            assert!(world.resource::<InteractionFocus>().latched);
+            assert_eq!(world.resource::<InteractionFocus>().progress, 0.5);
+
+            scripted_tick(&mut world, &[], Vec2::ZERO);
+            scripted_tick(&mut world, &[Interact], Vec2::ZERO);
+            select(&mut world, target);
+            let focus = world.resource::<InteractionFocus>();
+            assert_eq!(focus.target, Some(target));
+            assert!(!focus.latched);
+            assert_eq!(focus.progress, 0.);
+            assert_eq!(focus.rejection, None);
+        }
     }
 
     #[test]

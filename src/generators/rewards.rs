@@ -551,7 +551,7 @@ fn collect(
     };
     for kind in KINDS {
         let rewards = rewards.get_mut(kind);
-        if !input.use_held {
+        if !input.continuing_use() {
             rewards.latched = false;
         }
         let Some(reward) = rewards.reward.filter(|e| Some(*e) == focus.target) else {

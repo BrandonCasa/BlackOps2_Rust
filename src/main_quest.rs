@@ -680,7 +680,7 @@ pub(crate) fn interact(
         Option<&crate::actions::HandReservation>,
     )>,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         state.latched = false;
     }
     if !quest.enabled {

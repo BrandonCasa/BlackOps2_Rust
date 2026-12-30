@@ -117,6 +117,7 @@ pub struct GameInput {
     pub weapon_slot: Option<usize>,
     pub melee: bool,
     pub reload: bool,
+    pub use_pressed: bool,
     pub use_held: bool,
     pub scoreboard: bool,
     pub grenade_held: bool,
@@ -129,6 +130,10 @@ pub struct GameInput {
 }
 
 impl GameInput {
+    pub(crate) fn continuing_use(&self) -> bool {
+        self.use_held && !self.use_pressed
+    }
+
     pub fn take_edges(&mut self) -> (bool, bool, bool, bool) {
         let result = (self.jump, self.fire, self.melee, self.reload);
         self.jump = false;
@@ -314,6 +319,7 @@ fn write_actions(actions: &mut Actions, input: &mut GameInput, dual: bool) {
     input.crouch = actions.active(Crouch);
     input.fire_held = actions.active(Fire);
     input.ads = !dual && actions.active(Aim);
+    input.use_pressed |= actions.state(Interact).pressed;
     input.use_held = actions.active(Interact);
     input.scoreboard = actions.active(Scoreboard);
     input.grenade_held = actions.active(Lethal);
@@ -335,7 +341,7 @@ fn write_actions(actions: &mut Actions, input: &mut GameInput, dual: bool) {
     }
 }
 
-#[cfg(feature = "dev-tools")]
+#[cfg(any(test, feature = "dev-tools"))]
 pub(crate) fn scripted_tick(world: &mut World, held: &[Action], look: Vec2) {
     let dual = world
         .query_filtered::<&crate::weapons::WeaponInventory, With<crate::player::Player>>()
@@ -373,6 +379,7 @@ pub(crate) fn resume_script(world: &mut World, saved: SuspendedActions) {
 }
 
 pub(crate) fn finish_tick(mut actions: ResMut<Actions>, mut input: ResMut<GameInput>) {
+    input.use_pressed = false;
     input.buildable = false;
     input.drone = false;
     input.staff_secondary = false;
@@ -533,6 +540,30 @@ fn only_the_game_window_controls_pause_and_cursor_lock() {
         NextState::Pending(GameState::Paused)
     ));
     assert!(app.world().get::<CursorOptions>(other).unwrap().visible);
+}
+
+#[test]
+fn a_use_tap_between_ticks_is_buffered_for_exactly_one_tick() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut actions = Actions::default();
+    let mut input = GameInput::default();
+    let key = *actions.settings.bindings[&Action::Interact]
+        .iter()
+        .next()
+        .unwrap();
+    actions.event(key, true);
+    actions.event(key, false);
+    write_actions(&mut actions, &mut input, false);
+    assert!(input.use_pressed && input.use_held);
+    assert!(!input.continuing_use());
+
+    let mut world = World::new();
+    world.insert_resource(actions);
+    world.insert_resource(input);
+    world.run_system_once(finish_tick).unwrap();
+    let input = world.resource::<GameInput>();
+    assert!(!input.use_pressed && !input.use_held);
 }
 
 #[test]

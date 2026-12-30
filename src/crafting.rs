@@ -485,7 +485,7 @@ pub(crate) fn interact(
     mut parts: ResMut<Parts>,
     mut focus: ResMut<InteractionFocus>,
 ) {
-    if !input.use_held && (crafting.latched || crafting.progress > 0.) {
+    if !input.continuing_use() && (crafting.latched || crafting.progress > 0.) {
         crafting.latched = false;
         crafting.progress = 0.;
     }
@@ -795,6 +795,71 @@ fn craft_audio(
     } else if let Some(sound) = crafting.sound {
         crafting.sound = None;
         commands.entity(sound).try_despawn();
+    }
+}
+
+#[test]
+fn pressing_use_again_between_ticks_restarts_the_bench_hold() {
+    use crate::input::{Action::Interact, Actions, finish_tick, scripted_tick};
+    use crate::life::PlayerLethalPolicy;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    let mut game = crate::test_support::GAME.clone();
+    game.environment = crate::origins::read(std::path::Path::new(
+        "gameplay/origins/crafting_benches.json",
+    ));
+    let index = game
+        .environment
+        .crafting_benches
+        .iter()
+        .position(|bench| bench.equipname == SHIELD)
+        .unwrap();
+    let bench = world
+        .spawn((CraftTarget::Bench(index, SHIELD), Transform::IDENTITY))
+        .id();
+    world.insert_resource(game);
+    world.init_resource::<InteractionFocus>();
+    world.resource_mut::<InteractionFocus>().target = Some(bench);
+    world.init_resource::<crate::input::ControlSettings>();
+    world.init_resource::<GameInput>();
+    world.init_resource::<Actions>();
+    world.init_resource::<Crafting>();
+    world.init_resource::<crate::buildables::BuildableState>();
+    world.init_resource::<crate::staff_upgrades::StaffUpgrades>();
+    let mut parts = Parts::default();
+    for id in requirements(SHIELD) {
+        parts
+            .pieces
+            .insert(id.into(), PartState::Owned { player: 0 });
+    }
+    world.insert_resource(parts);
+    let grenade = crate::test_support::weapon("weapon.frag_grenade_zm");
+    world.spawn((
+        crate::test_support::standing_player(1.8, 1.6),
+        Transform::IDENTITY,
+        Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
+        WeaponInventory::default(),
+        BuildableInventory::default(),
+        crate::equipment::GrenadeInventory::new(
+            grenade.id.clone(),
+            grenade.throwable.as_ref().unwrap(),
+        ),
+        crate::equipment::TacticalInventory::default(),
+        crate::mines::MineInventory::default(),
+    ));
+    let mut time = Time::<Fixed>::from_hz(60.);
+    time.advance_by(time.timestep());
+    let dt = time.delta_secs();
+    world.insert_resource(time);
+    for (release, expected) in [(false, dt), (false, dt * 2.), (true, dt)] {
+        if release {
+            scripted_tick(&mut world, &[], Vec2::ZERO);
+        }
+        scripted_tick(&mut world, &[Interact], Vec2::ZERO);
+        world.run_system_once(interact).unwrap();
+        assert_eq!(world.resource::<InteractionFocus>().progress, expected);
+        world.run_system_once(finish_tick).unwrap();
     }
 }
 

@@ -752,7 +752,7 @@ pub(crate) fn collect_shield(
         &mut BuildableInventory,
     )>,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         state.use_latched = false;
     }
     let Ok((_, _, _, health, mut equipment)) = players.single_mut() else {

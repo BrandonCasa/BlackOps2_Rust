@@ -621,7 +621,7 @@ fn interact(
     if latch.0 != Some(owner) {
         *latch = (Some(owner), false);
     }
-    if !input.use_held {
+    if !input.continuing_use() {
         latch.1 = false;
     }
     if health.state() != LifeState::Standing {

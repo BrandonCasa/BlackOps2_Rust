@@ -1162,7 +1162,7 @@ pub(crate) fn interact(
     mut focus: ResMut<InteractionFocus>,
     mut session: ResMut<Session>,
 ) {
-    if !input.use_held {
+    if stations.latched && !input.continuing_use() {
         stations.latched = false;
     }
     let Ok((player_entity, _, _, vitality, mut inventory, mut tactical, grenades, mines, drinking)) =

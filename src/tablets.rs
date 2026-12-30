@@ -376,7 +376,7 @@ pub(crate) fn interact(
         Option<&crate::actions::HandReservation>,
     )>,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         latch.held = false;
     }
     let Ok((owner, _, _, health, inventory, mut tablet, mut tactical, drinking, reservation)) =

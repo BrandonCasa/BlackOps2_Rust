@@ -310,7 +310,7 @@ pub(crate) fn relay(
         Option<&crate::actions::HandReservation>,
     )>,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         puzzles.latched = false;
     }
     let Ok((owner, _, _, health, inventory, drinking, reservation)) = players.single() else {

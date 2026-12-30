@@ -250,8 +250,8 @@ impl Barriers {
     pub(crate) fn attack_spot(&self, id: &ContentId, slot: usize) -> Option<Vec3> {
         self.windows.get(id)?.attack_spots.get(slot).copied()
     }
-    pub fn update_use(&mut self, held: bool, delta: f32) -> bool {
-        if !held {
+    pub fn update_use(&mut self, held: bool, continuing: bool, delta: f32) -> bool {
+        if !held || !continuing {
             self.use_ticks = 0;
         }
         let polls = crate::gameplay::clock::advance(&mut self.use_poll, delta, 0.05);
@@ -1044,13 +1044,29 @@ fn releasing_repair_between_polls_requires_a_fresh_hold() {
         let mut barriers = Barriers::default();
         for _ in 0..2 {
             for _ in 0..6 {
-                assert!(!barriers.update_use(true, 0.05));
+                assert!(!barriers.update_use(true, true, 0.05));
             }
-            assert!(barriers.update_use(true, 0.05));
-            assert!(!barriers.update_use(false, release));
+            assert!(barriers.update_use(true, true, 0.05));
+            assert!(!barriers.update_use(false, false, release));
             assert_eq!(barriers.use_progress(), 0.);
         }
     }
+}
+
+#[test]
+fn pressing_repair_again_restarts_the_hold_without_restarting_the_poll_clock() {
+    let mut barriers = Barriers::default();
+    for _ in 0..6 {
+        assert!(!barriers.update_use(true, true, 0.05));
+    }
+    assert!(!barriers.update_use(true, true, 0.04));
+    // The new press crosses the existing poll boundary and earns its first tick.
+    assert!(!barriers.update_use(true, false, 0.02));
+    assert_eq!(barriers.use_progress(), 0.);
+    for _ in 0..5 {
+        assert!(!barriers.update_use(true, true, 0.05));
+    }
+    assert!(barriers.update_use(true, true, 0.05));
 }
 
 #[test]

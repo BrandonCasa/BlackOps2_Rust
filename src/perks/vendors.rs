@@ -770,7 +770,7 @@ pub(crate) fn interact(
         With<Player>,
     >,
 ) {
-    if !input.use_held && state.latched {
+    if !input.continuing_use() && state.latched {
         state.latched = false;
     }
     let Ok((owner, _, _, health, perks, mut inventory, drinking, tactical, grenades, mines)) =

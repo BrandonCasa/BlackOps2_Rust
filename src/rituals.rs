@@ -377,7 +377,7 @@ pub(crate) fn claim(
         With<Player>,
     >,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         rituals.latched = false;
     }
     let Ok((owner, player, pose, health, mut inventory, perks, mut fists, drinking, reserved)) =

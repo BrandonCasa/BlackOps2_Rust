@@ -970,7 +970,7 @@ pub(crate) fn interact(
         Option<&crate::actions::HandReservation>,
     )>,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         state.latched = false;
     }
     let Ok((_, _, _, health, mut inventory, drinking, reservation)) = players.single_mut() else {

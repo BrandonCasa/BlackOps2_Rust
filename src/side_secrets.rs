@@ -381,7 +381,7 @@ fn interact(
     >,
     players: Query<(Entity, &Player, &Transform, &crate::life::Vitality)>,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         state.latched = false;
     }
     let Ok((owner, _, _, health)) = players.single() else {

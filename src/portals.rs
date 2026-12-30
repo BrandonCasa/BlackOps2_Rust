@@ -382,7 +382,7 @@ pub(crate) fn interact(
         With<Player>,
     >,
 ) {
-    if !input.use_held {
+    if !input.continuing_use() {
         portals.latched = false;
     }
     let Ok((owner, _, _, health, inventory, mobility, drinking)) = players.single_mut() else {
