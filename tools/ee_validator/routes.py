@@ -474,6 +474,38 @@ def board_tank(client):
     return capture(client, name)
 
 
+def walk_lightning_bank(client, point):
+    def clear_of_thor(state):
+        walking = state["robots"]["passes"][1]
+        if not walking or walking["delay"] > 0:
+            return True
+        # The right foot can descend during the turns leading to the staff.
+        # Leave room for its five-metre half-width and the player's hull.
+        return all(foot["robot"] != 1 or foot["side"] != 1 or
+                   min(math.dist(foot["position"], end) for end in (point, state["player"]["feet"])) > 6
+                   for foot in state["robot_feet"])
+
+    for attempt in range(5):
+        if point[0] >= 49:
+            client.wait(clear_of_thor, seconds=40)
+        try:
+            walk_to(client, point, tolerance=0.25, seconds=15)
+            return
+        except ValidationFailure as error:
+            if attempt == 4 or not str(error).startswith("Walking route is blocked"):
+                raise
+            state = client.state()
+            if point[0] >= 49 and not clear_of_thor(state):
+                continue
+            feet = state["player"]["feet"]
+            blocker = min((e for e in state["enemies"] if e["life"] == "ActorAlive"
+                           and e["visible"] and e["emerged"] and distance(feet, e["position"]) < 2),
+                          key=lambda e: math.dist(feet, e["position"]), default=None)
+            if blocker is None:
+                raise
+            shoot_at(client, blocker["entity"], shots=4, label="Clear the narrow bank")
+
+
 def first_lightning_part(client):
     results = {}
     state = client.state()
@@ -536,26 +568,7 @@ def first_lightning_part(client):
                   [49,-3.71,-84], [52,-3.53,-84], [52,-3.49,-83.5],
                   [52.5,-3.4,-83.5], [52.5,-3.4,-83], [53,-3.38,-83],
                   [53,-3.54,-82.5], [57,-3.56,-82.5], [57.2,-3.4,-76.949554]):
-        if point == [49,-3.71,-84]:
-            # Thor's right foot covers the final bend.
-            client.wait(lambda s: not s["robots"]["passes"][1] or all(
-                f["robot"] != 1 or f["side"] != 1 or not 20 < f["position"][0] < 68
-                for f in s["robot_feet"]), seconds=40)
-        for attempt in range(5):
-            try:
-                walk_to(client, point, tolerance=0.25, seconds=15)
-                break
-            except ValidationFailure as error:
-                if attempt == 4 or not str(error).startswith("Walking route is blocked"):
-                    raise
-                state = client.state()
-                feet = state["player"]["feet"]
-                blocker = min((e for e in state["enemies"] if e["life"] == "ActorAlive"
-                               and e["visible"] and e["emerged"] and distance(feet, e["position"]) < 2),
-                              key=lambda e: math.dist(feet, e["position"]), default=None)
-                if blocker is None:
-                    raise
-                shoot_at(client, blocker["entity"], shots=4, label="Clear the narrow bank")
+        walk_lightning_bank(client, point)
     part = "part.elemental_staff_lightning.upper_staff"
     target = target_of(client.state(), "craft_part", part)
     client.input(120, aim=target["position"], label="Inspect the lightning part before pickup")
