@@ -25,10 +25,10 @@ sys.path.insert(0, str(args.tool.resolve() / "scripts"))
 from cod.animations import load_clips
 from cod.viewmodel import parse_infostring, role_clips, hidden_bones, definition as weapon_definition
 from cod.gltf import read_glb, write_glb
-from cod.actors import clip_entry, _write_json, write_clip_glb
+from cod.actors import clip_entry, _write_json
 from cod.characters import skeleton_spec
 from cod.t6.actors import read_asd
-from native_animation_inputs import correct_translations
+from native_animation_inputs import actor_rig, clip_data
 import map_actors
 
 sources = [*args.base, args.oat, *args.overlay]
@@ -131,6 +131,7 @@ def export_clips(original, names, scene=None):
         shutil.copyfile(original, destination)
     record = model_report.setdefault(scene, {"model":original.stem.removesuffix("_lod0"), "scene":scene, "tracks":{}})
     tracks = []
+    rig = None
     for name in sorted(set(names)):
         if name not in clips:
             raise ValueError(f"Required source animation {name} for {scene} is missing")
@@ -144,11 +145,10 @@ def export_clips(original, names, scene=None):
             relative = Path("animations") / identity / (name + ".glb")
             output = args.out / relative
             if relative not in written_clips:
-                output.parent.mkdir(parents=True, exist_ok=True)
-                problems = write_clip_glb(str(output), [spec], {name:clip})
-                document, binary = read_glb(str(output))
-                binary = bytearray(binary)
-                correct_translations(document, binary, model, clip.asset_type)
+                if rig is None:
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    rig = actor_rig([spec])
+                document, binary, problems = clip_data(rig, {name: clip}, model)
                 write_glb(str(output), document, binary)
                 if problems:
                     report.setdefault("clip_warnings", []).append({"clip":name,"scene":scene,"problems":problems})

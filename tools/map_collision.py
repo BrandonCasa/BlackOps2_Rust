@@ -7,15 +7,18 @@ from scripts.cod.files import read_json
 from scripts.cod.volumes import require_axial_faces
 
 
-def export_collision(zone, work, assets, backend):
-    for folder, kind in (("gw", "gfxworld"), ("ents", "mapents"), ("clip", "clipmap")):
+def export_collision(zone, work, assets, backend, manifest=None):
+    level = Path("maps/mp") / (zone.stem + ".d3dbsp")
+    manifest_path = None
+    if manifest is None:
+        backend.dump(str(zone), str(work / "gw"), "gfxworld")
+        manifest_path = work / "gw" / level.with_suffix(".d3dbsp.gfxworld.json")
+        manifest = read_json(str(manifest_path))
+    for folder, kind in (("ents", "mapents"), ("clip", "clipmap")):
         backend.dump(str(zone), str(work / folder), kind)
 
-    level = Path("maps/mp") / (zone.stem + ".d3dbsp")
-    manifest_path = work / "gw" / level.with_suffix(".d3dbsp.gfxworld.json")
     ents = work / "ents" / level.with_suffix(".d3dbsp.ents")
     clip_path = work / "clip" / level.with_suffix(".d3dbsp.clipmap.json")
-    manifest = read_json(str(manifest_path))
     clip = read_json(str(clip_path))
     facts = gameobjects.facts_from_ents(zone.stem, str(ents), manifest["_game"])
     placements = brushmodels.preflight(manifest, clip, ents.is_file(), str(ents), facts)
@@ -27,5 +30,6 @@ def export_collision(zone, work, assets, backend):
             if placement["classname"] == "script_brushmodel":
                 placement["dynamic_path"] = True
     collision.export_collision(str(clip_path), str(assets / "collision.glb"), placements)
-    shutil.copyfile(clip_path, assets / "clipmap.json")
+    if not zone.stem.startswith("mp_"):
+        shutil.copyfile(clip_path, assets / "clipmap.json")
     return manifest_path, manifest, clip, str(ents), placements

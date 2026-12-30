@@ -6,6 +6,7 @@ import math
 import shutil
 import struct
 from array import array
+from functools import lru_cache
 from pathlib import Path
 
 from map_gameplay import INCH, at, rotation, save, xyz, yaw
@@ -23,12 +24,17 @@ def loading_zone(name):
     return "code_post_gfx_mp" if dlc is None else f"dlc{dlc}_load_mp"
 
 
-def layers(zone, current):
+@lru_cache(maxsize=1)
+def shared_layers(folder):
+    """Retain the four read-only shared zones across maps in one worker."""
     from scripts.cod import backends
 
-    for name in SHARED:
-        source = str(zone.with_name(name + ".ff"))
-        yield backends.for_fastfile(source).walk(source)
+    paths = (str(folder / (name + ".ff")) for name in SHARED)
+    return tuple(backends.for_fastfile(path).walk(path) for path in paths)
+
+
+def layers(zone, current):
+    yield from shared_layers(zone.parent)
     yield current
 
 
@@ -202,13 +208,31 @@ def write_collision(glb, destination, rows):
     return restrictions, flags
 
 
-def preview(zone, output, work):
+def preview(zone, output):
     from PIL import Image
+    from native_images import native_lzo
     from scripts.cod import backends
+    from scripts.cod.iw6.images import dds
+    from scripts.cod.t6 import ipak
+    from scripts.cod.t6.dumpers import loadscreen
 
-    source = str(zone.with_name(loading_zone(zone.stem) + ".ff"))
-    backends.for_fastfile(source).dump(source, str(work), "loadscreen")
-    with Image.open(work / "images" / f"loadscreen_{zone.stem}.dds") as image:
+    # The stock loading zone contains screens for all base maps. Decode only
+    # this map's image, using the same material binding as loadscreen.write.
+    name = loading_zone(zone.stem)
+    if name == SHARED[0]:
+        walk = shared_layers(zone.parent)[0]
+    else:
+        source = str(zone.with_name(name + ".ff"))
+        walk = backends.for_fastfile(source).walk(source)
+    target = dict(loadscreen.pictures(walk)).get(f"loadscreen_{zone.stem}")
+    images = {a.name: a for a in walk.by_type("image") if not a.name.startswith(",")}
+    if target not in images:
+        raise ValueError(f"{zone.stem}: missing loading screen image in {name}")
+    with native_lzo(ipak):
+        pixels = loadscreen.pixels(images[target].record, ipak.Packs(zone.parent))
+    if isinstance(pixels, str):
+        raise ValueError(f"{zone.stem}: cannot load {target}: {pixels}")
+    with Image.open(io.BytesIO(dds(*pixels))) as image:
         image.resize((1280, 720), Image.Resampling.LANCZOS).save(output / "preview.png")
 
 
@@ -229,12 +253,12 @@ def minimap(rows, path=None, output=None):
     return [[fn(axis) for axis in zip(*points)] for fn in (min, max)]
 
 
-def gameplay(zone, assets, backend, *, dedicated=False):
+def gameplay(zone, assets, backend, *, dedicated=False, world=None):
     from map_collision import export_collision
     from scripts.cod.entities import parse_ents
 
     work = assets.parent / "collision-work"
-    _, manifest, clip, ents, placements = export_collision(zone, work, assets, backend)
+    _, manifest, clip, ents, placements = export_collision(zone, work, assets, backend, world)
     rows = parse_ents(ents)
     models = clip["cmodels"]
     game = match_data(zone.stem, rows, models)
@@ -247,11 +271,10 @@ def gameplay(zone, assets, backend, *, dedicated=False):
         game["minimap"] = minimap(rows)
     else:
         save(assets / "environment.json", environment(rows, placements, models, manifest["models"]))
-        preview(zone, assets, work / "loading")
+        preview(zone, assets)
         save(assets / "entities.json", {"entities": rows})
     save(assets / "match.json", game)
     (assets / "collision.glb").unlink()
-    (assets / "clipmap.json").unlink()
     print(f"{zone.stem}: {len(game['spawns'])} spawns, {len(game['objectives'])} objectives", flush=True)
     return list(prop_placements(rows, clip)), clip["staticModels"]
 
@@ -275,10 +298,8 @@ def textures(zone, assets, reports, walks, world, materials, required):
     wanted.update(p["attenuationImage"] for p in world["lightDefinitions"].values())
     wanted.update(t.get("image") for name in required for t in materials[name]["textures"])
     wanted.discard(None)
-    images, sources, unavailable = _sources(walks, names=wanted)
-    missing = wanted - {image["name"] for image in images}
-    if missing:
-        raise ValueError(f"{zone.stem}: missing map textures {sorted(missing)}: {unavailable}")
+    images, sources, unavailable = _sources(walks, names=wanted, stream=True)
+    missing = wanted.copy()
     out = assets / "images"
     out.mkdir(exist_ok=True)
     library = Ktx(CATALOG.parents[2] / "target/tools/ktx/sdk/bin/ktx.dll")
@@ -291,6 +312,9 @@ def textures(zone, assets, reports, walks, world, materials, required):
             save(assets / "match.json", game)
         stem = zone.stem + "_lut_win" if image["name"] == lut else image["name"].replace("*", "_")
         total += repack(library, image["dds"], out / (stem + ".ktx2"))
-    save(reports / "native-images.json", dict(source_zones=sources, textures=len(images), lut=lut,
+        missing.remove(image["name"])
+    if missing:
+        raise ValueError(f"{zone.stem}: missing map textures {sorted(missing)}: {unavailable}")
+    save(reports / "native-images.json", dict(source_zones=sources, textures=len(wanted), lut=lut,
                                                verified_payload_bytes=total))
-    print(f"{zone.stem}: verified {len(images)} textures, {total} payload bytes", flush=True)
+    print(f"{zone.stem}: verified {len(wanted)} textures, {total} payload bytes", flush=True)

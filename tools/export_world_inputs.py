@@ -19,15 +19,33 @@ backend = backends.for_fastfile(str(zone))
 walk = backend.walk(str(zone))
 walk.check()
 multiplayer = zone.stem.startswith("mp_")
+asset, = walk.by_type("gfxworld")
+world = asset.record
+surfaces, vertices, indices = gfxworld.convert(world)
+data = gfxworld.manifest(asset, surfaces, world["draw.vertexCount"])
+# Keep gfxworld.write's count checks when feeding the same manifest directly
+# to multiplayer collision, without a second vertex conversion and disk dump.
+if len(surfaces) != data["surfaceCount"] or len(data["models"]) != data["modelCount"]:
+    raise ValueError(f"{asset.name}: inconsistent surface or brush model count")
+if len(indices) != 2 * data["indexCount"] or len(data["staticModels"]) != data["staticModelCount"]:
+    raise ValueError(f"{asset.name}: inconsistent index or static model count")
+for key, packed in (("vertexFile", vertices), ("indexFile", indices)):
+    destination = assets / data[key]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(packed)
+del vertices, indices, packed
+
 if multiplayer:
     import mp_maps
     import mp_props
-    props, static_collision = mp_maps.gameplay(zone, assets, backend)
+    props, static_collision = mp_maps.gameplay(zone, assets, backend, world=data)
 elif zone.stem != "zm_tomb":
     from map_navigation import write_endpoints
     write_endpoints(walk, assets)
 if not multiplayer:
     material.write(walk, str(assets))
+
+
 def stage_ordinary_visions(walks):
     required = {f"vision/{zone.stem}.vision"}
     if zone.stem == "zm_tomb":
@@ -55,16 +73,6 @@ def stage_ordinary_visions(walks):
 if multiplayer:
     layers = list(stage_ordinary_visions(mp_maps.layers(zone, walk)))
     mp_props.export(assets, layers, props, static_collision)
-else:
-    image_report = stage_source_images(stage_ordinary_visions(source_walks(zone, walk)), assets)
-    image_report_path = reports / "native-images.json"
-    image_report_path.parent.mkdir(parents=True, exist_ok=True)
-    image_report_path.write_text(json.dumps(image_report, indent=2) + "\n", encoding="utf-8")
-    print("Restored source images:", image_report["counts"], flush=True)
-asset, = walk.by_type("gfxworld")
-world = asset.record
-surfaces, vertices, indices = gfxworld.convert(world)
-data = gfxworld.manifest(asset, surfaces, world["draw.vertexCount"])
 sky_model = world["skyBoxModel"]
 assert sky_model, f"{zone.stem} GfxWorld has no authored sky model"
 data["sky"] = {"model": sky_model}
@@ -79,8 +87,6 @@ for stream in (0, 1):
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(packed)
     data[f"vertexDataFile{stream}"] = name
-(assets / data["vertexFile"]).write_bytes(vertices)
-(assets / data["indexFile"]).write_bytes(indices)
 
 # Material alone does not identify a draw binding.
 for surface_index, (output, source) in enumerate(zip(data["surfaces"], world["dpvs.surfaces"], strict=True)):
@@ -333,16 +339,10 @@ if multiplayer:
     dynamic_names.update(prop["model"] for prop in props)
 
 
-def model_sources():
-    for source_zone in zones_for(zone):
-        source_path = zone.with_name(source_zone + ".ff")
-        source_walk = walk if source_path == zone else backends.for_fastfile(str(source_path)).walk(str(source_path))
-        source_walk.check()
-        yield source_walk
-
-
 mp_surfaces = {surface['material'].lstrip(',') for surface in data['surfaces']} if multiplayer else set()
-for source_walk in layers if multiplayer else model_sources():
+
+
+def export_zone_inputs(source_walk):
     for model_asset in source_walk.by_type("xmodel"):
         if model_asset.name in requested_models and model_asset.name not in data["modelGeometry"]:
             export_static_model(model_asset)
@@ -382,6 +382,27 @@ for source_walk in layers if multiplayer else model_sources():
             "mmsAspect": record["mmsAspect"],
             "mmsMaxDist": record["mmsMaxDist"],
         }
+
+
+if multiplayer:
+    for source_walk in layers:
+        export_zone_inputs(source_walk)
+else:
+    def image_sources():
+        # The image order is the model order plus an optional DLC loading zone.
+        # Consume both in one pass without retaining all of TranZit's districts.
+        model_zones = set(zones_for(zone))
+        for source_walk in stage_ordinary_visions(source_walks(zone, walk)):
+            if Path(source_walk.path).stem in model_zones:
+                export_zone_inputs(source_walk)
+            yield source_walk
+
+    image_report = stage_source_images(image_sources(), assets)
+    image_report_path = reports / "native-images.json"
+    image_report_path.parent.mkdir(parents=True, exist_ok=True)
+    image_report_path.write_text(json.dumps(image_report, indent=2) + "\n", encoding="utf-8")
+    print("Restored source images:", image_report["counts"], flush=True)
+
 assert set(data["modelGeometry"]) == requested_models, (
     f"Missing original static model streams: {sorted(requested_models - data['modelGeometry'].keys())}"
 )

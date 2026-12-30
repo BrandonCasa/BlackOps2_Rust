@@ -3,6 +3,7 @@
 param(
     [string]$GameDir,
     [string[]]$Map = @('origins'),
+    [ValidateRange(1, 32)][int]$Jobs,
     [switch]$SkipOat,
     [switch]$GameplayOnly
 )
@@ -126,16 +127,6 @@ function Install-Archive($Name, $Url, $Hash, $Destination, $EntryPoint) {
     Set-Content -LiteralPath $marker -Value $Hash
 }
 
-function Invoke-Exporter($Name, [string[]]$Arguments) {
-    Write-Host "Running $Name"
-    $log = Join-Path $reports "$Name.log"
-    & $python -E -s -u (Join-Path $PSScriptRoot "$Name.py") @Arguments *> $log
-    if ($LASTEXITCODE -ne 0) {
-        Get-Content -LiteralPath $log -Tail 12 | Out-Host
-        throw "$Name failed. See $log"
-    }
-}
-
 Write-Host 'Setting up local export tools'
 $revision = '088dac3bdee0e6e653871f877ad8ee4326d314a4'
 $external = Join-Path $tools "open-fastfile-$revision"
@@ -144,15 +135,26 @@ Install-Archive "open-fastfile-$revision.zip" "https://github.com/eithan1231/ope
 Install-Archive 'python-3.13.9.zip' 'https://api.nuget.org/v3-flatcontainer/python/3.13.9/python.3.13.9.nupkg' `
     'EA7541C98F77B6F344460B88DB6E677573069979BCBF0BA18747CC2C125ABA25' "$tools/python-3.13.9" 'tools/python.exe'
 $python = Join-Path $tools 'python-3.13.9/tools/python.exe'
-$dependencies = Join-Path $tools "python-3.13.9/$revision.ready"
+$dependencies = Join-Path $tools "python-3.13.9/$revision-lzo-1.17.ready"
 if (!(Test-Path -LiteralPath $dependencies)) {
-    & $python -I -m pip install --disable-pip-version-check --no-input --cache-dir "$tools/pip-cache" --only-binary=:all: 'Pillow==11.3.0' 'capstone==5.0.9'
+    & $python -I -m pip install --disable-pip-version-check --no-input --cache-dir "$tools/pip-cache" --only-binary=:all: 'Pillow==11.3.0' 'capstone==5.0.9' 'python-lzo==1.17'
     if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
     New-Item -ItemType File -Path $dependencies | Out-Null
 }
+if (!$Jobs) {
+    # Each active world can hold a full zone walk, geometry and texture data.
+    $memoryJobs = [math]::Max(1, [math]::Floor([GC]::GetGCMemoryInfo().TotalAvailableMemoryBytes / 4GB))
+    $Jobs = [math]::Min([Environment]::ProcessorCount, [int][math]::Min(8, $memoryJobs))
+}
 if ($GameplayOnly) {
-    $arguments = @('--tool', $external, '--zone', $zone, '--assets', "$runtime/levels", '--reports', $reports, '--maps')
-    Invoke-Exporter mp_dedicated ($arguments + $multiplayer.id)
+    $arguments = @('--tool', $external, '--zone', $zone, '--assets', "$runtime/levels", '--reports', $reports, '--jobs', $Jobs, '--maps')
+    $arguments += $multiplayer.id
+    $log = Join-Path $reports 'mp_dedicated.log'
+    & $python -E -s -u "$PSScriptRoot/mp_dedicated.py" @arguments *> $log
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content -LiteralPath $log -Tail 12 | Out-Host
+        throw "Multiplayer server export failed. See $log"
+    }
     Write-Host "Verified $($multiplayer.Count) multiplayer server levels. See $reports/mp_dedicated.log"
     return
 }
@@ -160,12 +162,11 @@ Install-Archive 'mpv-0.42.0.zip' 'https://github.com/mpv-player/mpv/releases/dow
     'C7D4FF6A67DD33659F71D81EFA56335FEA2213C7522FD67235F3ABF0D9EA1DBD' "$tools/mpv" 'mpv.exe'
 Install-Archive 'oat-v0.33.0.zip' 'https://github.com/Laupetin/OpenAssetTools/releases/download/v0.33.0/oat-windows.zip' `
     '4BF366CEC03558A4B0F20BC8F197A51F4B9DAD0AA3EDC52B0E40FEF2DD95A4F5' "$tools/oat" 'Unlinker.exe'
-$unlinker = Join-Path $tools 'oat/Unlinker.exe'
 $node = Join-Path $tools 'node-v22.21.1-win-x64'
 Install-Archive 'node-v22.21.1.zip' 'https://nodejs.org/dist/v22.21.1/node-v22.21.1-win-x64.zip' `
     '3C624E9FBE07E3217552EC52A0F84E2BDC2E6FFA7348F3FDFB9FBF8F42E23FCF' $tools 'node-v22.21.1-win-x64/node.exe'
 $gltfTools = Join-Path $tools 'gltf-transform'
-$gltfCli = Join-Path $gltfTools 'node_modules/.bin/gltf-transform.cmd'
+$gltfCli = Join-Path $gltfTools 'node_modules/@gltf-transform/cli/bin/cli.js'
 if (!(Test-Path -LiteralPath $gltfCli)) {
     & "$node/node.exe" "$node/node_modules/npm/bin/npm-cli.js" install --prefix $gltfTools --cache "$tools/npm-cache" --no-audit --no-fund '@gltf-transform/cli@4.5.0' *> "$reports/gltf-transform-install.log"
     if ($LASTEXITCODE -ne 0) { throw "glTF-Transform installation failed. See $reports/gltf-transform-install.log" }
@@ -181,148 +182,10 @@ if (!(Test-Path -LiteralPath $ktx)) {
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $ktx)) { throw 'KTX SDK extraction failed.' }
 }
 
-$library = $runtime
-$reportRoot = $reports
-$extracted = Join-Path $target 'extracted'
-$oat = Join-Path $extracted 'oat'
-$exported = @{}
-foreach ($key in $selected) {
-    $name = $definitions[$key].Zone
-    $zoneFile = Join-Path $zone "$name.ff"
-    $runtime = $library
-    $reports = $reportRoot
-    if ($key -ne 'origins') {
-        $runtime = Join-Path $library "levels/$key"
-        $reports = Join-Path $reportRoot $key
-        New-Item -ItemType Directory -Path $reports -Force | Out-Null
-    }
-    $zones = @($shared) + $name
-    if ($key -eq 'tranzit') {
-        $zones += @(Get-ChildItem -LiteralPath $zone -Filter 'zm_transit_gump_*.ff' -File |
-            Where-Object BaseName -NotMatch '_prealloc_' | Sort-Object BaseName | ForEach-Object BaseName)
-    }
-    if ($key -in 'tranzit','buried') { $zones += "so_zclassic_$name" }
-    $zones += "$($name)_patch"
-
-    # Build in an empty directory so a previous export cannot hide missing dependencies.
-    $stage = Join-Path $extracted ([IO.Path]::GetRandomFileName())
-    $assets = Join-Path $stage 'assets'
-    $oldPath = $env:PATH
-    try {
-        $env:PATH = "$node;$oldPath"
-        New-Item -ItemType Directory -Path $assets -Force | Out-Null
-        if ($key -eq 'origins') { Copy-GameplayAssets $assets }
-        if (!$SkipOat) {
-            Write-Host 'Extracting models, animations, FX and shaders'
-            $oatLog = Join-Path $reports 'oat-assets.log'
-            $files = $zones | Where-Object { !$exported[$_] } | ForEach-Object { Join-Path $zone "$_.ff" }
-            # The native readers below own the complete mip chains and cross-bank audio.
-            & $unlinker --no-color --load "$zone/code_post_gfx_zm.ff" --exclude-assets image,soundbank --model-format GLB --image-format DDS --output-folder "$oat/?zone?" --search-path $zone @files *> $oatLog
-            if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $oatLog -Pattern 'Finished with .* 0 errors') -or
-                (Select-String -LiteralPath $oatLog -Pattern '^ERROR:')) { throw "OAT extraction failed. See $oatLog" }
-        }
-        if ($key -eq 'tranzit' -and !$SkipOat -and !$exported.zm_highrise -and !$exported.zm_buried) {
-            # The patch names an empty dual M1911 holster clip shipped in both DLCs.
-            $source = 'zm_highrise', 'zm_buried' | Where-Object { Test-Path -LiteralPath "$zone/$_.ff" } | Select-Object -First 1
-            if ($source) {
-                & $unlinker --no-color --include-assets xanim --output-folder "$oat/?zone?" --search-path $zone "$zone/$source.ff" *> "$reports/oat-holster.log"
-                if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$oat/$source/xanim/viewmodel_m1911_dw_putaway_empty")) {
-                    throw "Could not resolve the patched M1911 animation. See $reports/oat-holster.log"
-                }
-            }
-        }
-        foreach ($file in $zones) {
-            $exported[$file] = $true
-            $models = Join-Path $oat "$file/model_export"
-            if (Test-Path -LiteralPath $models) {
-                Copy-Item -LiteralPath $models -Destination $assets -Recurse -Force
-            }
-        }
-        if ($key -eq 'origins') {
-            New-Item -ItemType Directory -Path "$assets/cinematics" | Out-Null
-            foreach ($movie in 'zm_tomb_load', 'zm_tomb_ee') {
-                Copy-Item -LiteralPath "$steam/video/$movie.webm" -Destination "$assets/cinematics"
-            }
-            Invoke-Exporter export_audio @('--tool', $external, '--game', $steam, '--out', $assets)
-        } else {
-            Invoke-Exporter map_fx @('--zone', $zoneFile, '--tool', $external, '--assets', $assets, '--oat', $oat, '--reports', $reports)
-        }
-        Invoke-Exporter export_world_inputs @($assets, $external, $zoneFile, $reports)
-
-        Invoke-Exporter export_world @($assets, $external, $zoneFile)
-        & $gltfCli dequantize "$assets/collision.glb" "$assets/collision-bevy.glb" --pattern '_SURFACE' *> "$reports/collision-bevy.log"
-        if ($LASTEXITCODE -ne 0) { throw "Collision conversion failed. See $reports/collision-bevy.log" }
-
-        $animationArgs = @('--zone', $zoneFile, '--base', "$oat/common_zm", '--oat', "$oat/$name",
-            '--overlay', "$oat/patch_zm", '--tool', $external, '--out', $assets, '--report', "$reports/full-animation-coverage.json")
-        if ($key -in 'tranzit','buried') { $animationArgs += '--overlay', "$oat/so_zclassic_$name" }
-        $animationArgs += '--overlay', "$oat/$($name)_patch"
-        if ($key -eq 'origins') { $animationArgs += '--game-definition', "$assets/game.json" }
-        Invoke-Exporter export_animations $animationArgs
-        if ($key -ne 'origins') {
-            Invoke-Exporter map_gameplay @('--map', $key, '--assets', $assets)
-            Invoke-Exporter map_audio @('--zone', $zoneFile, '--tool', $external, '--game', $steam, '--assets', $assets, '--reports', $reports, '--oat', $oat)
-        }
-        Invoke-Exporter strip_native_rig_materials @('--assets', $assets, '--report', "$reports/native-rig-material-removal.json")
-        Invoke-Exporter repack_ktx2 @('--assets', $assets, '--library', $ktx, '--report', "$reports/ktx2-repack.json")
-        Invoke-Exporter export_fx @('--assets', $assets, '--oat', $oat, '--reports', $reports)
-        Invoke-Exporter verify_assets @('--assets', $assets, '--reports', $reports, '--mpv', "$tools/mpv/mpv.exe")
-
-        if (Test-Path -LiteralPath $runtime) {
-            # Keep unrelated files in an existing asset root.
-            Get-ChildItem -LiteralPath $assets | Copy-Item -Destination $runtime -Recurse -Force
-        } else {
-            New-Item -ItemType Directory -Path (Split-Path $runtime -Parent) -Force | Out-Null
-            Move-Item -LiteralPath $assets -Destination $runtime
-        }
-        Write-Host "Verified $key assets staged in $runtime. See $reports/asset-coverage.json"
-    } finally {
-        $env:PATH = $oldPath
-        if (Test-Path -LiteralPath $stage) {
-            $resolved = (Resolve-Path -LiteralPath $stage).Path
-            if ((Split-Path $resolved -Parent) -ne $extracted) { throw "Unexpected staging path $resolved" }
-            Remove-Item -LiteralPath $resolved -Recurse -Force
-        }
-    }
-}
-
-if ($multiplayer) {
-    $reports = Join-Path $reportRoot 'multiplayer'
-    New-Item -ItemType Directory -Path $reports -Force | Out-Null
-    Invoke-Exporter mp_ui @('--tool', $external, '--game-dir', $steam, '--output', "$library/multiplayer/ui")
-    Invoke-Exporter mp_arsenal @('--game', $steam, '--tools', $tools, '--target', $target)
-    $zones = @($mpShared)
-    foreach ($entry in $multiplayer) {
-        $name = $entry.id
-        $reports = Join-Path $reportRoot $name
-        $runtime = Join-Path $library "levels/$name"
-        $stage = Join-Path $extracted ([IO.Path]::GetRandomFileName())
-        $assets = Join-Path $stage 'assets'
-        New-Item -ItemType Directory -Path $reports,$assets -Force | Out-Null
-        try {
-            Write-Host "Exporting $($entry.name) ($name)"
-            if (!$SkipOat) {
-                $files = @($zones + $name | ForEach-Object { Join-Path $zone "$_.ff" })
-                $log = Join-Path $reports 'oat-techsets.log'
-                & $unlinker --no-color --load "$zone/code_post_gfx_mp.ff" --include-assets techset --output-folder "$oat/?zone?" --search-path $zone @files *> $log
-                if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $log -Pattern 'Finished with .* 0 errors') -or
-                    (Select-String -LiteralPath $log -Pattern '^ERROR:')) { throw "Multiplayer shader extraction failed. See $log" }
-                $zones = @()
-            }
-            Invoke-Exporter export_world_inputs @($assets, $external, "$zone/$name.ff", $reports)
-            Invoke-Exporter map_shaders @('--assets', $assets, '--oat', $oat, '--reports', $reports, '--multiplayer', $name)
-            Invoke-Exporter verify_mp_map @('--assets', $assets, '--reports', $reports, '--map', $name)
-            if (Test-Path -LiteralPath $runtime) {
-                Get-ChildItem -LiteralPath $assets | Copy-Item -Destination $runtime -Recurse -Force
-            } else {
-                New-Item -ItemType Directory -Path (Split-Path $runtime -Parent) -Force | Out-Null
-                Move-Item -LiteralPath $assets -Destination $runtime
-            }
-            Write-Host "Verified $name in $runtime. See $reports/asset-coverage.json"
-        } finally {
-            $resolved = (Resolve-Path -LiteralPath $stage).Path
-            if ((Split-Path $resolved -Parent) -ne $extracted) { throw "Unexpected staging path $resolved" }
-            Remove-Item -LiteralPath $resolved -Recurse -Force
-        }
-    }
-}
+$arguments = @('--game', $steam, '--tool', $external, '--node', $node, '--jobs', $Jobs)
+if ($SkipOat) { $arguments += '--skip-oat' }
+$arguments += '--maps'
+$arguments += $selected
+if ($multiplayer) { $arguments += $multiplayer.id }
+& $python -E -s -u "$PSScriptRoot/export_assets.py" @arguments
+if ($LASTEXITCODE -ne 0) { throw "Asset export failed. See $reports for stage logs." }

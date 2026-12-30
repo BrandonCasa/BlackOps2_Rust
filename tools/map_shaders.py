@@ -1,8 +1,10 @@
 """Build map-local BSP and model shader modules from the staged technique records."""
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import dxbc_to_wesl as dxbc
 from dxbc_to_wesl import registers
@@ -409,7 +411,7 @@ def texture_bindings(ps, technique, layout):
     return header, textures
 
 
-def module(family, records, technique, model, header):
+def module(family, records, technique, model):
     constants = {}
     vs, ps = (MapPort(stage, records[stage], technique, model, constants) for stage in ("vs", "ps"))
     if "_cod7water" in family or family.startswith("wpc_sw4_3d_water_simple_"):
@@ -425,7 +427,7 @@ def module(family, records, technique, model, header):
     ps.has_normal = any("normal" in name.lower() for name in textures)
     ps.has_heat = "EmberGlow_Reveal_Map" in textures
     geometry = "NativeModel" if model else "NativeWorld"
-    header += fields + textures_header
+    header = fields + textures_header
     header += f"@group(0) @binding(0) var<uniform> scene: {geometry}Scene;\n"
     header += f"@group(1) @binding(0) var<uniform> object: {geometry}Object;\n"
     header += """struct SourceMaterial { values: array<vec4<f32>, 32>, alpha_test: vec4<f32> }
@@ -582,11 +584,43 @@ def technique_name(family, techset, slot):
     return match[1]
 
 
-def export(assets, oat, reports, zones):
+def translate(family, records, technique, model, cache_dir):
+    # Resolve overlays first. The same family and filenames can have different
+    # bytecode in different maps. Only share identical inputs within this run.
+    if cache_dir is not None:
+        key = hashlib.sha256(json.dumps([family, model, technique]).encode())
+        for record in records.values():
+            key.update(hashlib.sha256(record["path"].read_bytes()).digest())
+        entry = cache_dir / (key.hexdigest() + ".json")
+        if entry.is_file():
+            body, program, assembly = json.loads(entry.read_bytes())
+            for stage, text in assembly.items():
+                records[stage]["asm"].write_text(text)
+            return body, program
+
+    assembly = {}
+    for stage, record in records.items():
+        assembly[stage] = disassemble(record["path"])
+        record["asm"].write_text(assembly[stage])
+    body, program = module(family, records, technique, model)
+    if cache_dir is not None:
+        # Publish a complete record even when several maps compile it at once.
+        with NamedTemporaryFile(dir=cache_dir, delete=False) as temporary:
+            temporary.write(json.dumps([body, program, assembly]).encode())
+        try:
+            Path(temporary.name).rename(entry)
+        except FileExistsError:  # Another worker won the race on Windows.
+            Path(temporary.name).unlink()
+    return body, program
+
+
+def export(assets, oat, reports, zones, cache_dir=None):
     output = assets / "shaders"
     dump = reports / "map-shaders"
     output.mkdir(exist_ok=True)
     dump.mkdir(parents=True, exist_ok=True)
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
     header = common_source()
     search = [oat / zone for zone in reversed(zones)]
 
@@ -612,14 +646,14 @@ def export(assets, oat, reports, zones):
                 prefix = "vs" if stage == "vertex" else "ps"
                 path = find("shader_bin", prefix + "_" + shader + ".cso")
                 asm = dump / (path.stem + ".asm")
-                asm.write_text(disassemble(path))
                 if prefix in records:
                     raise ValueError(f"Unexpected additional pass in {family}")
                 records[prefix] = {"path": path, "asm": asm}
             try:
-                wesl, program = module(family, records, technique, model, header)
+                body, program = translate(family, records, technique, model, cache_dir)
             except Exception as error:
                 raise ValueError(f"Cannot translate {family} in {name}") from error
+            wesl = header + body
             module_path = output / (family + ".wesl")
             if not module_path.is_file() or module_path.read_text(encoding="utf-8") != wesl:
                 temporary = module_path.with_suffix(".wesl.tmp")
@@ -648,10 +682,11 @@ if __name__ == "__main__":
     for arg in ("assets", "oat", "reports"):
         parser.add_argument("--" + arg, type=Path, required=True)
     parser.add_argument("--multiplayer", help="Multiplayer map zone")
+    parser.add_argument("--cache-dir", type=Path, help="Private shader cache shared only by maps in this run")
     args = parser.parse_args()
     if args.multiplayer:
         from mp_maps import SHARED
         zones = [*SHARED, args.multiplayer]
     else:
         zones = json.loads((args.assets / "fx_catalog.json").read_bytes())["zones"]
-    print(export(args.assets, args.oat, args.reports, zones))
+    print(export(args.assets, args.oat, args.reports, zones, args.cache_dir))

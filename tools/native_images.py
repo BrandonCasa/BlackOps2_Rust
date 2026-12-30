@@ -5,8 +5,10 @@ import io
 import json
 import struct
 import sys
+from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
-
+from types import SimpleNamespace
 
 from zombie_maps import zones_for
 
@@ -60,17 +62,47 @@ def _sha(data):
 
 
 def _write(path, data, write):
-    changed = not path.is_file() or path.read_bytes() != data
+    before = path.read_bytes() if path.is_file() else None
+    changed = before != data
+    result = before
     if write and changed:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    if write and path.read_bytes() != data:
-        raise ValueError(f"Staged bytes differ from the source: {path}")
-    return changed
+        result = path.read_bytes()
+        if result != data:
+            raise ValueError(f"Staged bytes differ from the source: {path}")
+    return changed, before, result
 
 
-def _sources(walks, *, names=None):
-    from scripts.cod.t6 import ipak
+@contextmanager
+def native_lzo(ipak):
+    """Use liblzo's bounds-checked LZO1X reader for the SDK's raw iPak blocks."""
+    try:
+        import lzo
+    except ImportError:
+        # Standalone inspection scripts can still run with the SDK alone.
+        yield
+        return
+
+    original = ipak.lzo
+
+    def decompress(piece):
+        try:
+            # Same 1 MiB output limit as the pinned SDK's Python implementation.
+            return lzo.decompress(piece, False, 1 << 20)
+        except lzo.error as error:
+            raise original.LzoError(str(error)) from error
+
+    # The SDK binds its codec at module scope. Each worker reads one image at a
+    # time. Restore the binding even on a corrupt block, before yielding pixels.
+    ipak.lzo = SimpleNamespace(decompress=decompress)
+    try:
+        yield
+    finally:
+        ipak.lzo = original
+
+
+def _sources(walks, *, names=None, stream=False):
     from scripts.cod.t6.dumpers.image import LOADDEF, NOMIPMAPS, CUBEMAP, VOLMAP
 
     # Reference records cannot override the last concrete definition.
@@ -104,21 +136,30 @@ def _sources(walks, *, names=None):
                 continue
             selected[asset.name] = item
 
-    packs_by_folder, images = {}, []
-    for item in selected.values():
-        if item is None:
-            continue
+    # Resolve overlay order before inflating anything. Drop each image as soon
+    # as the writer consumes it instead of retaining a whole map of mip chains.
+    images = _images(deque(item for item in selected.values() if item is not None))
+    return (images if stream else list(images)), zones, list(unavailable.values())
+
+
+def _images(records):
+    from scripts.cod.t6 import ipak
+
+    packs_by_folder = {}
+    while records:
+        item = records.popleft()
         if item["source"] == "ipak":
             folder = Path(item["source_zone"]).parent
             if folder not in packs_by_folder:
                 packs_by_folder[folder] = ipak.Packs(folder)
             packs = packs_by_folder[folder]
-            source = packs.iwi(item["name_hash"], item["data_hash"])
-            if source is None:
-                raise ValueError(f"Required image {item['name']} is absent from the source packs")
-            if (source.width, source.height) != (item["width"], item["height"]) or source.flags & ipak.VOLMAP:
-                raise ValueError(f"Unexpected source dimensions/volume for {item['name']}")
-            levels = [ipak.level(source, k) for k in range(ipak.levels(source))]
+            with native_lzo(ipak):
+                source = packs.iwi(item["name_hash"], item["data_hash"])
+                if source is None:
+                    raise ValueError(f"Required image {item['name']} is absent from the source packs")
+                if (source.width, source.height) != (item["width"], item["height"]) or source.flags & ipak.VOLMAP:
+                    raise ValueError(f"Unexpected source dimensions/volume for {item['name']}")
+                levels = [ipak.level(source, k) for k in range(ipak.levels(source))]
             fmt, width, height, faces, _ = levels[0]
             if item["format"] is not None and fmt != item["format"]:
                 raise ValueError(f"Source zone/IWI format mismatch for {item['name']}: {item['format']} vs {fmt}")
@@ -131,8 +172,7 @@ def _sources(walks, *, names=None):
             item.update(format=fmt, faces=faces, mips=len(levels), pixels=pixels,
                         iwi_format=source.fmt, pack=str(packs.index[(item["name_hash"], item["data_hash"])].path))
         item["dds"] = _dds(item["format"], item["width"], item["height"], item["faces"], item["mips"], item["pixels"])
-        images.append(item)
-    return images, zones, list(unavailable.values())
+        yield item
 
 
 def sync_model_aliases(assets, names, *, write=True):
@@ -148,7 +188,7 @@ def sync_model_aliases(assets, names, *, write=True):
     for path in (assets / "model_export").rglob("*"):
         if path.is_file() and path.name in canonical:
             data = canonical[path.name].read_bytes()
-            aliases.append({"path": str(path.relative_to(assets)), "changed": _write(path, data, write),
+            aliases.append({"path": str(path.relative_to(assets)), "changed": _write(path, data, write)[0],
                             "sha256": _sha(data)})
     return aliases
 
@@ -157,11 +197,11 @@ def stage_source_images(walks, assets, *, write=True):
     from PIL import Image
 
     assets = Path(assets)
-    sources, zones, unavailable = _sources(walks)
+    sources, zones, unavailable = _sources(walks, stream=True)
     images = []
     for source in sources:
         path = assets / "images" / (source["name"].replace("*", "_") + ".dds")
-        before = path.read_bytes() if path.is_file() else None
+        changed, before, result = _write(path, source["dds"], write)
         entry = {key: value for key, value in source.items() if key not in ("pixels", "dds")}
         try:
             before_info, before_pixels = _dds_info(before) if before is not None else (None, None)
@@ -171,12 +211,11 @@ def stage_source_images(walks, assets, *, write=True):
         entry.update(payload_bytes=len(source["pixels"]), source_payload_sha256=_sha(source["pixels"]),
                      before=before_info, before_payload_equal=before_pixels == source["pixels"],
                      before_dds_sha256=_sha(before) if before is not None else None,
-                     dds_changed=_write(path, source["dds"], write))
-        if write:
-            result = path.read_bytes()
+                     dds_changed=changed)
+        if write and changed:
             info, pixels = _dds_info(result)
         else:
-            result, info, pixels = before, before_info, before_pixels
+            info, pixels = before_info, before_pixels
         verified = (info is not None
                     and all(info[key] == source[key] for key in ("width", "height", "mips", "faces"))
                     and (source["format"] != 28 or info["format"] == 28)
@@ -190,10 +229,10 @@ def stage_source_images(walks, assets, *, write=True):
             Image.frombytes("RGBA", (source["width"], source["height"]),
                             source["pixels"][:source["width"] * source["height"] * 4]).save(png, format="PNG")
             png_path = path.with_suffix(".png")
-            entry["png_changed"] = _write(png_path, png.getvalue(), write)
+            entry["png_changed"], _, staged_png = _write(png_path, png.getvalue(), write)
             png_verified = False
-            if png_path.is_file():
-                with Image.open(png_path) as decoded:
+            if staged_png is not None:
+                with Image.open(io.BytesIO(staged_png)) as decoded:
                     png_verified = (decoded.mode == "RGBA"
                                     and decoded.size == (source["width"], source["height"])
                                     and decoded.tobytes() == source["pixels"][:source["width"] * source["height"] * 4])
@@ -201,7 +240,7 @@ def stage_source_images(walks, assets, *, write=True):
                 raise ValueError(f"PNG changed source RGBA pixels for {source['name']}")
             entry["png_pixels_verified"] = png_verified
         images.append(entry)
-    aliases = sync_model_aliases(assets, [item["name"] for item in sources], write=write)
+    aliases = sync_model_aliases(assets, [item["name"] for item in images], write=write)
     return {"mode": "restage" if write else "audit", "source_zones": zones,
             "images": images, "aliases": aliases, "unavailable": unavailable,
             "counts": {"images": len(images), "rgba": sum(item["format"] == 28 for item in images),

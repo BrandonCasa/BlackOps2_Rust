@@ -1,4 +1,5 @@
 import struct
+import sys
 import tempfile
 import unittest
 from importlib.util import find_spec
@@ -6,19 +7,79 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from native_images import _sources, stage_source_images
+from native_images import _sources, native_lzo, stage_source_images
+
+TOOLS = Path(__file__).resolve().parents[1] / "target/tools"
+SDK = next((p for p in TOOLS.glob("open-fastfile-*") if p.is_dir()), None)
+
+
+class ImageBlocks(unittest.TestCase):
+    def test_codec_restores_sdk_on_failure_and_enforces_output_limit(self):
+        original = SimpleNamespace(LzoError=ValueError)
+        ipak = SimpleNamespace(lzo=original)
+
+        def reject(piece, header, limit):
+            self.assertEqual((piece, header, limit), (b"broken", False, 1 << 20))
+            raise RuntimeError("overrun")
+
+        codec = SimpleNamespace(decompress=reject, error=RuntimeError)
+        with patch.dict(sys.modules, {"lzo": codec}):
+            with self.assertRaisesRegex(ValueError, "overrun"), native_lzo(ipak):
+                ipak.lzo.decompress(b"broken")
+        self.assertIs(ipak.lzo, original)
+
+    @unittest.skipUnless(SDK and find_spec("lzo"), "Staged SDK and python-lzo required")
+    def test_stream_matches_sdk_for_all_mips_and_faces_one_image_at_a_time(self):
+        from benchmark_images import make_pack, zone
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "path", [str(SDK), *sys.path]):
+            from scripts.cod.t6 import ipak
+
+            original = ipak.lzo
+            make_pack(Path(tmp))
+            walks = [zone(Path(tmp), "test")]
+            with patch.dict(sys.modules, {"lzo": None}):
+                expected, _, _ = _sources(walks)
+            self.assertTrue(any(item["faces"] == 6 and item["mips"] > 1 for item in expected))
+            with patch.object(ipak.Packs, "iwi", autospec=True, side_effect=ipak.Packs.iwi) as read:
+                images, _, _ = _sources(walks, stream=True)
+                self.assertEqual(read.call_count, 0)
+                for i, (want, actual) in enumerate(zip(expected, images, strict=True), 1):
+                    self.assertEqual(read.call_count, i)
+                    self.assertIs(ipak.lzo, original)
+                    self.assertEqual(actual, want)
 
 
 @unittest.skipUnless(find_spec("PIL"), "Pillow required by the image exporter")
 class NativeImages(unittest.TestCase):
-    def test_concrete_image_overrides_skip_reference_records(self):
-        import sys
+    @unittest.skipUnless(SDK, "Staged SDK required")
+    def test_preview_uses_selected_loading_material_only(self):
+        from PIL import Image
+        from mp_maps import preview
 
-        tools = Path(__file__).resolve().parents[1] / "target/tools"
-        external = next((p for p in tools.glob("open-fastfile-*") if p.is_dir()), None)
-        if not external:
-            self.skipTest("Staged SDK required")
-        with patch.object(sys, "path", [str(external), *sys.path]):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "path", [str(SDK), *sys.path]):
+            from scripts.cod.t6.dumpers.image import LOADDEF, NOMIPMAPS
+
+            class ImageRecord(dict):
+                def captured(self, key):
+                    return LOADDEF.pack(1, NOMIPMAPS, 28, 4) + bytes([11, 22, 33, 255])
+
+            records = {
+                "material": [SimpleNamespace(name="loadscreen_" + name,
+                                             record=dict(textureTable=[dict(image=image)], textureCount=1))
+                             for name, image in (("mp_raid", "art"), ("mp_carrier", "unused"))],
+                "image": [SimpleNamespace(name="art", record=ImageRecord(width=1, height=1)),
+                          SimpleNamespace(name="unused", record=None)],
+            }
+            with patch("mp_maps.shared_layers", return_value=[SimpleNamespace(by_type=records.get)]):
+                preview(Path(tmp) / "mp_raid.ff", Path(tmp))
+            with Image.open(Path(tmp) / "preview.png") as result:
+                self.assertEqual(result.size, (1280, 720))
+                self.assertEqual(result.getpixel((0, 0)), (11, 22, 33, 255))
+
+    @unittest.skipUnless(SDK, "Staged SDK required")
+    def test_concrete_image_overrides_skip_reference_records(self):
+        with patch.object(sys, "path", [str(SDK), *sys.path]):
             from scripts.cod.t6.dumpers.image import LOADDEF, NOMIPMAPS
 
             def zone(name, path, pixels):
@@ -60,6 +121,12 @@ class NativeImages(unittest.TestCase):
             staged = stage_source_images([], tmp)["images"][0]
             self.assertTrue(staged["payload_verified"])
             self.assertEqual(path.read_bytes(), source["dds"])
+            original = path.read_bytes()
+            with patch.object(Path, "read_bytes", return_value=original) as read:
+                unchanged = stage_source_images([], tmp)["images"][0]
+            self.assertEqual(read.call_count, 1)
+            self.assertFalse(unchanged["dds_changed"])
+            self.assertTrue(unchanged["payload_verified"])
             source["dds"] = b"bad"
             with self.assertRaisesRegex(ValueError, "Invalid DDS"):
                 stage_source_images([], tmp)

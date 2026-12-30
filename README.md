@@ -52,9 +52,42 @@ The first run needs internet access to set up the export tools locally in
 The exporter reads the installed fastfiles, image packs, sound banks and videos.
 It stages the tracked gameplay data and HUD, resolves the FX catalog against the
 installed zones, and checks the translated shaders against the renderer.
-It verifies the export before copying it into `target/assets`. See
-`target/reports/asset-coverage.json` for counts and `target/reports` for stage logs.
+Each map builds in an empty staging directory and passes its coverage checks
+before publication to `target/assets`. See `target/reports/asset-coverage.json`
+for Origins and `target/reports/<map>/asset-coverage.json` for other maps.
 Run the same command again after cleaning `target`. Game files stay local.
+
+### Parallel export and timing
+
+The exporter runs independent maps and stages together. It defaults to at most
+eight workers, limited by logical CPU count and one worker per 4 GiB of RAM.
+Use `-Jobs 1` to run serially or lower the worker count if the disk is saturated
+or memory is tight. Concurrent maps each need space for a temporary export.
+The same worker limit applies to multiplayer server exports.
+
+With all DLC installed, this exports the four Zombies maps and 31 multiplayer maps.
+`-Map all` alone selects only Zombies. Omitting `-Map` still selects Origins.
+
+```powershell
+./tools/export_assets.ps1 -GameDir $GameDir -Map all,mp -Jobs 6
+```
+
+After a successful client export, `target/reports/export-timing.json` records
+the map list, worker count, elapsed seconds after tool setup and individual
+stage durations. Stages overlap, so use `elapsed_seconds` for total export time.
+For a before/after comparison, time the same selection with `Measure-Command`
+in separate checkouts on the same machine. Start both with tools installed,
+empty asset and extraction directories, and no `-SkipOat`. Check each map's
+coverage report. A 75% reduction means the new elapsed time is at most one
+quarter of the original.
+
+To compare just the image stage without installed game files, use the exporter's
+Python and SDK with an older checkout. The benchmark generates iPak inputs and
+checks every DDS checksum and image report against the serial baseline.
+
+```powershell
+./target/tools/python-3.13.9/tools/python.exe tools/benchmark_images.py --baseline ../baseline/tools --maps 31 --jobs 4
+```
 
 ### Standalone menu and multiplayer
 
