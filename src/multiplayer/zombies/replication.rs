@@ -1,4 +1,4 @@
-use super::{Input, LevelReady, Survival, SurvivalStep, Survivor, Walker};
+use super::{Input, LevelReady, Survival, SurvivalStep, Survivor, Walker, ordnance};
 use crate::{
     access::ZoneAccess,
     assets::GameDefinition,
@@ -23,6 +23,8 @@ struct Frame {
     open: BTreeSet<ContentId>,
     survivors: [Option<SurvivorFrame>; MAX_ZOMBIES_PLAYERS as usize],
     walkers: HashMap<u32, WalkerFrame>,
+    ordnance: ordnance::Ordnance,
+    workbench: ordnance::Workbench,
 }
 
 struct SurvivorUpdate<'a> {
@@ -40,12 +42,15 @@ impl Frame {
     ) -> Option<[Option<SurvivorUpdate<'a>>; MAX_ZOMBIES_PLAYERS as usize]> {
         if !self.intermission.is_finite()
             || self.intermission < 0.
+            || !self.ordnance.valid(game)
+            || !self.workbench.valid()
             || self.walkers.len() > game.rounds.ordinary_cap as usize
             || self.walkers.values().any(|w| {
                 !w.position.is_finite()
                     || !w.rotation.is_normalized()
                     || !w.attack.is_finite()
                     || w.attack < 0.
+                    || w.slide.is_some_and(|s| !s.valid())
                     || Vitality::ordinary_actor(w.health, w.maximum).is_err()
             })
         {
@@ -92,6 +97,7 @@ struct SurvivorFrame {
     height: f32,
     eye_height: f32,
     grounded: bool,
+    goo_contact: bool,
     crouched: bool,
     prone: bool,
     life: HumanLife,
@@ -110,6 +116,7 @@ struct WalkerFrame {
     health: u32,
     maximum: u32,
     attack: f32,
+    slide: Option<ordnance::Slide>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,6 +172,7 @@ impl SurvivorFrame {
             height: player.height,
             eye_height: player.eye_height,
             grounded: player.grounded,
+            goo_contact: s.goo_contact,
             crouched: player.crouched,
             prone: player.prone,
             life: HumanLife::capture(life),
@@ -187,6 +195,7 @@ impl SurvivorFrame {
         player.height = self.height;
         player.eye_height = self.eye_height;
         player.grounded = self.grounded;
+        s.goo_contact = self.goo_contact;
         player.crouched = self.crouched;
         player.prone = self.prone;
         s.points = self.points;
@@ -258,6 +267,7 @@ fn receive(
     game: Res<GameDefinition>,
     time: Res<Time<Fixed>>,
     mut players: Query<&mut Input>,
+    mut survival: Option<ResMut<Survival>>,
     mut peers: Local<[Option<Remote>; MAX_ZOMBIES_PLAYERS as usize]>,
 ) {
     for event in server.drain::<Request>() {
@@ -266,6 +276,10 @@ fn receive(
                 peers[slot as usize] = Some(Remote::Loading(name));
             }
             Event::Left { slot } => {
+                if let Some(survival) = survival.as_deref_mut() {
+                    survival.ordnance.disconnect(slot);
+                    survival.workbench.release(slot);
+                }
                 if let Some(Remote::Playing(entity, _)) = peers[slot as usize].take() {
                     commands.entity(entity).despawn();
                 }
@@ -331,6 +345,8 @@ fn broadcast(
     frame.remaining = survival.remaining;
     frame.intermission = survival.intermission;
     frame.over = survival.over;
+    frame.ordnance.clone_from(&survival.ordnance);
+    frame.workbench.clone_from(&survival.workbench);
     if frame.open != access.open {
         frame.open.clone_from(&access.open);
     }
@@ -349,6 +365,7 @@ fn broadcast(
                     health,
                     maximum: life.maximum(),
                     attack: walker.attack,
+                    slide: walker.slide,
                 },
             );
         }
@@ -361,6 +378,7 @@ fn receive_frame(
     mut client: ResMut<Client>,
     game: Res<GameDefinition>,
     mut survival: ResMut<Survival>,
+    goo: Option<ResMut<crate::maps::dierise::Goo>>,
     mut access: ResMut<ZoneAccess>,
     mut players: Query<(Entity, &mut Survivor, &mut Transform, &mut Vitality), Without<Walker>>,
     mut enemies: Query<(Entity, &mut Walker, &mut Transform, &mut Vitality), Without<Survivor>>,
@@ -375,6 +393,11 @@ fn receive_frame(
     survival.remaining = frame.remaining;
     survival.intermission = frame.intermission;
     survival.over = frame.over;
+    survival.ordnance = frame.ordnance;
+    survival.workbench = frame.workbench;
+    if let Some(mut goo) = goo {
+        survival.ordnance.project(&mut goo);
+    }
     if access.open != frame.open {
         access.open = frame.open;
         access.refresh(&game.content);
@@ -414,12 +437,14 @@ fn receive_frame(
             pose.translation = state.position;
             pose.rotation = state.rotation;
             enemy.attack = state.attack;
+            enemy.slide = state.slide;
         }
     }
     for (id, state) in frame.walkers {
         if let Ok(life) = Vitality::ordinary_actor(state.health, state.maximum) {
             let mut walker = Walker::new(id);
             walker.attack = state.attack;
+            walker.slide = state.slide;
             let pose = Transform::from_translation(state.position).with_rotation(state.rotation);
             commands.spawn((walker, pose, life, Visibility::Inherited));
         }
@@ -448,6 +473,7 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
             "prompt": s.prompt,
             "open_doors": doors,
             "position": pose.translation.to_array(), "velocity": s.player.velocity.to_array(),
+            "eye": s.player.eye(pose).to_array(), "goo_contact":s.goo_contact,
             "yaw": s.player.yaw, "pitch": s.player.pitch, "grounded": s.player.grounded,
             "health": HumanLife::capture(*life).health, "maximum": life.maximum(),
             "state": format!("{:?}", life.state()),
@@ -463,6 +489,7 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
         .map(|(entity, walker, pose, life)| {
             json!({
                 "id": walker.id, "position": pose.translation.to_array(),
+                "slip":walker.slide.and_then(|s|s.label()),
                 "rig_ready": rigs.contains(&entity),
                 "health": life.current().unwrap_or_default(), "attack": walker.attack,
             })
@@ -470,7 +497,7 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
         .collect::<Vec<_>>();
     players.sort_unstable_by_key(|p| p["id"].as_u64());
     walkers.sort_unstable_by_key(|p| p["id"].as_u64());
-    json!({"players": players, "walkers": walkers})
+    json!({"players": players, "walkers": walkers,"ordnance":ordnance::inspect(world)})
 }
 
 #[cfg(test)]
@@ -508,6 +535,7 @@ mod tests {
                 position: Vec3::X,
                 rotation: Quat::from_rotation_y(1.2),
                 attack: 0.5,
+                slide: None,
             },
         );
         let mut packet = serde_json::to_value(&frame).unwrap();

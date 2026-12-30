@@ -45,6 +45,10 @@ enum Pose {
     Prone,
     Crawl,
     Down,
+    SlideWalk,
+    SlideRun,
+    SlideSprint,
+    Recover,
     Dead,
 }
 
@@ -272,7 +276,16 @@ fn move_models(
             feet.y -= s.player.height * 0.5;
             actor.set_pose(human_pose(s, life, &game), dt, 0.);
         } else if let Some(walker) = walker {
-            let next = if walker.attack > 0.35 {
+            use crate::multiplayer::zombies::ordnance::SlidePose;
+            let slip = walker.slide.and_then(|s| s.phase());
+            let next = if let Some(phase) = slip {
+                match phase {
+                    SlidePose::Walk => Pose::SlideWalk,
+                    SlidePose::Run => Pose::SlideRun,
+                    SlidePose::Sprint => Pose::SlideSprint,
+                    SlidePose::Recover => Pose::Recover,
+                }
+            } else if walker.attack > 0.35 {
                 Pose::Attack
             } else if actor.speed > 1.6 {
                 Pose::Run
@@ -281,7 +294,7 @@ fn move_models(
             } else {
                 Pose::Idle
             };
-            let offset = if next == Pose::Attack {
+            let offset = if next == Pose::Attack || slip.is_some() {
                 0.
             } else {
                 phase(walker.id)

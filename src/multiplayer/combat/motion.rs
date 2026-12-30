@@ -60,6 +60,7 @@ pub struct MovementModifiers {
     pub can_aim: bool,
     pub sprint_duration: f32,
     pub no_fall_damage: bool,
+    pub(crate) traction: physics::Traction,
 }
 
 impl MovementModifiers {
@@ -73,6 +74,7 @@ impl MovementModifiers {
             can_aim: true,
             sprint_duration: 1.,
             no_fall_damage: false,
+            traction: physics::Traction::Normal,
         }
     }
 
@@ -188,7 +190,7 @@ pub fn step_player(
             base,
             &mut player.velocity,
             tuning,
-            false,
+            modifiers.traction != physics::Traction::Normal,
             |impact_height, diving| {
                 if modifiers.no_fall_damage {
                     0
@@ -262,7 +264,7 @@ pub fn step_player(
             downed: false,
             launch_dive,
             jump_started,
-            traction: physics::Traction::Normal,
+            traction: modifiers.traction,
             step_height,
             ground_normal,
         },

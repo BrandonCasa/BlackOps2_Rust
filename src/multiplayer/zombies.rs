@@ -2,6 +2,7 @@
 mod collision;
 mod display;
 mod encounters;
+mod ordnance;
 mod replication;
 mod survivors;
 #[cfg(test)]
@@ -41,6 +42,7 @@ pub(super) struct Survivor {
     points: u32,
     downed: f32,
     revive: f32,
+    goo_contact: bool,
     previous: Control,
 }
 
@@ -56,6 +58,7 @@ impl Survivor {
             kills: 0,
             downed: 0.,
             revive: 0.,
+            goo_contact: false,
             previous: default(),
         }
     }
@@ -104,6 +107,7 @@ struct Walker {
     vertical: f32,
     stuck: f32,
     speed: f32,
+    slide: Option<ordnance::Slide>,
 }
 
 impl Walker {
@@ -116,6 +120,7 @@ impl Walker {
             vertical: 0.,
             stuck: 0.,
             speed: 0.,
+            slide: None,
         }
     }
 }
@@ -128,6 +133,8 @@ pub(super) struct Survival {
     pub(super) over: bool,
     next_spawn: f32,
     serial: u32,
+    ordnance: ordnance::Ordnance,
+    workbench: ordnance::Workbench,
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -189,6 +196,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
             )
                 .chain(),
         );
+    ordnance::install(app, headless);
     replication::install(app);
     #[cfg(feature = "dev-tools")]
     app.add_systems(FixedUpdate, override_input.in_set(SurvivalStep::Override));
@@ -200,6 +208,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
                 survivors::movement,
                 survivors::interact,
                 survivors::shoot,
+                ordnance::advance,
                 crate::navigation::refresh,
                 encounters::chase,
                 crate::player_health::regenerate::<Survivor>,
@@ -223,6 +232,39 @@ fn override_input(mut inputs: Query<(&super::combat::ScriptedControl, &mut Input
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World) -> serde_json::Value {
     replication::inspect(world)
+}
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn grant(world: &mut World, slot: u8, weapon: &str) -> Result<(), String> {
+    if world.contains_resource::<Client>() {
+        return Err("The survival host owns weapon grants".into());
+    }
+    let id = weapon.strip_prefix("weapon.").unwrap_or(weapon);
+    world.resource_scope(|world, game: Mut<GameDefinition>| {
+        if id != "m1911_zm"
+            && !(game.map == MapId::DieRise && matches!(id, "slipgun_zm" | "slipgun_upgraded_zm"))
+        {
+            return Err("Unsupported survival test weapon".into());
+        }
+        let gun = game
+            .content
+            .weapon_named(&format!("weapon.{id}"))
+            .ok_or_else(|| format!("Weapon unavailable on this map: {id}"))?;
+        let mut survivors = world.query::<&mut Survivor>();
+        let mut player = survivors
+            .iter_mut(world)
+            .find(|s| s.id == slot)
+            .ok_or_else(|| format!("No survivor in slot {slot}"))?;
+        player.inventory.equip_from_menu(gun);
+        if !player
+            .inventory
+            .active()
+            .is_some_and(|w| w.definition == gun.id)
+        {
+            return Err("The requested weapon could not be equipped".into());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(feature = "dev-tools")]

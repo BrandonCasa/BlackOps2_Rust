@@ -356,7 +356,8 @@ struct Tracer {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.add_message::<Shot>()
+    app.init_resource::<TracerCadence>()
+        .add_message::<Shot>()
         .add_observer(bind_sockets)
         .add_systems(
             Update,
@@ -421,7 +422,7 @@ fn bind_sockets(
     }
 }
 
-fn socket_local(offset: [f32; 3], scale: f32) -> Transform {
+pub(crate) fn socket_local(offset: [f32; 3], scale: f32) -> Transform {
     let frame = crate::rendering::world::source_frame().inverse();
     Transform::from_matrix(
         frame * Mat4::from_translation(native(offset)) * Mat4::from_scale(Vec3::splat(scale)),
@@ -522,6 +523,59 @@ fn scaled_socket_keeps_the_flash_and_tracer_together() {
     assert!(flash.abs_diff_eq(tracer, 1e-5));
 }
 
+/// First-person rigs and remote co-op survivors both submit shots. Keep
+/// cadence by the full entity generation, independent of the player's slot.
+#[derive(Resource, Default)]
+pub(crate) struct TracerCadence(HashMap<Entity, u8>);
+
+impl TracerCadence {
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn prune(&mut self, owners: &Query<Entity>) {
+        self.0.retain(|owner, _| owners.contains(*owner));
+    }
+
+    fn due(&mut self, owner: Entity, interval: u8) -> bool {
+        let count = self.0.entry(owner).or_default();
+        if *count == 0 || *count > interval {
+            *count = interval;
+        }
+        *count = count.saturating_sub(1);
+        *count == 0
+    }
+}
+
+#[test]
+fn remote_tracer_counts_survive_frames_but_not_despawn_or_session_clear() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    world.init_resource::<TracerCadence>();
+    let remote = world.spawn_empty().id();
+    let other = world.spawn_empty().id();
+    let shot = |world: &mut World, id: Entity| {
+        world
+            .run_system_once(
+                move |mut cadence: ResMut<TracerCadence>, owners: Query<Entity>| {
+                    cadence.prune(&owners);
+                    cadence.due(id, 2)
+                },
+            )
+            .unwrap()
+    };
+    assert!(!shot(&mut world, remote));
+    assert!(!shot(&mut world, other));
+    assert!(shot(&mut world, remote));
+    world.despawn(other);
+    let replacement = world.spawn_empty().id();
+    assert!(!shot(&mut world, replacement));
+    assert!(!world.resource::<TracerCadence>().0.contains_key(&other));
+    world.resource_mut::<TracerCadence>().clear();
+    assert!(!shot(&mut world, replacement));
+    assert!(shot(&mut world, replacement));
+}
+
 fn shots(
     mut commands: Commands,
     mut events: MessageReader<Shot>,
@@ -532,15 +586,15 @@ fn shots(
     platforms: ShotPlatforms,
     time: Res<Time<Fixed>>,
     mut trails: Query<&mut Emitter>,
-    players: Query<(), With<crate::player::Player>>,
+    owners: Query<Entity>,
     materials: Res<material::Materials>,
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
-    mut counters: Local<HashMap<Entity, u8>>,
+    mut counters: ResMut<TracerCadence>,
 ) {
+    counters.prune(&owners);
     if events.is_empty() {
         return;
     }
-    counters.retain(|owner, _| players.contains(*owner));
     for shot in events.read() {
         let weapon = game
             .content
@@ -602,12 +656,7 @@ fn shots(
             .get(name)
             .expect("required original weapon tracer");
         // Weapon switches preserve the shooter's tracer countdown.
-        let count = counters.entry(shot.owner).or_default();
-        if *count == 0 || *count > definition.draw_interval {
-            *count = definition.draw_interval;
-        }
-        *count = count.saturating_sub(1);
-        if *count != 0 {
+        if !counters.due(shot.owner, definition.draw_interval) {
             continue;
         }
         let start = match (flash_pose, flash) {

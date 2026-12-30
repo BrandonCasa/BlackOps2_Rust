@@ -144,7 +144,11 @@ fn snapshot(world: &mut World) -> Value {
             "lobby": c.lobby(), "slot": c.slot(), "error": c.error(), "ping_ms": c.ping_ms()
         }))
     });
-    if world.contains_resource::<Assets<super::scene::Gear>>() {
+    // Survival installs its own viewmodel renderer, without the MP Gear material.
+    if world.contains_resource::<Assets<super::scene::Gear>>()
+        || (world.contains_resource::<Survival>()
+            && world.contains_resource::<crate::input::GameInput>())
+    {
         value["renderer"] = crate::rendering::hybrid::inspect();
         if let Some(gear) = super::gear_light::inspect(world) {
             value["renderer"]["gear"] = gear;
@@ -159,6 +163,7 @@ fn snapshot(world: &mut World) -> Value {
         let mut actors = zombies::inspect(world);
         value["players"] = actors["players"].take();
         value["walkers"] = actors["walkers"].take();
+        value["ordnance"] = actors["ordnance"].take();
         if let Some(audio) = zombies::inspect_audio(world) {
             value["survival"]["audio"] = audio;
         }
@@ -211,6 +216,10 @@ enum Action {
     },
     Release {
         id: u32,
+    },
+    ZombiesGrant {
+        slot: u8,
+        weapon: String,
     },
     Place {
         id: u32,
@@ -335,6 +344,19 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
                 };
             }
         }
+        Action::ZombiesGrant { slot, weapon } => {
+            if !world.contains_resource::<Server>()
+                || world.contains_resource::<Client>()
+                || !world.contains_resource::<Survival>()
+                || !world.contains_resource::<LevelReady>()
+                || !world.resource::<Time<Virtual>>().is_paused()
+            {
+                return Err(error(
+                    "Pause a loaded Zombies server before staging a weapon",
+                ));
+            }
+            zombies::grant(world, slot, &weapon).map_err(error)?;
+        }
         Action::Place {
             id,
             position,
@@ -378,7 +400,9 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
             if !world.resource::<Time<Virtual>>().is_paused()
                 || !world.contains_resource::<Assets<super::scene::Gear>>()
             {
-                return Err(error("Rendering comparisons require a paused graphical match"));
+                return Err(error(
+                    "Rendering comparisons require a paused graphical match",
+                ));
             }
             feature.set(enabled);
         }
@@ -413,6 +437,18 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
         }
     }
     Ok(json!({"frame": world.resource::<Driver>().frames}))
+}
+
+#[test]
+fn staging_a_zombies_weapon_requires_an_authoritative_survival_server() {
+    let mut app = App::new();
+    let params = json!({"action":"zombies_grant", "slot":1, "weapon":"slipgun_zm"});
+    assert!(matches!(
+        serde_json::from_value::<Action>(params.clone()),
+        Ok(Action::ZombiesGrant { slot: 1, .. })
+    ));
+    let denied = command(In(Some(params)), app.world_mut()).unwrap_err();
+    assert!(denied.message.contains("loaded Zombies server"));
 }
 
 #[test]

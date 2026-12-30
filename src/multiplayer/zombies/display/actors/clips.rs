@@ -113,6 +113,15 @@ impl Rig {
                 rig.paths[action as usize] = track(game, path, name);
             }
         }
+        for (action, name) in [
+            (Pose::SlideWalk, "ai_zombie_walk_slipslide"),
+            (Pose::SlideRun, "ai_zombie_run_slipslide"),
+            (Pose::SlideSprint, "ai_zombie_sprint_slipslide"),
+            (Pose::Recover, "ai_zombie_stand_slipslide_recover"),
+        ] {
+            rig.paths[action as usize] =
+                track(game, path, name).or_else(|| rig.paths[Pose::Idle as usize].clone());
+        }
         rig
     }
 }
@@ -140,7 +149,15 @@ pub(super) fn animate(
         if path.is_none() && rig.paths.iter().all(Option::is_none) {
             continue;
         }
-        let looping = !matches!(actor.pose, Pose::Attack | Pose::Dead);
+        let looping = !matches!(
+            actor.pose,
+            Pose::Attack
+                | Pose::Dead
+                | Pose::SlideWalk
+                | Pose::SlideRun
+                | Pose::SlideSprint
+                | Pose::Recover
+        );
         clips.sample_transition(
             path,
             actor.elapsed,

@@ -63,6 +63,31 @@ pub(super) struct Pools {
     wet: Vec<GooPool>,
 }
 
+impl super::Goo {
+    /// The survival host owns these clocks. Graphical clients project the
+    /// same bounded impact list without replaying hits or awarding kills.
+    pub(crate) fn sync_pools(&mut self, sources: impl Iterator<Item = (Vec3, Vec3, f32, f32)>) {
+        self.spots.impacts.clear();
+        self.spots
+            .impacts
+            .extend(
+                sources
+                    .take(POOL_LIMIT)
+                    .map(|(origin, normal, age, life)| Spot {
+                        origin,
+                        normal,
+                        age,
+                        life,
+                    }),
+            );
+        self.spots.advance(0.);
+    }
+
+    pub(crate) fn wet_at(&self, feet: Vec3) -> bool {
+        self.spots.touches(feet)
+    }
+}
+
 impl Pools {
     pub(super) fn push(&mut self, spot: Spot) {
         if self.impacts.len() == POOL_LIMIT {

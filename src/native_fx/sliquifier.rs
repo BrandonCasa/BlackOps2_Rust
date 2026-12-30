@@ -9,6 +9,36 @@ const FLESH_SPLASH: &str = "weapon/liquifier/fx_liquifier_goo_explo_bounce";
 const PAYLOAD: &str = "impacts/fx_liquifier_explo_gen";
 const FLOOR_SPLASH: &str = "sliquifier/floor_splash";
 
+/// Graphical survival peers consume replicated shots. They have no solo
+/// combat queues, session startup, or map-script activation messages.
+pub(crate) fn install_survival(app: &mut App) {
+    shooting::install(app);
+    app.add_systems(
+        Startup,
+        (
+            load_catalog.pipe(crate::assets::install_loaded),
+            bind.run_if(resource_exists::<Catalog>)
+                .run_if(|map: Res<crate::maps::MapId>| *map == crate::maps::MapId::DieRise),
+        )
+            .chain(),
+    );
+    app.add_systems(
+        Update,
+        (super::spawn, animate, decal::fade)
+            .chain()
+            .run_if(resource_exists::<Catalog>)
+            .run_if(resource_exists::<lighting::Source>)
+            .run_if(resource_exists::<crate::rendering::model_lighting::ModelLightingSource>)
+            .run_if(resource_exists::<crate::multiplayer::LevelReady>),
+    );
+    app.add_systems(
+        PostUpdate,
+        object_constants
+            .after(bevy::camera::visibility::VisibilitySystems::MarkNewlyHiddenEntitiesInvisible)
+            .after(bevy::camera::CameraUpdateSystems),
+    );
+}
+
 // The equipment bolt includes a five-second projected decal and dark debris.
 // On the player's floor hits the wet field already supplies the entire mark.
 // Keep just the short, upward water sheets, without any secondary splatters.

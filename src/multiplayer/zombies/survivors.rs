@@ -1,10 +1,10 @@
-use super::{Input, REVIVE_SECONDS, Survival, Survivor, Walker};
+use super::{Input, REVIVE_SECONDS, Survival, Survivor, Walker, ordnance};
 use crate::{
     access::{DoorBlocker, ZoneAccess},
     assets::GameDefinition,
     environment::{player_solids, solids},
-    hit_regions::Hitboxes,
     life::{DamageOutcome, LifeState, ResolvedDamage, ReviveRestoration, Vitality},
+    movement::physics::{SurfaceFlags, Traction},
     movement::{Mobility, SprintState},
     multiplayer::{
         combat::{MovementModifiers, step_player},
@@ -39,7 +39,8 @@ pub(super) fn movement(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
-    survival: Res<Survival>,
+    mut survival: ResMut<Survival>,
+    goo: Option<Res<crate::maps::dierise::Goo>>,
     slide: MoveAndSlide,
     mut players: Query<(
         Entity,
@@ -77,6 +78,15 @@ pub(super) fn movement(
             modifiers.apply_weapon(weapon, survivor.inventory.ads);
         }
         let old_height = survivor.player.height;
+        let feet = pose.translation - Vec3::Y * old_height * 0.5;
+        let wet = goo.as_deref().is_some_and(|f| f.wet_at(feet));
+        if wet {
+            modifiers.traction = Traction::Goo;
+            if !survivor.goo_contact && survivor.player.grounded {
+                survival.ordnance.contact(None, feet);
+            }
+        }
+        survivor.goo_contact = wet;
         let mut bounds = collider.clone();
         let (landing, _) = step_player(
             &mut survivor.player,
@@ -182,7 +192,9 @@ pub(super) fn interact(
     game: Res<GameDefinition>,
     sites: Local<PurchaseSites>,
     mut access: ResMut<ZoneAccess>,
-    survival: Res<Survival>,
+    mut survival: ResMut<Survival>,
+    layout: Option<Res<ordnance::Layout>>,
+    time: Option<Res<Time<Fixed>>>,
     blockers: Query<(Entity, &DoorBlocker)>,
     mut players: Query<(&mut Survivor, &Vitality, &Input, &Transform)>,
 ) {
@@ -199,6 +211,10 @@ pub(super) fn interact(
     for (mut survivor, life, input, pose) in &mut players {
         survivor.prompt.clear();
         if life.state() != LifeState::Standing {
+            survival.workbench.cancel(survivor.id);
+            if life.state() == LifeState::HumanTerminal {
+                survival.workbench.release(survivor.id);
+            }
             continue;
         }
         if downed
@@ -207,10 +223,23 @@ pub(super) fn interact(
             .any(|p| pose.translation.distance(*p) <= game.tuning.use_radius)
         {
             survivor.prompt.push_str("Hold to revive teammate");
+            survival.workbench.cancel(survivor.id);
             continue;
         }
         let pressed = input.0.interact && !survivor.previous.interact;
         let feet = pose.translation - Vec3::Y * survivor.player.height * 0.5;
+        if let Some(layout) = layout.as_deref()
+            && survival.workbench.interact(
+                &game,
+                layout,
+                &mut survivor,
+                feet,
+                input.0.interact,
+                time.as_deref().map_or(0., |t| t.delta_secs()),
+            )
+        {
+            continue;
+        }
         let closest = sites
             .0
             .iter()
@@ -284,7 +313,8 @@ pub(super) fn shoot(
         ),
         Without<Walker>,
     >,
-    mut enemies: Query<(Entity, &Transform, &Hitboxes, &mut Vitality), With<Walker>>,
+    mut enemies: ordnance::Victims,
+    surfaces: Query<&SurfaceFlags>,
 ) {
     if survival.over {
         return;
@@ -327,22 +357,53 @@ pub(super) fn shoot(
             let aim = Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch);
             let range = weapon.map_or(1.8, |gun| gun.mechanics.range);
             let filter = solids([]);
-            for direction in
-                inventory.attack_directions(aim, player.eye_height, weapon, inventory.sequence)
-            {
-                let limit = spatial
-                    .cast_ray(origin, direction, range, true, &filter)
-                    .map_or(range, |hit| hit.distance);
-                let target = enemies
-                    .iter()
-                    .filter_map(|(entity, pose, hitboxes, life)| {
-                        life.current()?;
-                        let center = pose.with_translation(pose.translation + Vec3::Y * 0.9);
-                        let hit = hitboxes.cast(&center, origin, direction, limit)?;
-                        Some((entity, hit))
-                    })
-                    .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance));
-                let Some((entity, hit)) = target else {
+            let directions =
+                inventory.attack_directions(aim, player.eye_height, weapon, inventory.sequence);
+            let mut source = None;
+            for direction in directions {
+                if let Some(gun) = weapon
+                    && gun.mechanics.delivery == WeaponDelivery::Projectile
+                {
+                    if matches!(
+                        gun.id.0.as_str(),
+                        "weapon.slipgun_zm" | "weapon.slipgun_upgraded_zm"
+                    ) {
+                        survival.ordnance.fire(
+                            survivor.id,
+                            gun,
+                            origin,
+                            origin + *direction * range.max(1.),
+                            Some(inventory),
+                        );
+                    }
+                    break;
+                }
+                let solid = spatial.cast_ray(origin, direction, range, true, &filter);
+                let limit = solid.map_or(range, |hit| hit.distance);
+                let target = ordnance::nearest(&enemies, origin, direction, limit);
+                let end = origin + *direction * target.map_or(limit, |(_, _, hit)| hit.distance);
+                if source.is_none()
+                    && let Some(gun) = weapon
+                {
+                    let shot =
+                        survival
+                            .ordnance
+                            .fire(survivor.id, gun, origin, end, Some(inventory));
+                    if let Some((_, id, _)) = target {
+                        survival
+                            .ordnance
+                            .impact(&shot, Some(id), end, -*direction, 7);
+                    } else if let Some(hit) = solid {
+                        let material = surfaces
+                            .get(hit.entity)
+                            .map_or(0, |f| ((f.0 >> 20) & 0x1f) as u8);
+                        survival
+                            .ordnance
+                            .impact(&shot, None, end, hit.normal, material);
+                    }
+                    source = Some(shot);
+                }
+                let Some((entity, walker_id, hit)) = target else {
                     continue;
                 };
                 let amount = weapon.map_or(game.tuning.melee_damage, |gun| {
@@ -351,11 +412,14 @@ pub(super) fn shoot(
                 let Ok(damage) = ResolvedDamage::new(amount) else {
                     continue;
                 };
-                let Ok((_, _, _, mut life)) = enemies.get_mut(entity) else {
+                let Ok((_, _, _, _, mut life)) = enemies.get_mut(entity) else {
                     continue;
                 };
                 let points = match life.apply(damage) {
                     Ok(DamageOutcome::ActorDied { .. }) => {
+                        if let Some(shot) = &source {
+                            survival.ordnance.kill(shot, walker_id, end, 0);
+                        }
                         commands.entity(entity).despawn();
                         survival.remaining = survival.remaining.saturating_sub(1);
                         survivor.kills = survivor.kills.saturating_add(1);

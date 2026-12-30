@@ -1,4 +1,4 @@
-use super::{Survival, Survivor, Walker, collision, survivors};
+use super::{Survival, Survivor, Walker, collision, ordnance, survivors};
 use crate::{
     access::{DoorBlocker, ZoneAccess},
     assets::GameDefinition,
@@ -183,7 +183,8 @@ pub(super) fn chase(
     mut commands: Commands,
     game: Res<GameDefinition>,
     time: Res<Time<Fixed>>,
-    survival: Res<Survival>,
+    mut survival: ResMut<Survival>,
+    goo: Option<Res<crate::maps::dierise::Goo>>,
     mut navigation: ResMut<Navigation>,
     access: Res<ZoneAccess>,
     slide: MoveAndSlide,
@@ -236,11 +237,17 @@ pub(super) fn chase(
         let heading = (walker.goal.unwrap_or(goal) - feet)
             .with_y(0.)
             .normalize_or_zero();
-        if heading != Vec3::ZERO {
+        let wet = walker.vertical >= -1. && goo.as_deref().is_some_and(|f| f.wet_at(feet));
+        if wet && walker.slide.is_none() {
+            survival.ordnance.contact(Some(walker.id), feet);
+        }
+        let slipping = ordnance::Slide::step(&mut walker, heading, wet, &game, dt);
+        if slipping.is_none() && heading != Vec3::ZERO {
             pose.rotation = Transform::IDENTITY.looking_to(heading, Vec3::Y).rotation;
         }
         let close = delta.length_squared() < 1.45_f32.powi(2);
         if close
+            && slipping.is_none()
             && walker.attack <= 0.
             && Dir3::new(delta).is_ok_and(|ray| {
                 spatial
@@ -270,7 +277,7 @@ pub(super) fn chase(
                 grounded: walker.vertical >= -1.,
             },
             origin,
-            heading * speed + Vec3::Y * walker.vertical,
+            slipping.unwrap_or(heading * speed) + Vec3::Y * walker.vertical,
             time.delta(),
             &filter,
         );
@@ -278,7 +285,10 @@ pub(super) fn chase(
             walker.vertical = 0.;
         }
         pose.translation = motion.position - CENTER;
-        if speed > 0. && pose.translation.distance_squared(feet) < (speed * dt * 0.2).powi(2) {
+        if slipping.is_none()
+            && speed > 0.
+            && pose.translation.distance_squared(feet) < (speed * dt * 0.2).powi(2)
+        {
             walker.stuck += dt;
         } else {
             walker.stuck = 0.;
