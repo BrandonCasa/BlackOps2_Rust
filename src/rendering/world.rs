@@ -114,7 +114,7 @@ pub(crate) struct ActorLighting {
     fog: super::fog::WorldFogDefinition,
     lights: crate::native_fx::lighting::Source,
     outdoor: String,
-    lookup: [Vec4; 3],
+    lookup: [Vec4; 4],
 }
 
 impl ActorLighting {
