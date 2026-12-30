@@ -1,6 +1,6 @@
 use super::{
     ControlSettings, DARK, ENEMY, FRIEND, LocalPlayer, MUTED, MatchRules, Menu, MenuFont, ORANGE,
-    PALE, Page, Phase, Soldier, canvas, frame, label, rect, short,
+    PALE, Page, Phase, Soldier, canvas, frame, icon, label, rect, short,
 };
 use crate::{
     input::Action,
@@ -28,10 +28,34 @@ struct Board {
     ping: Option<u32>,
 }
 
-#[derive(Default)]
 pub(super) struct State {
     board: Option<Board>,
     until: f32,
+    header: ImageNode,
+    row: ImageNode,
+    footer: ImageNode,
+}
+
+// Keep the vector plates loaded between presses of the scoreboard key.
+impl FromWorld for State {
+    fn from_world(world: &mut World) -> Self {
+        let server = world.resource::<AssetServer>();
+        Self {
+            board: None,
+            until: 0.,
+            header: icon(server, "board_header", Color::WHITE),
+            row: icon(server, "board_row", Color::WHITE),
+            footer: icon(server, "board_footer", Color::WHITE),
+        }
+    }
+}
+
+const HEADER: f32 = 120.;
+const ROW: f32 = 25.;
+const FOOTER: f32 = 52.;
+
+fn column(index: usize, top: f32) -> Node {
+    rect(530. + index as f32 * 100., top, 100., 21.)
 }
 
 pub(super) fn update(
@@ -122,6 +146,11 @@ pub(super) fn update(
         rules.mode.title().to_uppercase(),
         rules.round
     );
+    let height = board.lines.len() as f32 * ROW;
+    let top = ((720. - HEADER - height - FOOTER) * 0.5).floor();
+    let rows = top + HEADER;
+    let bottom = rows + height;
+    let center = TextLayout::justify(Justify::Center);
     commands
         .spawn((
             Scoreboard,
@@ -131,72 +160,82 @@ pub(super) fn update(
         ))
         .with_children(|root| {
             root.spawn(frame()).with_children(|p| {
-                p.spawn((rect(131., 41., 1018., 635.), BackgroundColor(DARK)));
-                p.spawn((rect(132., 41., 1016., 3.), BackgroundColor(ORANGE)));
-                p.spawn((label(&face, title, 40., ORANGE), rect(158., 59., 545., 47.)));
-                p.spawn((label(&face, status, 17., PALE), rect(161., 108., 482., 22.)));
+                p.spawn((state.header.clone(), rect(128., top, 1024., HEADER)));
+                p.spawn((rect(128., rows, 1024., height), BackgroundColor(DARK)));
+                p.spawn((state.footer.clone(), rect(128., bottom, 1024., FOOTER)));
+                p.spawn((
+                    label(&face, title, 40., ORANGE),
+                    rect(150., top + 12., 450., 47.),
+                ));
+                p.spawn((
+                    label(&face, status, 17., PALE),
+                    rect(152., top + 57., 450., 22.),
+                ));
                 for (index, value) in board.scores.iter().enumerate() {
                     let ink = if index == me.team as usize {
                         FRIEND
                     } else {
                         ENEMY
                     };
-                    let x = 1122. - (board.scores.len() - index) as f32 * 80.;
+                    let x = 1136. - (board.scores.len() - index) as f32 * 88.;
                     p.spawn((
-                        label(&face, format!("TEAM {}", index + 1), 14., MUTED),
-                        rect(x, 70., 79., 19.),
-                    ));
+                        label(&face, format!("TEAM {}", index + 1), 15., MUTED),
+                        rect(x, top + 16., 88., 19.),
+                    ))
+                    .insert(center);
+                    let size = if *value < 10000 { 32. } else { 26. };
                     p.spawn((
-                        label(&face, value.to_string(), 25., ink),
-                        rect(x, 92., 79., 30.),
-                    ));
+                        label(&face, value.to_string(), size, ink),
+                        rect(x, top + 50. - size * 0.5, 88., 36.),
+                    ))
+                    .insert(center);
+                    p.spawn((rect(x + 12., top + 71., 64., 2.), BackgroundColor(ink)));
                 }
+                let name_x = if rules.mode.team_based() { 174. } else { 150. };
                 p.spawn((
                     label(&face, "PLAYER", 15., MUTED),
-                    rect(189., 143., 240., 21.),
+                    rect(name_x, rows - 23., 240., 21.),
                 ));
                 for (i, name) in ["SCORE", "KILLS", "DEATHS", "ASSISTS", "CAPTURES", "DEFENDS"]
                     .iter()
                     .enumerate()
                 {
-                    p.spawn((
-                        label(&face, *name, 15., MUTED),
-                        rect(505. + i as f32 * 103., 143., 96., 21.),
-                    ));
+                    p.spawn((label(&face, *name, 15., MUTED), column(i, rows - 23.)))
+                        .insert(center);
                 }
                 for (i, line) in board.lines.iter().enumerate() {
-                    let y = 168. + i as f32 * 25.;
-                    let ink = if line.local {
-                        Color::BLACK
+                    let y = rows + i as f32 * ROW;
+                    let (ink, tint) = if line.local {
+                        (Color::BLACK, ORANGE)
                     } else {
-                        Color::WHITE
-                    };
-                    let bg = if line.local {
-                        ORANGE
-                    } else {
-                        Color::srgba(0.18, 0.23, 0.27, 0.5)
+                        (Color::WHITE, Color::srgba(0.22, 0.27, 0.31, 0.68))
                     };
                     let ally = line.local || rules.mode.team_based() && me.team == line.team;
-                    p.spawn((rect(158., y, 963., 23.), BackgroundColor(bg)));
                     p.spawn((
-                        rect(158., y, 4., 23.),
+                        ImageNode {
+                            color: tint,
+                            ..state.row.clone()
+                        },
+                        rect(128., y, 1024., ROW - 1.),
+                    ));
+                    p.spawn((
+                        rect(128., y, 5., ROW - 1.),
                         BackgroundColor(if ally { FRIEND } else { ENEMY }),
                     ));
                     if rules.mode.team_based() {
                         p.spawn((
-                            label(&face, (line.team + 1).to_string(), 15., ink),
-                            rect(169., y + 3., 18., 20.),
-                        ));
+                            label(&face, (line.team + 1).to_string(), 16., ink),
+                            rect(138., y + 3., 28., 20.),
+                        ))
+                        .insert(center);
                     }
                     p.spawn((
                         label(&face, &line.name, 18., ink),
-                        rect(189., y + 2., 300., 21.),
+                        rect(name_x, y + 2., 530. - name_x, 21.),
                     ));
                     for (j, stat) in line.stats.iter().enumerate() {
-                        p.spawn((
-                            label(&face, stat.to_string(), 18., ink),
-                            rect(505. + j as f32 * 103., y + 2., 93., 21.),
-                        ));
+                        p.spawn((label(&face, stat.to_string(), 18., ink), column(j, y + 2.)))
+                            .insert(center);
                     }
                 }
                 let note = if board.phase == Phase::Finished {
@@ -204,7 +243,10 @@ pub(super) fn update(
                 } else {
                     "ESC    MATCH MENU"
                 };
-                p.spawn((label(&face, note, 17., PALE), rect(158., 635., 420., 25.)));
+                p.spawn((
+                    label(&face, note, 17., PALE),
+                    rect(150., bottom + 14., 232., 25.),
+                ));
                 if board.phase == Phase::Finished
                     && let Some(standing) = rules.player(me.id)
                 {
@@ -220,15 +262,17 @@ pub(super) fn update(
                         )
                     };
                     p.spawn((
-                        label(&face, award, 17., ORANGE),
-                        rect(561., 635., 458., 25.),
-                    ));
+                        label(&face, award, 16., ORANGE),
+                        rect(386., bottom + 15., 620., 25.),
+                    ))
+                    .insert(center);
                 }
                 if let Some(ms) = board.ping {
                     p.spawn((
                         label(&face, format!("{ms} MS"), 17., MUTED),
-                        rect(1030., 635., 90., 25.),
-                    ));
+                        rect(1010., bottom + 14., 120., 25.),
+                    ))
+                    .insert(TextLayout::justify(Justify::Right));
                 }
             });
         });

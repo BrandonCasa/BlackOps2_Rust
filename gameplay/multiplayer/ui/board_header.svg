@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="60" viewBox="0 0 1024 120">
+  <defs>
+    <linearGradient id="visor">
+      <stop stop-color="#070808" stop-opacity=".98"/>
+      <stop offset=".48" stop-color="#020305" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#030507" stop-opacity=".97"/>
+    </linearGradient>
+    <linearGradient id="amber">
+      <stop stop-color="#ff6309"/>
+      <stop offset=".6" stop-color="#ff4003"/>
+      <stop offset="1" stop-color="#ff4003" stop-opacity=".22"/>
+    </linearGradient>
+    <linearGradient id="columns" x2="0" y2="1">
+      <stop stop-color="#101518"/>
+      <stop offset=".24" stop-color="#0b0e11"/>
+      <stop offset="1" stop-color="#060809"/>
+    </linearGradient>
+    <pattern id="mesh" width="6" height="6" patternUnits="userSpaceOnUse">
+      <path d="M0 1H1M3 4H4" stroke="#fff" stroke-opacity=".027"/>
+    </pattern>
+  </defs>
+  <path d="M0 1H316L322 7H1012L1024 19V88H0Z" fill="url(#visor)"/>
+  <path d="M0 6H316L322 12H1012L1024 24V88H0Z" fill="url(#mesh)"/>
+  <path d="M0 0H314L318 4H0ZM320 0H325L329 4H324ZM331 0H336L340 4H335Z" fill="url(#amber)"/>
+  <path d="M322 7.5H1012L1023.5 19V87.5H0" fill="none" stroke="#d6efff" stroke-opacity=".22"/>
+  <path d="M0 88H1024V119H0Z" fill="url(#columns)"/>
+  <path d="M402.5 94V113M502.5 94V113M602.5 94V113M702.5 94V113M802.5 94V113M902.5 94V113" stroke="#d1e3f1" stroke-opacity=".14"/>
+  <path d="M0 119.5H1024" stroke="#cfebff" stroke-opacity=".35"/>
+</svg>

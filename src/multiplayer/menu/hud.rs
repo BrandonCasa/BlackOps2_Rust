@@ -1,3 +1,4 @@
+mod counters;
 mod loading;
 mod radar;
 mod scoreboard;
@@ -33,6 +34,16 @@ fn text_shadow() -> TextShadow {
     }
 }
 
+fn caption_shade() -> BackgroundGradient {
+    let shade = Color::srgba(0., 0., 0., 0.44);
+    BackgroundGradient::from(LinearGradient::to_right(vec![
+        ColorStop::auto(Color::NONE),
+        ColorStop::percent(shade, 18),
+        ColorStop::percent(shade, 82),
+        ColorStop::auto(Color::NONE),
+    ]))
+}
+
 #[derive(Component)]
 struct HudLayer;
 
@@ -54,13 +65,11 @@ fn overlay_visibility(
 #[derive(Component)]
 enum Readout {
     Clock,
-    Score,
-    Mode,
+    Round,
     Hint,
     Weapon,
-    Magazine,
-    Reserve,
-    Gear,
+    Lethal,
+    Tactical,
     Health,
     RewardKey(usize),
     Reward(usize),
@@ -90,7 +99,11 @@ fn opening_the_match_menu_hides_both_hud_layers_until_resume() {
 fn a_joining_player_builds_the_hud_once_with_the_hosts_rules() {
     use crate::multiplayer::{Level, rules::Mode};
 
-    for hardcore in [true, false] {
+    for (mode, hardcore) in [
+        (Mode::TeamDeathmatch, true),
+        (Mode::TeamDeathmatch, false),
+        (Mode::GunGame, false),
+    ] {
         let mut app = App::new();
         let level: Level = serde_json::from_value(serde_json::json!({
             "map": "test", "spawns": [], "objectives": []
@@ -110,10 +123,9 @@ fn a_joining_player_builds_the_hud_once_with_the_hosts_rules() {
             .query_filtered::<&Visibility, With<HudLayer>>();
         assert_eq!(layers.iter(app.world()).count(), 0);
 
-        app.world_mut()
-            .resource_mut::<MatchRules>()
-            .settings
-            .hardcore = hardcore;
+        let mut host = MatchRules::new(mode, &[]);
+        host.settings.hardcore = hardcore;
+        app.insert_resource(host);
         app.world_mut().spawn(LocalPlayer);
         app.update();
         assert_eq!(layers.iter(app.world()).count(), 2);
@@ -134,6 +146,13 @@ fn a_joining_player_builds_the_hud_once_with_the_hosts_rules() {
             feedback.iter(world).any(|f| matches!(f, Feedback::Ammo)),
             !hardcore
         );
+        let mut meters = world.query::<&ChargeMeter>();
+        assert_eq!(
+            meters.iter(world).count(),
+            if hardcore || mode.party() { 0 } else { 3 }
+        );
+        let mut counters = world.query::<&counters::Counter>();
+        assert_eq!(counters.iter(world).count(), if hardcore { 0 } else { 4 });
         let mut readouts = world.query::<&Readout>();
         assert_eq!(
             readouts.iter(world).any(|r| matches!(r, Readout::Health)),
@@ -221,6 +240,57 @@ pub(super) fn install(app: &mut App) {
         );
 }
 
+// Keep coordinates local to the SVG view boxes, including the two counters on
+// each plate. The whole weapon plate inherits one visibility during play.
+fn plates(parent: &mut ChildSpawnerCommands, server: &AssetServer, face: &MenuFont, mode: &str) {
+    use counters::Kind;
+    let strip = icon(server, "digits", Color::WHITE).image;
+    let field = |p: &mut ChildSpawnerCommands, item, size, node| {
+        let justify = if matches!(item, Readout::Weapon) {
+            Justify::Right
+        } else {
+            Justify::Center
+        };
+        p.spawn((
+            item,
+            label(face, "", size, Color::WHITE),
+            text_shadow(),
+            node,
+        ))
+        .insert(TextLayout::justify(justify));
+    };
+    parent
+        .spawn((
+            icon(server, "score", Color::WHITE),
+            rect(38., 586., 246., 106.),
+        ))
+        .with_children(|p| {
+            p.spawn((
+                label(face, mode.to_uppercase(), 16., MUTED),
+                text_shadow(),
+                rect(93., 4., 150., 20.),
+            ));
+            field(p, Readout::Clock, 21., rect(8., 1., 72., 23.));
+            field(p, Readout::Round, 16., rect(59., 42., 48., 20.));
+            field(p, Readout::Health, 18., rect(32., 75., 102., 23.));
+            Kind::Ours.spawn(p, &strip, 136., 27., 86., 40.);
+            Kind::Rival.spawn(p, &strip, 133., 70., 86., 29.);
+        });
+    parent
+        .spawn((
+            Feedback::Ammo,
+            icon(server, "ammo", Color::WHITE),
+            rect(1008., 586., 234., 106.),
+        ))
+        .with_children(|p| {
+            field(p, Readout::Weapon, 18., rect(15., 3., 194., 22.));
+            field(p, Readout::Lethal, 16., rect(12., 79., 87., 21.));
+            field(p, Readout::Tactical, 16., rect(104., 79., 91., 21.));
+            Kind::Magazine.spawn(p, &strip, 17., 27., 88., 47.);
+            Kind::Reserve.spawn(p, &strip, 127., 40., 77., 33.);
+        });
+}
+
 fn setup(
     mut commands: Commands,
     rules: Res<MatchRules>,
@@ -253,107 +323,81 @@ fn setup(
                         icon(&server, "reticle", Color::WHITE),
                         rect(616., 336., 48., 48.),
                     ));
-                    p.spawn((
-                        icon(&server, "score", Color::WHITE),
-                        rect(40., 565., 293., 118.),
-                    ));
-                    p.spawn((
-                        Feedback::Ammo,
-                        icon(&server, "ammo", Color::WHITE),
-                        rect(947., 565., 293., 118.),
-                    ));
-                    for (readout, size, color, node) in [
-                        (Readout::Clock, 24., Color::WHITE, rect(69., 588., 76., 30.)),
-                        (
-                            Readout::Score,
-                            26.,
-                            Color::WHITE,
-                            rect(69., 617., 248., 34.),
-                        ),
-                        (Readout::Mode, 16., MUTED, rect(69., 651., 246., 21.)),
-                        (
-                            Readout::Weapon,
-                            18.,
-                            Color::WHITE,
-                            rect(974., 586., 241., 21.),
-                        ),
-                        (
-                            Readout::Magazine,
-                            42.,
-                            Color::WHITE,
-                            rect(1040., 606., 82., 51.),
-                        ),
-                        (
-                            Readout::Reserve,
-                            25.,
-                            Color::WHITE,
-                            rect(1124., 620., 95., 33.),
-                        ),
-                        (
-                            Readout::Gear,
-                            16.,
-                            Color::WHITE,
-                            rect(977., 654., 239., 21.),
-                        ),
-                        (Readout::Health, 17., FRIEND, rect(151., 593., 140., 23.)),
-                    ] {
-                        let right =
-                            matches!(readout, Readout::Weapon | Readout::Magazine | Readout::Gear);
-                        let mut entity = p.spawn((readout, label(&face, "", size, color), node));
-                        if right {
-                            entity.insert(TextLayout::no_wrap().with_justify(Justify::Right));
-                        }
-                    }
+                    plates(p, &server, &face, rules.mode.title());
                     if !rules.mode.party() {
                         for (index, id) in config.streaks.iter().enumerate() {
-                            let y = 385. + index as f32 * 59.;
-                            p.spawn((
-                                rect(1128., y, 106., 54.),
-                                BackgroundColor(Color::srgba(0.025, 0.055, 0.076, 0.73)),
-                            ));
+                            let x = 1122. - index as f32 * 4.;
+                            let y = 430. + index as f32 * 50.;
+                            p.spawn((icon(&server, "streak", Color::WHITE), rect(x, y, 118., 46.)));
                             p.spawn((
                                 RewardIcon {
                                     index,
                                     id: id.clone(),
                                 },
                                 reward_icon(&server, id),
-                                rect(1182., y + 2., 48., 48.),
+                                rect(x + 69., y + 3., 40., 40.),
                             ));
+                            for (item, top, tint) in [
+                                (Readout::RewardKey(index), 4., Color::WHITE),
+                                (Readout::Reward(index), 24., MUTED),
+                            ] {
+                                p.spawn((
+                                    item,
+                                    label(&face, "", 15., tint),
+                                    text_shadow(),
+                                    rect(x - 9., y + top, 64., 18.),
+                                ))
+                                .insert(TextLayout::justify(Justify::Right));
+                            }
+                            // Rotate the entire channel so the bottom stays anchored.
                             p.spawn((
-                                Readout::RewardKey(index),
-                                label(&face, "", 16., Color::WHITE),
-                                rect(1135., y + 6., 48., 20.),
-                            ));
-                            p.spawn((
-                                Readout::Reward(index),
-                                label(&face, "", 15., MUTED),
-                                rect(1135., y + 28., 48., 20.),
-                            ));
-                            p.spawn((
-                                rect(1128., y + 51., 106., 3.),
-                                BackgroundColor(Color::srgba(0.65, 0.82, 0.91, 0.36)),
-                            ));
-                            p.spawn((
+                                rect(x + 60., y + 2., 4., 42.),
+                                UiTransform::from_rotation(Rot2::radians((6_f32 / 42.).atan())),
+                                BackgroundColor(Color::srgba(0.65, 0.82, 0.91, 0.28)),
+                            ))
+                            .with_child((
                                 ChargeMeter(index),
-                                rect(1128., y + 51., 0., 3.),
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    bottom: px(0.),
+                                    width: percent(100),
+                                    height: percent(0),
+                                    ..default()
+                                },
                                 BackgroundColor(FRIEND),
                             ));
                         }
                     }
                 }
-                p.spawn((
+                p.spawn(Node {
+                    justify_content: JustifyContent::Center,
+                    ..rect(296., 51., 688., 30.)
+                })
+                .with_child((
                     Readout::Hint,
                     label(&face, "", 21., Color::WHITE),
                     text_shadow(),
-                    rect(296., 55., 688., 36.),
-                ))
-                .insert(TextLayout::no_wrap().with_justify(Justify::Center));
+                    caption_shade(),
+                    Visibility::Hidden,
+                    Node {
+                        padding: UiRect::axes(px(56.), px(4.)),
+                        ..default()
+                    },
+                ));
                 for index in 0..5 {
                     p.spawn((
                         Readout::Feed(index),
                         label(&face, "", 16., PALE),
                         text_shadow(),
-                        rect(55., 422. + index as f32 * 22., 470., 23.),
+                        caption_shade(),
+                        Visibility::Hidden,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(13.),
+                            top: px(450. + index as f32 * 22.),
+                            padding: UiRect::axes(px(28.), px(2.)),
+                            ..default()
+                        },
                     ));
                 }
             });
@@ -362,24 +406,29 @@ fn setup(
 
 fn feedback(
     actor: Query<(&Soldier, &WeaponInventory, &Vitality), With<LocalPlayer>>,
-    mut images: Query<(&Feedback, &mut ImageNode)>,
+    mut images: Query<(&Feedback, &mut ImageNode, &mut Visibility)>,
 ) {
     let Ok((soldier, inventory, life)) = actor.single() else {
         return;
     };
-    for (effect, mut image) in &mut images {
+    let first_person = health(life) > 0 && !soldier.remote_camera();
+    for (effect, mut image, mut visibility) in &mut images {
         let alpha = match effect {
-            Feedback::Ammo if health(life) > 0 && !soldier.remote_camera() => 1.,
-            Feedback::Ammo => 0.,
+            Feedback::Ammo => {
+                visibility.set_if_neq(if first_person {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+                continue;
+            }
             Feedback::Damage => {
                 soldier
                     .damage_flash
                     .max(if health(life) <= 25 { 0.48 } else { 0. })
             }
             Feedback::Hit => soldier.hit_marker,
-            Feedback::Crosshair if health(life) > 0 && !soldier.remote_camera() => {
-                0.86 * (1. - inventory.ads)
-            }
+            Feedback::Crosshair if first_person => 0.86 * (1. - inventory.ads),
             Feedback::Crosshair => 0.,
         }
         .clamp(0., 1.);
@@ -397,9 +446,12 @@ fn readouts(
     rules: Res<MatchRules>,
     menu: Res<Menu>,
     server: Res<AssetServer>,
+    images: Res<Assets<Image>>,
+    mut commands: Commands,
+    mut counters: Query<(Entity, &mut counters::Counter, Option<&Children>)>,
     mut icons: Query<(&mut RewardIcon, &mut ImageNode)>,
     mut meters: Query<(&ChargeMeter, &mut Node, &mut BackgroundColor)>,
-    mut text: Query<(&Readout, &mut Text, &mut TextColor)>,
+    mut text: Query<(&Readout, &mut Text, &mut TextColor, &mut Visibility)>,
 ) {
     if menu.page != Page::Playing || rules.phase == Phase::Finished {
         return;
@@ -413,6 +465,15 @@ fn readouts(
     let current = inventory.active();
     let definition = inventory.definition(&soldier.weapons);
     let alive = health(life) > 0;
+    if !counters.is_empty() {
+        let score = scores(&rules, soldier.id, standing.team);
+        let magazine = current.map(|gun| gun.magazine + gun.left_magazine.unwrap_or(0));
+        let reserve = definition.map(|w| inventory.reserve(w));
+        for (entity, mut counter, children) in &mut counters {
+            let value = counter.value(score, magazine, reserve);
+            counter.draw(value, &images, &mut commands, entity, children);
+        }
+    }
     let costs = standing.streaks.each_ref().map(|id| {
         catalog()
             .scorestreaks
@@ -432,10 +493,10 @@ fn readouts(
     }
     for (meter, mut node, mut background) in &mut meters {
         let ready = standing.ready[meter.0];
-        let width = px(106. * charges[meter.0].0);
+        let height = percent(100. * charges[meter.0].0);
         let color = if ready { ORANGE } else { FRIEND };
-        if node.width != width {
-            node.width = width;
+        if node.height != height {
+            node.height = height;
         }
         if background.0 != color {
             background.0 = color;
@@ -447,24 +508,13 @@ fn readouts(
             .find(|p| p.id == id)
             .map_or("Player", |p| p.name.as_str())
     };
-    for (item, mut text, mut tint) in &mut text {
+    for (item, mut text, mut tint, mut visibility) in &mut text {
         let mut color = tint.0;
         let value = match *item {
             Readout::Clock if rules.overtime => "OT".into(),
             Readout::Clock if rules.settings.time_limit == 0 => "—".into(),
             Readout::Clock => clock(rules.remaining.max(0.).ceil() as u32),
-            Readout::Score => {
-                let (ours, theirs) = scores(&rules, soldier.id, standing.team);
-                color = if ours > theirs {
-                    FRIEND
-                } else if ours < theirs {
-                    ENEMY
-                } else {
-                    Color::WHITE
-                };
-                format!("{ours}   /   {theirs}")
-            }
-            Readout::Mode => format!("{}    R{}", rules.mode.title().to_uppercase(), rules.round),
+            Readout::Round => format!("R{}", rules.round),
             Readout::Hint
                 if !alive
                     && rules.phase == Phase::Playing
@@ -479,11 +529,6 @@ fn readouts(
                 controls.label(Action::Interact)
             ),
             Readout::Hint => rules.hint(soldier.id).to_uppercase(),
-            Readout::Weapon | Readout::Magazine | Readout::Reserve | Readout::Gear
-                if !alive || soldier.remote_camera() =>
-            {
-                String::new()
-            }
             Readout::Weapon => {
                 if matches!(
                     inventory.action,
@@ -498,20 +543,8 @@ fn readouts(
                         .unwrap_or_default()
                 }
             }
-            Readout::Magazine => current
-                .map(|gun| {
-                    let magazine = gun.magazine + gun.left_magazine.unwrap_or(0);
-                    color = if magazine == 0 { ENEMY } else { Color::WHITE };
-                    magazine.to_string()
-                })
-                .unwrap_or_default(),
-            Readout::Reserve => definition
-                .map(|w| format!("/  {}", inventory.reserve(w)))
-                .unwrap_or_default(),
-            Readout::Gear => format!(
-                "LETHAL   {}       TACTICAL   {}",
-                soldier.grenades, soldier.tactical
-            ),
+            Readout::Lethal => format!("LETHAL  {}", soldier.grenades),
+            Readout::Tactical => format!("TACTICAL  {}", soldier.tactical),
             Readout::Health if !alive => {
                 color = ENEMY;
                 "SPECTATING".into()
@@ -558,6 +591,11 @@ fn readouts(
                 .unwrap_or_default(),
         };
         if text.0 != value {
+            visibility.set_if_neq(if value.is_empty() {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            });
             text.0 = value;
         }
         if tint.0 != color {

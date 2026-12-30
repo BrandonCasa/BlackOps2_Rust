@@ -178,16 +178,23 @@ mod tests {
         for name in [
             "ammo",
             "arrow",
+            "board_footer",
+            "board_header",
+            "board_row",
             "damage",
+            "digits",
             "hit",
             "locked",
             "player",
             "point",
             "point_empty",
+            "radar",
             "rank",
             "reticle",
             "score",
             "selection",
+            "streak",
+            "target",
             "waypoint",
         ] {
             let path = root.join(format!("{name}.svg"));

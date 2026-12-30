@@ -1,11 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="192" height="108" viewBox="0 0 192 108">
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">
   <defs>
-    <radialGradient id="edge" r=".7">
-      <stop offset=".42" stop-color="#ff0800" stop-opacity="0"/>
-      <stop offset=".63" stop-color="#ae0301" stop-opacity=".16"/>
-      <stop offset=".78" stop-color="#840000" stop-opacity=".56"/>
-      <stop offset="1" stop-color="#2b0000"/>
+    <radialGradient id="vignette" r=".7">
+      <stop offset=".42" stop-color="#a40400" stop-opacity="0"/>
+      <stop offset=".64" stop-color="#800100" stop-opacity=".17"/>
+      <stop offset=".78" stop-color="#590000" stop-opacity=".54"/>
+      <stop offset="1" stop-color="#0d0000" stop-opacity=".96"/>
     </radialGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#5c0200" stop-opacity=".37"/>
+      <stop offset=".13" stop-color="#7f0000" stop-opacity="0"/>
+      <stop offset=".87" stop-color="#7f0000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#3f0000" stop-opacity=".42"/>
+    </linearGradient>
   </defs>
-  <path d="M0 0H192V108H0Z" fill="url(#edge)"/>
+  <path d="M0 0H320V180H0Z" fill="url(#vignette)"/>
+  <path d="M0 0H320V180H0Z" fill="url(#edge)"/>
 </svg>

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="280" height="40" viewBox="0 0 280 40">
+  <!-- Ten equal cells, with space for the rake and the shadow on both sides. -->
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".55" stop-color="#fff"/>
+      <stop offset="1" stop-color="#b9c6cc"/>
+    </linearGradient>
+    <g id="figures" fill-rule="evenodd" transform="translate(9 3) skewX(-10)">
+      <path d="M3 0H13L16 3V31L13 34H3L0 31V3ZM5 5V29H11V5Z"/>
+      <path transform="translate(28)" d="M3 4L9 0H12V34H7V7L3 9Z"/>
+      <path transform="translate(56)" d="M0 3L3 0H13L16 3V14L5 24V29H16V34H0V22L11 12V5H5V10H0Z"/>
+      <path transform="translate(84)" d="M0 0H16V14L13 17L16 20V31L13 34H0V29H11V20L10 19H4V14H10L11 13V5H0Z"/>
+      <path transform="translate(112)" d="M4 0H9L5 20H11V10H16V34H11V25H0V20Z"/>
+      <path transform="translate(140)" d="M0 0H16V5H5V14H13L16 17V31L13 34H0V29H11V19H0Z"/>
+      <path transform="translate(168)" d="M3 0H16V5H5V14H13L16 17V31L13 34H3L0 31V3ZM5 19V29H11V19Z"/>
+      <path transform="translate(196)" d="M0 0H16V5L8 34H2.5L10.5 5H0Z"/>
+      <path transform="translate(224)" d="M3 0H13L16 3V14L13 17L16 20V31L13 34H3L0 31V20L3 17L0 14V3ZM5 5V14H11V5ZM5 19V29H11V19Z"/>
+      <path transform="translate(252)" d="M3 0H13L16 3V31L13 34H0V29H11V20H3L0 17V3ZM5 5V15H11V5Z"/>
+    </g>
+  </defs>
+  <use xlink:href="#figures" transform="translate(.6 1.2)" stroke="#000" stroke-width="1.5" opacity=".72"/>
+  <use xlink:href="#figures" fill="url(#ink)"/>
+</svg>
