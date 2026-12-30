@@ -162,13 +162,24 @@ cargo run --locked -- --map deadair
   Drop a Siren beacon to draw a crowd, then shoot the beacon with the Relay-9
   to detonate it early for double damage. Pack-a-Punch turns the Relay-9 into
   Nine Lives and the Siren into Last Broadcast.
+- Take either ramp behind spawn up to the stern gallery. Buy Undertow at the
+  torpedo rack to pull enemies into a crushing vortex. Electrify it with
+  Relay-9 or upgrade it to Maelstrom for a wider reach.
+- Look for three glowing fuses on the port, starboard and bow railings.
+  Recover them to power the Pulse console on the gallery. It fires three
+  electrical sweeps and recharges at the start of each round.
 - Kill five zombies inside each of the three amber relay rings in any order.
   Hold Interact at the tower console to go on air. Score nine kills inside
   the red ring during the rush to earn 3,750 points and the Arc Shield.
   The shield automatically stuns nearby enemies. Five kills recharge it.
-  Open the scoreboard at any time for a reminder.
+- Return to the tower to summon the Jammer. Get clear of the pink rings
+  before lightning strikes. Below half health, the Jammer sprints and
+  targets three locations at once. Each win awards 2,500 points and boosts
+  weapon damage by 15% for the session, up to 75%.
+- Open the scoreboard for quest instructions and fuse progress.
 
 See the offscreen Vulkan captures of [Uplink](docs/dead-air/uplink.jpg),
+[the stern gallery and shipwreck](docs/dead-air/gallery.jpg),
 [the live broadcast](docs/dead-air/on-air.jpg) and [the shield aurora](docs/dead-air/shield.jpg).
 These show the procedural scenery before the film pass, characters and HUD.
 The [station layout](docs/dead-air/station.jpg) and [weapon emitters](docs/dead-air/emitters.jpg)
