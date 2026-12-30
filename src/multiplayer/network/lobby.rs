@@ -77,6 +77,30 @@ fn on_lan(ip: IpAddr) -> bool {
     }
 }
 
+fn port_conflict(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+    )
+}
+
+// TCP and UDP reservations are independent in both directions. Hold each
+// candidate until TCP has claimed the same port, with bounded retries.
+fn shared_port(
+    mut reserve: impl FnMut() -> io::Result<UdpSocket>,
+) -> io::Result<(TcpListener, UdpSocket)> {
+    let mut remaining = 16;
+    loop {
+        let socket = reserve()?;
+        remaining -= 1;
+        match TcpListener::bind(socket.local_addr()?) {
+            Ok(listener) => return Ok((listener, socket)),
+            Err(e) if remaining > 0 && port_conflict(&e) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 impl Discovery {
     pub(super) fn bind(
         requested: SocketAddr,
@@ -86,18 +110,10 @@ impl Discovery {
     ) -> io::Result<Self> {
         let socket = match UdpSocket::bind(listener.local_addr()?) {
             Ok(socket) => socket,
-            Err(error)
-                if requested.port() == 0
-                    && matches!(
-                        error.kind(),
-                        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
-                    ) =>
-            {
-                // TCP and UDP have independent reservations. When the OS picked
-                // a TCP-only port, let UDP choose the shared port instead.
-                let socket = UdpSocket::bind(requested)?;
-                *listener = TcpListener::bind(socket.local_addr()?)?;
-                socket
+            Err(error) if requested.port() == 0 && port_conflict(&error) => {
+                let (tcp, udp) = shared_port(|| UdpSocket::bind(requested))?;
+                *listener = tcp;
+                udp
             }
             Err(error) => return Err(error),
         };

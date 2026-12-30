@@ -66,6 +66,19 @@ fn private_servers_do_not_open_a_discovery_socket() {
 }
 
 #[test]
+fn automatic_discovery_retries_a_udp_candidate_already_taken_on_tcp() {
+    let (occupied, first) = shared_port(|| UdpSocket::bind(loopback())).unwrap();
+    let mut first = Some(first);
+    let (tcp, udp) = shared_port(|| match first.take() {
+        Some(socket) => Ok(socket),
+        None => UdpSocket::bind(loopback()),
+    })
+    .unwrap();
+    assert_ne!(occupied.local_addr().unwrap(), tcp.local_addr().unwrap());
+    assert_eq!(tcp.local_addr().unwrap(), udp.local_addr().unwrap());
+}
+
+#[test]
 fn duplicate_interfaces_collapse_and_full_games_are_excluded() {
     let mut browser = Browser::new(49760).unwrap();
     let advert = |players| Advert {
