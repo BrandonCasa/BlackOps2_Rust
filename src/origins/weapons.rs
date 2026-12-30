@@ -371,6 +371,18 @@ fn load(game: &GameDefinition, root: &Path) -> Result<(Catalog, Sources), String
         let text = |key: &str| source.text(key);
         let number = |key: &str| source.number(name, key);
         weapon.bind_motion(&source.info)?;
+        // Older shared weapon definitions capped several genuine ADS modifiers
+        // at 1.0. Preserve the source multiplier for both solo and co-op.
+        if weapon.mechanics.ads_enabled
+            && weapon.dual_weapon.is_none()
+            && text("adsMoveSpeedScale").is_some()
+        {
+            let scale = number("adsMoveSpeedScale")?;
+            if !scale.is_finite() || scale < 0. {
+                return Err(format!("Weapon {name} has invalid adsMoveSpeedScale"));
+            }
+            weapon.mechanics.movement[1] = scale;
+        }
         // The War Machine and its upgrade share a three-second fuse, but only
         // the unupgraded round ricochets instead of exploding on impact.
         if text("weaponClass") == Some("grenade") && text("forceBounce") == Some("1") {
@@ -822,6 +834,7 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
         ("rechamberTime", "1.1"),
         ("rechamberBoltTime", "0.7"),
         ("adsGunKickReducedKickPercent", "75"),
+        ("adsMoveSpeedScale", "2"),
         ("hipSpreadProneMin", "2.5"),
         ("adsSwayPitchScale", "-2"),
         ("explosionCameraShakeDuration", "500"),
@@ -839,6 +852,7 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
     // The headless host needs draw times without hands, tracks or sound assets.
     let server = survival(&game, &root).unwrap();
     assert_eq!(server[0].mechanics.first_equip_seconds, 0.75);
+    assert_eq!(server[0].mechanics.movement[1], 2.);
     assert!(
         server[0]
             .animation_actions
@@ -852,6 +866,7 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
     bind(&mut game, &root).unwrap();
     let gun = &game.content.weapons[0];
     assert_eq!(gun.animation_actions, server[0].animation_actions);
+    assert_eq!(gun.mechanics.movement, server[0].mechanics.movement);
     assert_eq!(
         gun.mechanics.first_equip_seconds,
         server[0].mechanics.first_equip_seconds

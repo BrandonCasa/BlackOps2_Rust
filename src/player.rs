@@ -41,6 +41,22 @@ pub(crate) struct PreviousEye(pub Vec3);
 #[derive(Component)]
 pub(crate) struct MovementScale(pub f32);
 
+// Weapon ADS values scale the aiming pace. A pistol with a 2.0 modifier
+// therefore walks at 80% of the normal forward speed while fully aimed.
+const ADS_PACE: f32 = 0.4;
+
+pub(crate) fn weapon_movement_scale(
+    weapon: &crate::origins::content::WeaponDefinition,
+    ads: f32,
+) -> f32 {
+    let [hip, aimed] = weapon.mechanics.movement;
+    if weapon.mechanics.ads_enabled && weapon.dual_weapon.is_none() {
+        hip.lerp(aimed * ADS_PACE, ads)
+    } else {
+        hip
+    }
+}
+
 fn remember_eye(mut players: Query<(&Player, &Transform, &mut PreviousEye)>) {
     for (player, pose, mut previous) in &mut players {
         previous.0 = player.eye(pose);
@@ -623,10 +639,7 @@ pub(crate) fn move_player(
     let movement_scale = terrain.scale
         * if denizen { 0.5 } else { 1. }
         * scale.map_or(1., |scale| scale.0)
-        * weapon.map_or(1., |weapon| {
-            weapon.mechanics.movement[0]
-                + (weapon.mechanics.movement[1] - weapon.mechanics.movement[0]) * inventory.ads
-        });
+        * weapon.map_or(1., |weapon| weapon_movement_scale(weapon, inventory.ads));
     let speed = if downed {
         definition.solo_revive.downed_speed
     } else {
@@ -946,6 +959,62 @@ fn movement_test_app() -> (App, Entity) {
         .unwrap();
     app.world_mut().resource_mut::<GameInput>().movement = Vec2::Y;
     (app, id)
+}
+
+#[test]
+fn m1911_and_c96_walk_and_strafe_at_the_same_aimed_pace() {
+    use crate::weapons::WeaponInventory;
+
+    // The two starter pistols have identical exported movement values.
+    for name in ["weapon.m1911_zm", "weapon.c96_zm"] {
+        let (mut app, id) = movement_test_app();
+        let mut pistol = crate::test_support::weapon("weapon.c96_zm").clone();
+        pistol.id.0 = name.into();
+        pistol.mechanics.movement = [1., 2.];
+        assert!((weapon_movement_scale(&pistol, 0.5) - 0.9).abs() < 1e-6);
+        let world = app.world_mut();
+        let tuning = world.resource::<GameDefinition>().tuning.clone();
+        world
+            .resource_mut::<GameDefinition>()
+            .content
+            .weapons
+            .push(pistol.clone());
+        world
+            .get_mut::<WeaponInventory>(id)
+            .unwrap()
+            .grant(&pistol)
+            .unwrap();
+        for (direction, factor) in [(Vec2::Y, 1.), (Vec2::X, tuning.physics.strafe_scale)] {
+            // Match the live comparison: begin each axis from rest. An
+            // immediate right turn retains some forward momentum.
+            app.world_mut().resource_mut::<GameInput>().movement = Vec2::ZERO;
+            for _ in 0..30 {
+                app.update();
+            }
+            for (ads, pace) in [(0., 1.), (1., 0.8), (0., 1.)] {
+                app.world_mut().get_mut::<WeaponInventory>(id).unwrap().ads = ads;
+                for _ in 0..24 {
+                    let mut input = app.world_mut().resource_mut::<GameInput>();
+                    input.ads = ads > 0.;
+                    input.movement = direction;
+                    app.update();
+                }
+                let player = app.world().get::<Player>(id).unwrap();
+                assert!(player.grounded);
+                let expected = tuning.walk_speed * factor * pace;
+                assert!(
+                    (player.velocity.xz().length() - expected).abs() < 0.001,
+                    "{name} {direction:?} ADS {ads}: expected {expected}, got {:?}",
+                    player.velocity
+                );
+            }
+        }
+        pistol.mechanics.ads_enabled = false;
+        assert_eq!(weapon_movement_scale(&pistol, 1.), 1.);
+        pistol.mechanics.ads_enabled = true;
+        pistol.dual_weapon = Some(pistol.id.clone());
+        assert_eq!(weapon_movement_scale(&pistol, 1.), 1.);
+    }
 }
 
 #[test]
