@@ -208,14 +208,21 @@ pub(crate) fn install(app: &mut App) {
 
 // Configure the primary window before Winit creates it. Disabling the
 // focus-loss pause alone still lets a fullscreen game take the desktop.
-fn configure_background_window(world: &mut World) {
+pub(crate) fn windowed(window: &mut Window, visible: bool) {
+    window.mode = bevy::window::WindowMode::Windowed;
+    // Keep capture sizes independent of Windows desktop scaling.
+    window.resolution.set_scale_factor_override(Some(1.));
+    window.focused = false;
+    window.visible = visible;
+    window.decorations = visible;
+}
+
+fn configure_window(world: &mut World, visible: bool) {
     let mut window = world
         .query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>()
         .single_mut(world)
         .expect("validator primary window");
-    window.mode = bevy::window::WindowMode::Windowed;
-    window.focused = false;
-    window.visible = false;
+    windowed(&mut window, visible);
 }
 
 // Keep the 60 Hz fixed tick, the authored action timers and the current
@@ -233,8 +240,9 @@ fn set_speed(world: &mut World, requested: Option<u32>) {
 
 fn install_controller(app: &mut App, controller: Controller) {
     let background = std::env::var_os("ORIGINS_VALIDATOR_BACKGROUND").is_some();
-    if background {
-        configure_background_window(app.world_mut());
+    let windowed = background || std::env::var_os("ORIGINS_VALIDATOR_WINDOWED").is_some();
+    if windowed {
+        configure_window(app.world_mut(), !background);
         app.insert_resource(crate::audio::SilentOutput);
     }
     app.insert_resource(controller)
@@ -243,7 +251,7 @@ fn install_controller(app: &mut App, controller: Controller) {
         .add_systems(
             PreUpdate,
             focus
-                .run_if(move || !background)
+                .run_if(move || !windowed)
                 .after(bevy::input::InputSystems)
                 .before(crate::input::collect),
         )

@@ -32,7 +32,16 @@ class Runner(unittest.TestCase):
             self.assertEqual({call.args[0] for call in rpc.call_args_list}, {"origins/validator/state"})
             summary = json.loads((Path(root) / "report/summary.json").read_text(encoding="utf-8"))
             self.assertIn("different game process", summary["error"])
+            env = launch.call_args.kwargs["env"]
+            self.assertEqual("ORIGINS_VALIDATOR_BACKGROUND" in env, "--background" in options)
+            self.assertEqual("ORIGINS_VALIDATOR_WINDOWED" in env, "--windowed" in options)
             return process, summary
+
+    @patch.dict("os.environ", ORIGINS_VALIDATOR_BACKGROUND="1", ORIGINS_VALIDATOR_WINDOWED="1")
+    def test_window_mode_comes_from_the_command_line(self):
+        self.run_with_foreign_endpoint()
+        self.run_with_foreign_endpoint("--windowed")
+        self.run_with_foreign_endpoint("--background")
 
     def test_wrong_endpoint_never_receives_recovery_commands(self):
         process, _ = self.run_with_foreign_endpoint()

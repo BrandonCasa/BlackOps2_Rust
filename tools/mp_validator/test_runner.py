@@ -12,6 +12,17 @@ from runner import DEFAULT_MAP, Game, main
 
 
 class ArenaTests(unittest.TestCase):
+    def test_menu_is_visible_unless_background_is_requested(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), \
+                patch.dict("os.environ", ORIGINS_MP_BACKGROUND="1"), \
+                patch("runner.subprocess.Popen") as launch, patch.object(Game, "wait"), \
+                patch.object(Game, "state", return_value={}), patch("menu.test_menu", return_value={}):
+            args = ["--exe", __file__, "--log-dir", tmp, "--suite", "menu"]
+            for extra in ([], ["--background"]):
+                self.assertEqual(main(args + extra), 0)
+                env = launch.call_args.kwargs["env"]
+                self.assertEqual("ORIGINS_MP_BACKGROUND" in env, bool(extra))
+
     def test_arena_is_opt_in_and_scoped_to_the_report(self):
         def network(start_game, directory):
             session = start_game(["--dedicated", "mp"], directory)

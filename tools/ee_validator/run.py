@@ -78,7 +78,9 @@ def main():
     parser.add_argument("--ray-reconstruction", action="store_true", help="Require DLSS Ray Reconstruction")
     parser.add_argument("--quit", action="store_true", help="Close this run's process after saving its report")
     parser.add_argument("--build", action="store_true")
-    parser.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--windowed", action="store_true", help="Show a window and keep running when unfocused")
+    display.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
@@ -175,7 +177,11 @@ def main():
             if os.getenv("LOCALAPPDATA") and profile == (Path(os.environ["LOCALAPPDATA"]) / "Origins/victis.json").resolve():
                 raise ValidationFailure("Use a separate profile for BRP validation")
             env["ORIGINS_VALIDATOR_PROFILE"] = str(profile)
-        if args.background:
+        env.pop("ORIGINS_VALIDATOR_BACKGROUND", None)
+        env.pop("ORIGINS_VALIDATOR_WINDOWED", None)
+        if args.windowed:
+            env["ORIGINS_VALIDATOR_WINDOWED"] = "1"
+        elif args.background:
             env["ORIGINS_VALIDATOR_BACKGROUND"] = "1"
         env.update(ORIGINS_VALIDATOR_REPORT=str(report), ORIGINS_VALIDATOR_SEED=str(args.seed), ORIGINS_VALIDATOR_PORT=str(args.port),
                    ORIGINS_VALIDATOR_SPEED=str(args.speed),

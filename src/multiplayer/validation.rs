@@ -30,14 +30,10 @@ pub(super) fn intercept() -> bool {
         && env::var_os("ORIGINS_MP_BRP_INTERCEPT").is_some()
 }
 
-pub(super) fn background(mut window: Window) -> Window {
-    if env::var_os("ORIGINS_MP_BRP_PORT").is_some()
-        && env::var_os("ORIGINS_MP_BACKGROUND").is_some()
-    {
-        window.mode = bevy::window::WindowMode::Windowed;
-        window.focused = false;
-        window.visible = false;
+pub(super) fn test_window(mut window: Window) -> Window {
+    if env::var_os("ORIGINS_MP_BRP_PORT").is_some() {
         window.resolution = bevy::window::WindowResolution::new(1600, 900);
+        crate::validation::windowed(&mut window, env::var_os("ORIGINS_MP_BACKGROUND").is_none());
     }
     window
 }

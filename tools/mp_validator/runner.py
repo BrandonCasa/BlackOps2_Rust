@@ -22,7 +22,8 @@ class Game:
 
     hz = 60
 
-    def __init__(self, exe, args, log_dir, *, paused=False, name="game", env=None, asset_root=None):
+    def __init__(self, exe, args, log_dir, *, paused=False, name="game", env=None, asset_root=None,
+                 background=False):
         self.args = [str(Path(exe).resolve()), *args]
         if asset_root is not None:
             self.args.extend(["--asset-root", str(asset_root)])
@@ -37,13 +38,17 @@ class Game:
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("ORIGINS_MP_", "ORIGINS_VALIDATOR_", "ORIGINS_MATCH_"))}
         self.env.update(LOCALAPPDATA=str(self.profile), ORIGINS_MP_BRP_PORT=str(self.port),
-                        ORIGINS_MP_BACKGROUND="1", ORIGINS_MP_BRP_INTERCEPT="1",
+                        ORIGINS_MP_BRP_INTERCEPT="1",
                         DISABLE_VK_LAYER_reshade_1="1", DISABLE_VULKAN_OW_OBS_CAPTURE="1",
                         ORIGINS_MP_CAPTURE=str(self.capture))
         if paused:
             self.env["ORIGINS_MP_PAUSE"] = "1"
         if env:
             self.env.update(env)
+        if background:
+            self.env["ORIGINS_MP_BACKGROUND"] = "1"
+        else:
+            self.env.pop("ORIGINS_MP_BACKGROUND", None)
         self.seq = 0
         self.last = None
 
@@ -51,7 +56,7 @@ class Game:
         with (self.directory / "game.log").open("wb") as output:
             self.process = subprocess.Popen(
                 self.args, env=self.env, cwd=ROOT, stdout=output,
-                stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                stderr=subprocess.STDOUT)
         try:
             self.wait(lambda s: s["ready"], timeout=180 if "--headless" in self.args else 360)
         except BaseException:
@@ -214,6 +219,7 @@ def main(argv=None):
     suites = ["menu", "maps", "combat", "arsenal", "modes", "network", "zombies",
               "render", "coop_render", "coop_doors"]
     parser.add_argument("--suite", nargs="+", choices=suites)
+    parser.add_argument("--background", action="store_true", help="Hide graphical test windows")
     parser.add_argument("--arena", action="store_true",
                         help="Use a generated test floor for headless multiplayer and survival checks")
     parser.add_argument("--mode", nargs="+", choices=[*SCENARIOS, "modifiers"])
@@ -247,7 +253,7 @@ def main(argv=None):
         from arena import build_arena
         arena = build_arena(options.log_dir, DEFAULT_MAP, survival=any(s in selected for s in survival_suites))
         print(f"Using synthetic test arena in {arena}", flush=True)
-    start_game = partial(Game, options.exe, asset_root=arena)
+    start_game = partial(Game, options.exe, asset_root=arena, background=options.background)
     results = {}
 
     def check(name, test, *args):

@@ -457,7 +457,7 @@ fn window(root: &Path, level: &Path, title: &str) -> App {
     let mut app = App::new();
     let primary = crate::window::primary(title);
     #[cfg(feature = "dev-tools")]
-    let primary = super::validation::background(primary);
+    let primary = super::validation::test_window(primary);
     app.register_asset_source(
         "library",
         AssetSourceBuilder::platform_default(&root.to_string_lossy(), None),

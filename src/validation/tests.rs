@@ -145,7 +145,7 @@ fn late_movie_controls_are_ignored_after_the_runner_releases_input() {
 }
 
 #[test]
-fn background_validation_keeps_a_render_target_without_activating_it() {
+fn validation_window_keeps_its_size_and_only_hides_on_request() {
     let mut world = World::new();
     let primary = world
         .spawn((
@@ -162,12 +162,17 @@ fn background_validation_keeps_a_render_target_without_activating_it() {
         ))
         .id();
     let other = world.spawn(Window::default()).id();
-    configure_background_window(&mut world);
-    let window = world.get::<Window>(primary).unwrap();
-    assert_eq!(window.mode, bevy::window::WindowMode::Windowed);
-    assert!(!window.focused && !window.visible);
-    assert_eq!(window.physical_size(), UVec2::new(1920, 1080));
-    assert!(world.get::<Window>(other).unwrap().visible);
+    for visible in [false, true] {
+        configure_window(&mut world, visible);
+        let window = world.get::<Window>(primary).unwrap();
+        assert_eq!(window.mode, bevy::window::WindowMode::Windowed);
+        assert!(!window.focused);
+        assert_eq!(window.visible, visible);
+        assert_eq!(window.decorations, visible);
+        assert_eq!(window.resolution.scale_factor_override(), Some(1.));
+        assert_eq!(window.physical_size(), UVec2::new(1920, 1080));
+        assert!(world.get::<Window>(other).unwrap().visible);
+    }
 }
 
 #[test]

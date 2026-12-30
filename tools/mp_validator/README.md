@@ -2,7 +2,8 @@
 
 Build the standalone executable with dev tools, then run the checks from the checkout root.
 Use game data exported locally for the map under test. The menu and render checks use Vulkan.
-The dedicated and headless-client checks run without a window. The Nuketown render check uses Pillow to compare player and weapon pixels from the same camera before and after a weapon swap and an opponent entering the scene.
+Graphical checks open a visible 1600 × 900 window by default. Use `--background` to hide it.
+Dedicated servers and headless clients have no game window. The Nuketown render check uses Pillow to compare player and weapon pixels from the same camera before and after a weapon swap and an opponent entering the scene.
 
 ```powershell
 cargo build --locked --features dev-tools --bin origins

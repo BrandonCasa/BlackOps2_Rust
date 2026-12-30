@@ -59,7 +59,9 @@ def main():
     parser.add_argument("--assets", type=Path, default=REPO / "target/assets")
     parser.add_argument("--port", type=int, default=15702)
     parser.add_argument("--speed", type=int, choices=range(1, 11), default=5)
-    parser.add_argument("--background", action="store_true")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--windowed", action="store_true")
+    display.add_argument("--background", action="store_true")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--renderer", choices=("original", "balanced", "quality", "ultra"))
     args = parser.parse_args()
@@ -81,7 +83,9 @@ def main():
                    "--port", str(args.port), "--speed", str(args.speed),
                    "--exe", str(args.exe.resolve()), "--assets", str(args.assets.resolve()),
                    "--report", str(report), "--profile", str(profile)]
-        if args.background:
+        if args.windowed:
+            command.append("--windowed")
+        elif args.background:
             command.append("--background")
         if args.renderer:
             command.extend(["--renderer", args.renderer])
