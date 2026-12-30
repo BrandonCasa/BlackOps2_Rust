@@ -10,13 +10,14 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use bevy_pbr::{MeshMaterial3d, StandardMaterial};
+mod muzzle;
 mod trails;
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Startup, prepare)
         .add_systems(
             Update,
-            (tick, trails::advance).after(CombatSet::Presentation),
+            (tick, trails::advance, muzzle::advance).after(CombatSet::Presentation),
         )
         .add_systems(
             PostUpdate,
@@ -28,13 +29,18 @@ pub(super) fn install(app: &mut App) {
 }
 
 #[cfg(feature = "dev-tools")]
-pub(in crate::multiplayer) use trails::inspect;
+pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
+    let mut state = trails::inspect(world);
+    state["flashes"] = muzzle::inspect(world);
+    state
+}
 
 #[derive(Resource)]
 pub(super) struct Palette {
     pub cube: Handle<Mesh>,
     pub steel: Handle<EffectMaterial>,
     card: Handle<Mesh>,
+    muzzle: muzzle::Plume,
     tracer: Handle<EffectMaterial>,
     vapor: Handle<EffectMaterial>,
     blood: Handle<EffectMaterial>,
@@ -85,6 +91,7 @@ fn prepare(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    let muzzle = muzzle::prepare(&mut meshes, &mut images, &mut materials);
     let soft = images.add(mask());
     let mut material = |color, texture: bool, blend| {
         materials.add(EffectMaterial {
@@ -100,6 +107,7 @@ fn prepare(
         })
     };
     commands.insert_resource(Palette {
+        muzzle,
         cube: meshes.add(Cuboid::default()),
         card: meshes.add(Rectangle::default()),
         steel: material(Color::srgb(0.14, 0.18, 0.14), false, AlphaMode::Blend),
@@ -169,13 +177,14 @@ fn emit(
         *seed = seed.wrapping_add(1);
         sample(*seed) * 2. - 1.
     };
-    let mut debris = |position: Vec3,
-                      velocity: Vec3,
-                      duration: f32,
-                      scale: f32,
-                      gravity: f32,
-                      spin: f32,
-                      material: &Handle<EffectMaterial>| {
+    let debris = |commands: &mut Commands,
+                  position: Vec3,
+                  velocity: Vec3,
+                  duration: f32,
+                  scale: f32,
+                  gravity: f32,
+                  spin: f32,
+                  material: &Handle<EffectMaterial>| {
         let size = Vec3::splat(scale);
         commands.spawn((
             Particle {
@@ -210,6 +219,7 @@ fn emit(
             for _ in 0..4 {
                 let drift = Vec3::new(random(), 1.3 + random(), random()) * factor;
                 debris(
+                    &mut commands,
                     prop.position + drift,
                     drift * 0.7,
                     1.35,
@@ -221,7 +231,6 @@ fn emit(
             }
         }
     }
-    let mut trails = Vec::new();
     for event in events.read() {
         if count > 128 {
             continue;
@@ -267,25 +276,39 @@ fn emit(
                 }
                 #[cfg(feature = "dev-tools")]
                 journal.record(owner, left, start, end, draw, muzzle.is_some());
-                if flash {
-                    debris(
-                        start,
-                        Vec3::ZERO,
-                        0.018,
-                        0.13,
-                        0.,
-                        random() * 3.,
-                        &palette.flame,
+                if flash && muzzle.is_some() {
+                    let class = weapon.mechanics.weapon_class.as_deref();
+                    muzzle::spawn(
+                        &mut commands,
+                        &palette.muzzle,
+                        clock.elapsed(),
+                        muzzle::pose(start, end, class, random()),
                     );
                 }
                 if draw {
-                    trails.push((start, end, profile));
+                    trails::spawn(
+                        &mut commands,
+                        &palette,
+                        view.translation,
+                        clock.elapsed(),
+                        start,
+                        end,
+                        profile,
+                    );
                 }
                 count += 1;
                 continue;
             }
             Effect::Tracer { origin, end } => {
-                trails.push((origin, end, trails::profile("weapon.minigun_mp")));
+                trails::spawn(
+                    &mut commands,
+                    &palette,
+                    view.translation,
+                    clock.elapsed(),
+                    origin,
+                    end,
+                    trails::profile("weapon.minigun_mp"),
+                );
                 count += 1;
                 continue;
             }
@@ -304,6 +327,7 @@ fn emit(
             let spin = random() * std::f32::consts::PI;
             match *event {
                 Effect::Blood { .. } => debris(
+                    &mut commands,
                     position,
                     normal * 2.5 + wobble,
                     0.22,
@@ -312,10 +336,18 @@ fn emit(
                     spin,
                     &palette.blood,
                 ),
-                Effect::Spark { .. } if index == 0 => {
-                    debris(position, normal * 0.65, 0.32, 0.48, 0., spin, &palette.dust)
-                }
+                Effect::Spark { .. } if index == 0 => debris(
+                    &mut commands,
+                    position,
+                    normal * 0.65,
+                    0.32,
+                    0.48,
+                    0.,
+                    spin,
+                    &palette.dust,
+                ),
                 Effect::Spark { .. } => debris(
+                    &mut commands,
                     position,
                     (normal + wobble) * 2.4,
                     0.095,
@@ -329,6 +361,7 @@ fn emit(
                     let dir = wobble.normalize_or_zero();
                     if index < 6 {
                         debris(
+                            &mut commands,
                             position + dir * 0.12,
                             dir * radius,
                             0.26,
@@ -339,6 +372,7 @@ fn emit(
                         );
                     } else {
                         debris(
+                            &mut commands,
                             position,
                             (dir + normal) * radius * 0.36,
                             1.35,
@@ -355,16 +389,5 @@ fn emit(
             }
             count += 1;
         }
-    }
-    for (start, end, profile) in trails {
-        trails::spawn(
-            &mut commands,
-            &palette,
-            view.translation,
-            clock.elapsed(),
-            start,
-            end,
-            profile,
-        );
     }
 }
