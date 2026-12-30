@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    animation::{BlendGraphHandle, ClipAssets, SceneClips},
+    animation::{BlendGraphHandle, ClipAssets, ClipBlend, SceneClips},
     movement::{
         Mobility,
         platforms::{MovingPlatform, PlatformSupport},
@@ -251,17 +251,74 @@ pub(super) fn animate(
             .0
             .path()
             .and_then(|p| p.path().to_str())
-            .and_then(|path| game.scene_clip(path, &script.name).flatten())
+            .and_then(|path| game.scene_clip(path, &script.name))
         else {
             continue;
         };
-        clips.sample(
+        // A bind-only track (such as a raised maze lever) must retire the
+        // previous animation. Only a missing track leaves playback unchanged.
+        clips.sample_transition(
             path,
             script.elapsed,
             script.looping,
+            ClipBlend::CUT,
+            1.,
+            0.,
             &mut player,
             &mut graph,
             &mut assets,
         );
     }
+}
+
+#[test]
+fn raising_a_maze_lever_retires_its_down_clip_but_a_missing_track_does_not() {
+    use crate::origins::actors::SceneModel;
+    use bevy::{animation::AnimationPlugin, ecs::system::RunSystemOnce};
+
+    const DOWN: &str = "o_zombie_maze_switch_down";
+    const UP: &str = "o_zombie_maze_switch_up";
+    const CLIP: &str = "down.glb#Animation0";
+    let mut game = crate::test_support::GAME.clone();
+    game.scene_models.insert(
+        "lever.glb".into(),
+        SceneModel {
+            model: "p6_zm_bu_maze_switch_blue".into(),
+            clips: [(DOWN.into(), Some(CLIP.into())), (UP.into(), None)].into(),
+        },
+    );
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default(), AnimationPlugin))
+        .init_asset::<WorldAsset>()
+        .insert_resource(game);
+    let world = app.world_mut();
+    let server = world.resource::<AssetServer>();
+    let scene = WorldAssetRoot(server.load("lever.glb#Scene0"));
+    let clip = server.load::<AnimationClip>(CLIP);
+    world
+        .resource_mut::<Assets<AnimationClip>>()
+        .insert(clip.id(), AnimationClip::default())
+        .unwrap();
+    let lever = world
+        .spawn((scene, ScriptAnimation::default(), SceneClips::bound()))
+        .id();
+    let mut play = |name: &str| {
+        world
+            .get_mut::<ScriptAnimation>(lever)
+            .unwrap()
+            .play(name, false);
+        world.run_system_once(animate).unwrap();
+        let mut active = world
+            .get::<AnimationPlayer>(lever)
+            .unwrap()
+            .playing_animations();
+        let node = *active.next().unwrap().0;
+        assert!(active.next().is_none());
+        node
+    };
+    let down = play(DOWN);
+    assert_eq!(play("missing"), down);
+    let up = play(UP);
+    assert_ne!(up, down);
+    assert_ne!(play(DOWN), up);
 }
