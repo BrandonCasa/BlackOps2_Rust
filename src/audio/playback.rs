@@ -67,7 +67,12 @@ impl Request<'_> {
 }
 
 impl Subtitle {
-    fn show(&mut self, game: &GameDefinition, native: &NativeSound, seconds: f32) {
+    pub(super) fn show(
+        &mut self,
+        game: &GameDefinition,
+        native: &NativeSound,
+        owner: Option<Entity>,
+    ) {
         if native.subtitle.is_empty() {
             return;
         }
@@ -78,7 +83,8 @@ impl Subtitle {
             .find(|s| s.key == native.subtitle)
             .map_or(&native.subtitle, |s| &s.text);
         self.text.clone_from(text);
-        self.remaining = seconds;
+        self.owner = owner;
+        self.remaining = owner.and(native.seconds).unwrap_or(5.);
         self.pauseable = native.pauseable;
     }
 }
@@ -333,7 +339,7 @@ pub(super) fn play(
             });
         }
         let Some(sound_index) = native.sound_index else {
-            subtitle.show(&game, native, 5.);
+            subtitle.show(&game, native, None);
             request.finish(&mut commands, &mut events, PlaybackStatus::Completed);
             continue;
         };
@@ -451,7 +457,6 @@ pub(super) fn play(
                 .native_played
                 .insert((alias_name.clone(), native_index));
         }
-        subtitle.show(&game, native, native.seconds.unwrap_or(5.));
     }
 }
 
@@ -525,10 +530,9 @@ fn only_an_unknown_room_inherits_the_map_default_context() {
     assert_eq!(audio.contexts_for("quiet", None)(1), 11);
 }
 
-#[test]
-fn stealing_a_loop_cancels_its_pending_child_in_the_same_frame() {
+#[cfg(test)]
+fn playback_app() -> App {
     use crate::test_support;
-    use bevy::ecs::system::RunSystemOnce;
     let mut game = test_support::GAME.clone();
     let catalog = &*test_support::AUDIO;
     let mut layer = catalog
@@ -542,8 +546,14 @@ fn stealing_a_loop_cancels_its_pending_child_in_the_same_frame() {
     let mut sample = catalog.content.sounds[layer.sound_index.unwrap()].clone();
     sample.path = "fixture.wav".into();
     sample.volume = 1.;
+    sample.looping = false;
     game.content.sounds = vec![sample];
     layer.sound_index = Some(0);
+    layer.subtitle = "Test caption".into();
+    layer.pauseable = true;
+    layer.seconds = Some(0.01);
+    layer.delay = 0.125;
+    layer.duck = None;
     layer.spatial = false;
     layer.channel = Channel::Effects;
     layer.context = [0, 0];
@@ -573,19 +583,121 @@ fn stealing_a_loop_cancels_its_pending_child_in_the_same_frame() {
             native: vec![layer],
         },
     );
-    let mut app = App::new();
-    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-        .init_asset::<AudioSource>()
+    let mut app = test_support::physics_app();
+    app.init_asset::<AudioSource>()
         .insert_resource(game)
         .insert_resource(State::new(GameState::Playing))
         .init_resource::<Mixer>()
         .init_resource::<Subtitle>()
+        .init_resource::<ControlSettings>()
+        .init_resource::<NativeDucks>()
+        .init_resource::<ambient::Listener>()
         .init_resource::<MusicOverride>()
         .init_resource::<crate::generators::Generators>()
         .init_resource::<crate::environment::weather::Weather>()
         .init_resource::<Lifetimes>()
         .add_message::<PlaybackEvent>();
     app.finish();
+    app.world_mut()
+        .resource_mut::<Time<Real>>()
+        .advance_by(std::time::Duration::from_millis(50));
+    app
+}
+
+#[cfg(test)]
+fn attach_test_voice(world: &mut World, sound: Entity) -> Arc<reverb::VoiceControl> {
+    let native = &world.resource::<GameDefinition>().audio.aliases["child"].native[0];
+    let voice = Arc::new(reverb::VoiceControl::new(native));
+    world.get_mut::<SemanticPlayback>(sound).unwrap().voice = Some(voice.clone());
+    voice
+}
+
+#[test]
+fn a_caption_waits_for_playback_and_tracks_the_voice_until_completion() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = playback_app();
+    let world = app.world_mut();
+    let sound = emit(
+        &mut world.commands(),
+        "child",
+        SoundSource::World(Vec3::ZERO),
+    );
+    world.flush();
+    world.run_system_once(play).unwrap();
+    assert!(world.resource::<Subtitle>().text.is_empty());
+
+    let voice = attach_test_voice(world, sound);
+    // Only three unpaused intervals count toward the 125 ms delay.
+    for (state, expected) in [
+        (GameState::Playing, false),
+        (GameState::Paused, false),
+        (GameState::Playing, false),
+        (GameState::Playing, true),
+    ] {
+        world.insert_resource(State::new(state));
+        world.run_system_once(maintain).unwrap();
+        assert_eq!(!voice.paused.load(Ordering::Acquire), expected);
+        assert_eq!(
+            world.resource::<Subtitle>().text == "Test caption",
+            expected
+        );
+    }
+    assert_eq!(world.resource::<Subtitle>().owner, Some(sound));
+    world.run_system_once(subtitles).unwrap();
+    assert_eq!(world.resource::<Subtitle>().text, "Test caption");
+    voice.done.store(true, Ordering::Release);
+    world.run_system_once(subtitles).unwrap();
+    assert!(world.resource::<Subtitle>().text.is_empty());
+}
+
+#[test]
+fn a_loop_keeps_its_fade_in_while_waiting_for_the_decoder_and_delay() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = playback_app();
+    let world = app.world_mut();
+    let sound = fade_in_loop(
+        &mut world.commands(),
+        "child",
+        SoundSource::World(Vec3::ZERO),
+        1.,
+    );
+    world.flush();
+    world.run_system_once(play).unwrap();
+    world.run_system_once(maintain).unwrap();
+    assert_eq!(world.get::<SoundFade>(sound).unwrap().remaining, 1.);
+    attach_test_voice(world, sound);
+    for remaining in [1., 0.95] {
+        world.run_system_once(maintain).unwrap();
+        assert_eq!(world.get::<SoundFade>(sound).unwrap().remaining, remaining);
+    }
+}
+
+#[test]
+fn text_only_cues_still_use_their_own_timer() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = playback_app();
+    let world = app.world_mut();
+    let mut game = world.resource_mut::<GameDefinition>();
+    let native = &mut game.audio.aliases.get_mut("child").unwrap().native[0];
+    native.sound = None;
+    native.sound_index = None;
+    emit(
+        &mut world.commands(),
+        "child",
+        SoundSource::World(Vec3::ZERO),
+    );
+    world.flush();
+    world.run_system_once(play).unwrap();
+    let subtitle = world.resource::<Subtitle>();
+    assert_eq!(subtitle.text, "Test caption");
+    assert_eq!(subtitle.owner, None);
+    assert_eq!(subtitle.remaining, 5.);
+}
+
+#[test]
+fn stealing_a_loop_cancels_its_pending_child_in_the_same_frame() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = playback_app();
     let world = app.world_mut();
     let replace = |world: &mut World| {
         let sound = emit_loop(
@@ -602,6 +714,7 @@ fn stealing_a_loop_cancels_its_pending_child_in_the_same_frame() {
     assert!(world.get::<SoundRequest>(child).is_some());
     let second = replace(world);
     world.run_system_once(lifecycle).unwrap();
+    assert!(world.resource::<Subtitle>().text.is_empty());
     assert!(world.get::<PlayingSound>(second).is_some());
     assert_eq!(world.get::<Children>(second).unwrap().len(), 1);
     assert!(world.get_entity(first).is_err() && world.get_entity(child).is_err());

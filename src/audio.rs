@@ -427,6 +427,7 @@ impl AudioSettings {
 #[derive(Resource, Default)]
 pub struct Subtitle {
     pub text: String,
+    owner: Option<Entity>,
     remaining: f32,
     pauseable: bool,
 }
@@ -1258,6 +1259,7 @@ fn maintain(
     mut obstruction_frame: Local<u32>,
     mut scratch: Local<AudioFrameScratch>,
     ambient: Res<ambient::Listener>,
+    mut subtitle: ResMut<Subtitle>,
 ) {
     let Some(game) = game else { return };
     *obstruction_frame = obstruction_frame.wrapping_add(1);
@@ -1412,7 +1414,9 @@ fn maintain(
             gain *= native.fade_in(sound.age).powi(2);
         }
         if let Some(mut fade) = fade {
-            if !paused {
+            // Loading and a start delay must not consume the fade-in. A fade-out
+            // can still retire a pending voice before it reaches the mixer.
+            if !paused && (playing || fade.out) {
                 fade.remaining = (fade.remaining - time.delta_secs()).max(0.);
             }
             gain *= fade.level().powi(2);
@@ -1426,6 +1430,7 @@ fn maintain(
         }
         if playing && !semantic.accepted {
             semantic.accepted = true;
+            subtitle.show(&game, native, Some(entity));
             events.write(PlaybackEvent {
                 entity,
                 status: PlaybackStatus::Accepted,
@@ -1530,11 +1535,32 @@ fn game_over(mut commands: Commands, game: Option<Res<GameDefinition>>) {
         );
     }
 }
-fn subtitles(state: Res<State<GameState>>, time: MixTime, mut subtitle: ResMut<Subtitle>) {
+fn subtitles(
+    state: Res<State<GameState>>,
+    time: MixTime,
+    mut subtitle: ResMut<Subtitle>,
+    voices: Query<(&PlayingSound, &SemanticPlayback)>,
+) {
+    // Follow the real voice through pitch and pause changes. Only text-only
+    // cues and loops need a timer to clear their captions.
+    if subtitle.text.is_empty() {
+        return;
+    }
+    if let Some(owner) = subtitle.owner {
+        match voices.get(owner) {
+            Ok((sound, voice)) if !voice.finished() => {
+                if !sound.looping {
+                    return;
+                }
+            }
+            _ => subtitle.remaining = 0.,
+        }
+    }
     if **state != GameState::Paused || !subtitle.pauseable {
         subtitle.remaining = (subtitle.remaining - time.delta_secs()).max(0.);
     }
     if subtitle.remaining == 0. {
+        subtitle.owner = None;
         subtitle.text.clear();
     }
 }

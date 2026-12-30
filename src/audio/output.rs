@@ -227,6 +227,7 @@ mod tests {
             .insert_resource(State::new(GameState::Playing))
             .insert_resource(Subtitle {
                 text: "test".into(),
+                owner: None,
                 remaining: 0.5,
                 pauseable: true,
             })

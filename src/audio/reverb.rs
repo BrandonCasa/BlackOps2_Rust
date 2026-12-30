@@ -271,7 +271,7 @@ pub(super) struct VoiceControl {
     pub(super) positioned: bool,
 }
 impl VoiceControl {
-    fn new(native: &super::NativeSound) -> Self {
+    pub(super) fn new(native: &super::NativeSound) -> Self {
         Self {
             wet: AtomicU32::new(0),
             filter: AtomicU32::new(1_f32.to_bits()),
