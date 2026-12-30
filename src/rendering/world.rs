@@ -106,7 +106,60 @@ pub(crate) struct LoadedWorld {
     visibility: super::culling::VisibilityWorld,
 }
 
+/// The procedural deck only needs the inputs consumed by the native
+/// character, viewmodel and particle shaders. No BSP draws or PVS.
+pub(crate) struct ActorLighting {
+    grid: super::model_lighting::ModelLightingSource,
+    reflection: super::reflection::ReflectionWorld,
+    fog: super::fog::WorldFogDefinition,
+    lights: crate::native_fx::lighting::Source,
+    outdoor: String,
+    lookup: [Vec4; 3],
+}
+
+impl ActorLighting {
+    pub(crate) fn install(self, commands: &mut Commands, server: &AssetServer) {
+        commands.insert_resource(self.grid);
+        commands.insert_resource(self.reflection);
+        commands.insert_resource(self.fog);
+        commands.insert_resource(self.lights);
+        commands.insert_resource(super::native_effect::NativeOutdoorMap {
+            image: super::material::image(server, &self.outdoor),
+            lookup_rows: self.lookup,
+            sampler: super::material::code_sampler(
+                bevy::render::render_resource::MipmapFilterMode::Nearest,
+            ),
+        });
+    }
+}
+
 impl WorldDrawDefinition {
+    pub(crate) fn actor_lighting(
+        self,
+        root: &Path,
+        grid: super::light_grid::GridDefinition,
+        fog: super::fog::WorldFogDefinition,
+    ) -> Result<ActorLighting, String> {
+        fog.validate()?;
+        self.reflection.validate()?;
+        Ok(ActorLighting {
+            grid: grid.load(
+                root,
+                self.primary_lights.len(),
+                self.sun_primary_light_index,
+            )?,
+            reflection: self.reflection,
+            lights: crate::native_fx::lighting::Source {
+                primary: self.primary_lights,
+                sun: fog.initial_sun_light().diffuse_color.truncate(),
+                sun_index: self.sun_primary_light_index,
+            },
+            fog,
+            outdoor: self.outdoor_image,
+            lookup: self.outdoor_lookup_matrix.map(Vec4::from_array),
+        })
+    }
+
     pub(crate) fn reflection_probes(&self) -> &[ReflectionProbe] {
         &self.reflection.probes
     }

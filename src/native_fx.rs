@@ -508,9 +508,19 @@ fn load_catalog(
     mut materials: ResMut<Assets<NativeEffectMaterial>>,
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
 ) -> Result<Catalog, String> {
-    let catalog: Catalog = crate::origins::try_read(&options.asset_root.join("fx_catalog.json"))?;
+    let mut catalog: Catalog =
+        crate::origins::try_read(&options.asset_root.join("fx_catalog.json"))?;
+    if *map == crate::maps::MapId::DeadAir {
+        catalog.map_effects.clear();
+        // BSP marks require exported triangle receivers. The steel deck uses
+        // mesh materials, so keep the bursts and sparks without those marks.
+        for effect in catalog.effects.values_mut() {
+            effect.elements.retain(|element| element.kind != 11);
+        }
+        shooting::dead_air_tracers(&mut catalog);
+    }
     let decals = decal::Materials::load(&options.asset_root, &catalog)?;
-    if *map != crate::maps::MapId::Origins {
+    if map.assets() != crate::maps::MapId::Origins {
         commands.insert_resource(light_mixer::Lights::load(&options.asset_root)?);
     } else {
         commands.remove_resource::<light_mixer::Lights>();
@@ -1457,7 +1467,7 @@ fn animate(
                         // Sprite poses face the camera, including invisible carriers
                         // such as the Sliquifier's falling drops. Project child marks
                         // from the collision normal just like direct weapon impacts.
-                        if *map != crate::maps::MapId::Origins
+                        if map.assets() != crate::maps::MapId::Origins
                             && catalog.effects[child.trim_start_matches(',')]
                                 .elements
                                 .iter()

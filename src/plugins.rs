@@ -144,7 +144,17 @@ mod tests {
 
     #[test]
     fn gameplay_schedules_initialize_together_without_a_renderer() {
+        check_schedules(crate::maps::MapId::Origins);
+    }
+
+    #[test]
+    fn dead_air_schedules_initialize_and_tear_down() {
+        check_schedules(crate::maps::MapId::DeadAir);
+    }
+
+    fn check_schedules(map: crate::maps::MapId) {
         let mut app = App::new();
+        app.insert_resource(map);
         app.add_plugins((
             MinimalPlugins,
             bevy::state::app::StatesPlugin,
@@ -159,8 +169,12 @@ mod tests {
                 .build()
                 .disable::<crate::rendering::GameRenderingPlugin>(),
         )
-        .add_plugins(ZombiesPlugins)
-        .add_plugins(OriginsPlugins);
+        .add_plugins(ZombiesPlugins);
+        if crate::maps::is_origins(&app) {
+            app.add_plugins(OriginsPlugins);
+        } else {
+            app.add_plugins(crate::maps::ScenarioPlugin);
+        }
         app.world_mut()
             .schedule_scope(FixedUpdate, |world, schedule| {
                 schedule.initialize(world).unwrap();

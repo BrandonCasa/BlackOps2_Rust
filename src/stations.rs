@@ -21,15 +21,15 @@ mod box_bear;
 
 #[derive(Clone, serde::Deserialize)]
 pub(crate) struct StationLayout {
-    boxes: Vec<Site>,
-    pack: Site,
-    weapons: Vec<WeaponId>,
+    pub(crate) boxes: Vec<Site>,
+    pub(crate) pack: Site,
+    pub(crate) weapons: Vec<WeaponId>,
 }
 
 #[derive(Clone, serde::Deserialize)]
-struct Site {
-    position: [f32; 3],
-    yaw: f32,
+pub(crate) struct Site {
+    pub(crate) position: [f32; 3],
+    pub(crate) yaw: f32,
 }
 impl Site {
     fn pose(&self) -> Transform {
@@ -56,7 +56,7 @@ const BOX_HOLD: f32 = 12.;
 const BOX_RESET: f32 = 2.;
 pub(crate) fn pack_tray(map: MapId) -> Vec3 {
     (match map {
-        MapId::Origins => Vec3::new(0., 34., 24.),
+        MapId::Origins | MapId::DeadAir => Vec3::new(0., 34., 24.),
         _ => Vec3::new(0., 47., 25.),
     }) * 0.0254
 }
@@ -64,7 +64,7 @@ pub(crate) fn pack_tray(map: MapId) -> Vec3 {
 fn upgrade_seconds(map: MapId) -> f32 {
     // Highrise waits for the entire platform-relative feed animation.
     match map {
-        MapId::Origins => 3.35,
+        MapId::Origins | MapId::DeadAir => 3.35,
         MapId::DieRise => 4.35,
         MapId::TranZit | MapId::Buried => 3.85,
     }
@@ -123,7 +123,7 @@ fn present_pack(
         return;
     }
     let map = game.map;
-    if map != MapId::Origins {
+    if map.assets() != MapId::Origins {
         let input = match &stations.upgrade {
             UpgradePhase::Processing {
                 current, remaining, ..
@@ -159,20 +159,18 @@ fn present_pack(
     match (&stations.upgrade, visual.pickup) {
         (UpgradePhase::Processing { weapon, .. } | UpgradePhase::Ready { weapon, .. }, None) => {
             let scene = pack_model(&game, weapon);
-            visual.pickup = Some(
-                commands
-                    .spawn((
-                        ChildOf(entity),
-                        crate::presentation::camo::PackCamo,
-                        WorldAssetRoot(assets.server.load(scene.clone())),
-                        Transform::from_translation(pack_tray(map)),
-                        Visibility::Hidden,
-                    ))
-                    .id(),
-            );
+            let mut pickup = commands.spawn((
+                ChildOf(entity),
+                crate::presentation::camo::PackCamo,
+                WorldAssetRoot(assets.server.load(scene.clone())),
+                Transform::from_translation(pack_tray(map)),
+                Visibility::Hidden,
+            ));
+            crate::weapons::dead_air::decorate(&mut pickup, weapon);
+            visual.pickup = Some(pickup.id());
         }
         (UpgradePhase::Ready { remaining, .. }, Some(pickup)) => {
-            if map != MapId::Origins
+            if map.assets() != MapId::Origins
                 && let Ok(mut pose) = poses.get_mut(pickup)
             {
                 let elapsed = 15. - remaining;
@@ -181,7 +179,7 @@ fn present_pack(
             }
             let mut shown = visibility.get_mut(pickup).expect("Pack-a-Punch pickup");
             if shown.set_if_neq(Visibility::Inherited) {
-                if map != MapId::Origins {
+                if map.assets() != MapId::Origins {
                     visual.timer = Some(crate::audio::emit_loop(
                         &mut commands,
                         "zmb_perks_packa_ticktock",
@@ -204,10 +202,13 @@ fn present_pack(
         }
         _ => {}
     }
-    if game.stations.is_some() {
+    let count = if map == MapId::DeadAir {
+        6
+    } else if game.stations.is_some() {
         return;
-    }
-    let count = generators.active_count();
+    } else {
+        generators.active_count()
+    };
     if count < 6 {
         if let Some(glow) = visual.glow.take() {
             commands.entity(glow).despawn();
@@ -291,7 +292,7 @@ impl BoxVisual {
         }
         let source = crate::audio::SoundSource::attached(site);
         if next == BoxPose::Leaving {
-            if map == MapId::Origins {
+            if map.assets() == MapId::Origins {
                 crate::native_fx::attach(
                     commands,
                     "maps/zombie_tomb/fx_tomb_magicbox_leave",
@@ -379,10 +380,10 @@ pub(crate) fn present_boxes(
             *visibility = Visibility::Hidden;
             continue;
         }
-        let name = match (game.map, desired) {
-            (crate::maps::MapId::Origins, BoxPose::Open) => "o_zombie_dlc4_magic_box_open",
-            (crate::maps::MapId::Origins, BoxPose::Closed) => "o_zombie_dlc4_magic_box_close",
-            (crate::maps::MapId::Origins, BoxPose::Leaving) => "o_zombie_dlc4_magic_box_leave",
+        let name = match (game.map.assets(), desired) {
+            (MapId::Origins, BoxPose::Open) => "o_zombie_dlc4_magic_box_open",
+            (MapId::Origins, BoxPose::Closed) => "o_zombie_dlc4_magic_box_close",
+            (MapId::Origins, BoxPose::Leaving) => "o_zombie_dlc4_magic_box_leave",
             (_, BoxPose::Open) => "o_zombie_magic_box_open",
             (_, BoxPose::Closed) => "o_zombie_magic_box_close",
             (_, BoxPose::Leaving) => "o_zombie_magic_box_leave",
@@ -409,19 +410,20 @@ pub(crate) fn present_boxes(
         if desired == BoxPose::Open {
             visual.open_seconds = Some(duration);
         }
-        let (path, elapsed, looping) =
-            if game.map == MapId::Origins && desired == BoxPose::Open && visual.elapsed >= duration
-            {
-                (
-                    paths["o_zombie_dlc4_magic_box_open_idle"]
-                        .as_deref()
-                        .expect("Mystery Box open idle"),
-                    visual.elapsed - duration,
-                    true,
-                )
-            } else {
-                (path, visual.elapsed.min(duration), false)
-            };
+        let (path, elapsed, looping) = if game.map.assets() == MapId::Origins
+            && desired == BoxPose::Open
+            && visual.elapsed >= duration
+        {
+            (
+                paths["o_zombie_dlc4_magic_box_open_idle"]
+                    .as_deref()
+                    .expect("Mystery Box open idle"),
+                visual.elapsed - duration,
+                true,
+            )
+        } else {
+            (path, visual.elapsed.min(duration), false)
+        };
         *visibility = if clips.sample(path, elapsed, looping, &mut player, &mut graph, &mut assets)
         {
             Visibility::Inherited
@@ -432,7 +434,7 @@ pub(crate) fn present_boxes(
     }
 }
 mod open_fx;
-const BOX_WEAPONS: &[&str] = &[
+pub(crate) const BOX_WEAPONS: &[&str] = &[
     "hamr_zm",
     "mg08_zm",
     "type95_zm",
@@ -696,7 +698,7 @@ impl Plugin for StationPlugin {
 }
 pub(crate) fn box_model(map: MapId) -> &'static str {
     match map {
-        MapId::Origins => "p6_anim_zm_tm_magic_box",
+        MapId::Origins | MapId::DeadAir => "p6_anim_zm_tm_magic_box",
         _ => "p6_anim_zm_magic_box",
     }
 }
@@ -730,8 +732,12 @@ fn setup(
                     ));
                 });
         }
-        let scene = crate::assets::native_scene(&game, "p6_anim_zm_buildable_pap")
-            .expect("Pack-a-Punch model");
+        let model = if game.map == MapId::DeadAir {
+            "p6_zm_tm_packapunch"
+        } else {
+            "p6_anim_zm_buildable_pap"
+        };
+        let scene = crate::assets::native_scene(&game, model).expect("Pack-a-Punch model");
         commands.spawn((
             Station::PackAPunch,
             SessionEntity,

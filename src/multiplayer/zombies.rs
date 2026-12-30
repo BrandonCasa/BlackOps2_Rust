@@ -147,6 +147,9 @@ enum SurvivalStep {
 
 pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Result<(), String> {
     let map = MapId::parse(&config.map).ok_or("Unknown Zombies map")?;
+    if map == MapId::DeadAir {
+        return Err("Dead Air is solo only".into());
+    }
     let root = map.root(&config.asset_root);
     if !root.join("collision-bevy.glb").is_file() {
         return Err(format!(

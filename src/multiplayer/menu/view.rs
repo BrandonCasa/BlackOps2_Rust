@@ -26,6 +26,7 @@ pub(super) struct MenuRoot;
 struct SearchDot(u8);
 
 pub(super) fn install(app: &mut App) {
+    crate::maps::dead_air::install_poster(app);
     let face = app
         .world_mut()
         .resource_mut::<Assets<Font>>()
@@ -703,7 +704,16 @@ impl Screen<'_> {
                     Some(Choice::Match(MatchOption::ZombieMap(zombie))) => *zombie,
                     _ => menu.lobby.zombie,
                 };
+                if zombie == crate::maps::MapId::DeadAir {
+                    parent.spawn((
+                        crate::maps::dead_air::poster(self.server),
+                        rect(649., 180., 535., 301.),
+                    ));
+                }
                 parent.spawn((rect(649., 481., 535., 70.), BackgroundColor(DARK)));
+                if zombie == crate::maps::MapId::DeadAir {
+                    self.right(parent, "SOLO", 20., ORANGE, rect(1066., 505., 95., 32.));
+                }
                 self.text(
                     parent,
                     zombie.full_title().to_uppercase(),

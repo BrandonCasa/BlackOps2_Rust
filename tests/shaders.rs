@@ -80,7 +80,7 @@ fn native_pipelines() {
 }
 
 #[test]
-fn multiplayer_materials() {
+fn forward_materials() {
     use wesl::{error::ResolveError, syntax::PathOrigin};
 
     // Resolve the same embedded Bevy packages as the game, with the desktop
@@ -119,21 +119,31 @@ fn multiplayer_materials() {
 
     let resolver = Packages(FileResolver::new("src"));
     for (file, extra) in [
-        ("gear", &[][..]),
-        ("gear", &["MAY_DISCARD"]),
-        ("gear", &["MAY_DISCARD", "STANDARD_MATERIAL_NORMAL_MAP"]),
-        ("gear", &["OPTIC_RETICLE"]),
-        ("gear", &["OPTIC_RETICLE", "VERTEX_COLORS"]),
-        ("gear", &["OPTIC_SCANNER"]),
-        ("gear", &["ADDITIVE_SIGHT"]),
-        ("gear", &["WORLD_GLASS"]),
-        ("gear", &["OPTIC_LENS"]),
-        ("gear", &["OPTIC_LENS", "VERTEX_COLORS"]),
-        ("arsenal/camo", &[]),
-        ("arsenal/camo", &["STANDARD_MATERIAL_NORMAL_MAP"]),
-        ("effect", &[]),
+        ("/maps/dead_air/stage/storm", &[][..]),
+        ("/maps/dead_air/stage/storm", &["VERTEX_COLORS"]),
+        ("/maps/dead_air/stage/storm", &["DA_VIEWMODEL"]),
+        ("/maps/dead_air/stage/storm", &["DA_HORIZON"]),
+        ("/multiplayer/gear", &[]),
+        ("/multiplayer/gear", &["MAY_DISCARD"]),
         (
-            "effect",
+            "/multiplayer/gear",
+            &["MAY_DISCARD", "STANDARD_MATERIAL_NORMAL_MAP"],
+        ),
+        ("/multiplayer/gear", &["OPTIC_RETICLE"]),
+        ("/multiplayer/gear", &["OPTIC_RETICLE", "VERTEX_COLORS"]),
+        ("/multiplayer/gear", &["OPTIC_SCANNER"]),
+        ("/multiplayer/gear", &["ADDITIVE_SIGHT"]),
+        ("/multiplayer/gear", &["WORLD_GLASS"]),
+        ("/multiplayer/gear", &["OPTIC_LENS"]),
+        ("/multiplayer/gear", &["OPTIC_LENS", "VERTEX_COLORS"]),
+        ("/multiplayer/arsenal/camo", &[]),
+        (
+            "/multiplayer/arsenal/camo",
+            &["STANDARD_MATERIAL_NORMAL_MAP"],
+        ),
+        ("/multiplayer/effect", &[]),
+        (
+            "/multiplayer/effect",
             &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"],
         ),
     ] {
@@ -143,14 +153,12 @@ fn multiplayer_materials() {
             "VERTEX_NORMALS",
             "VERTEX_UVS",
             "VERTEX_UVS_A",
-            "VERTEX_TANGENTS",
         ];
+        if file.starts_with("/multiplayer/") {
+            flags.push("VERTEX_TANGENTS");
+        }
         flags.extend_from_slice(extra);
-        compile(
-            &resolver,
-            &ModulePath::from_path(Path::new("/multiplayer").join(file)),
-            &flags,
-        );
+        compile(&resolver, &ModulePath::from_path(Path::new(file)), &flags);
     }
 }
 

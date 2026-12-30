@@ -146,6 +146,9 @@ fn setup(
             Pickable::IGNORE,
         ))
         .with_children(|parent| {
+            if game.map == MapId::DeadAir {
+                crate::maps::dead_air::broadcast::hud(parent);
+            }
             parent.spawn((RoundMarks, SafeAnchor::left(0.), rect(0., 624., 192., 96.)));
             if game.map == MapId::Buried {
                 parent.spawn((
@@ -212,7 +215,7 @@ fn setup(
                 rect(1152., 577., 128., 128.),
             ));
             let dial = match game.map {
-                MapId::Origins | MapId::Buried => {
+                MapId::Origins | MapId::DeadAir | MapId::Buried => {
                     let (bar, dial) = if game.map == MapId::Buried {
                         ("hud_buried_dpad_bar", "hud_buried_dpad")
                     } else {
@@ -240,11 +243,15 @@ fn setup(
             };
             parent.spawn((
                 native::image(&game, &server, dial),
-                ZIndex(if game.map == MapId::Origins { 0 } else { -1 }),
+                ZIndex(if game.map.assets() == MapId::Origins {
+                    0
+                } else {
+                    -1
+                }),
                 SafeAnchor::right(1152.),
                 rect(1152., 577., 128., 128.),
             ));
-            if game.map != MapId::Origins {
+            if game.map.assets() != MapId::Origins {
                 super::victis::equipment(parent, &game, &server);
             }
             parent.spawn((
@@ -256,7 +263,7 @@ fn setup(
                     top: px(match game.map {
                         MapId::Buried => 540.,
                         MapId::TranZit | MapId::DieRise => 580.,
-                        MapId::Origins => 535.,
+                        MapId::Origins | MapId::DeadAir => 535.,
                     }),
                     column_gap: px(8.),
                     height: px(36.),
@@ -313,7 +320,7 @@ fn setup(
                     _ => 1,
                 };
                 for index in 0..count {
-                    let left = if key == "mine" && game.map != MapId::Origins {
+                    let left = if key == "mine" && game.map.assets() != MapId::Origins {
                         super::victis::EQUIPMENT_X - (count - index) as f32 * width
                     } else {
                         x - index as f32 * width
@@ -467,7 +474,7 @@ fn update(
             }
             Field::Points => session.points.to_string(),
             Field::Character => {
-                let names = if game.map == MapId::Origins {
+                let names = if game.map.assets() == MapId::Origins {
                     ["Dempsey", "Nikolai", "Richtofen", "Takeo"]
                 } else {
                     ["Russman", "Stuhlinger", "Misty", "Marlton"]
@@ -850,7 +857,7 @@ fn icons(
                     .enumerate()
                     .filter(|(_, count)| *count > 0)
                 {
-                    let family = if game.map == MapId::Origins {
+                    let family = if game.map.assets() == MapId::Origins {
                         "chalkmarks_hellcatraz"
                     } else {
                         "chalkmarks"

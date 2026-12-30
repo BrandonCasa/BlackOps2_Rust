@@ -1,4 +1,5 @@
 mod assembly;
+pub(crate) mod dead_air;
 mod devices;
 #[cfg(feature = "dev-tools")]
 pub(crate) use devices::Launched as DeviceLaunch;
@@ -98,10 +99,27 @@ pub enum MapId {
     TranZit,
     DieRise,
     Buried,
+    DeadAir,
 }
 
 impl MapId {
-    pub const ALL: [Self; 4] = [Self::Origins, Self::TranZit, Self::DieRise, Self::Buried];
+    pub const ALL: [Self; 5] = [
+        Self::Origins,
+        Self::TranZit,
+        Self::DieRise,
+        Self::Buried,
+        Self::DeadAir,
+    ];
+    pub const EXPORTED: [Self; 4] = [Self::Origins, Self::TranZit, Self::DieRise, Self::Buried];
+
+    /// Dead Air uses the local Origins export for rigs, sounds and shader inputs.
+    pub(crate) fn assets(self) -> Self {
+        if self == Self::DeadAir {
+            Self::Origins
+        } else {
+            self
+        }
+    }
 
     pub fn zone(self) -> &'static str {
         match self {
@@ -109,6 +127,7 @@ impl MapId {
             Self::TranZit => "zm_transit",
             Self::DieRise => "zm_highrise",
             Self::Buried => "zm_buried",
+            Self::DeadAir => "zm_deadair",
         }
     }
 
@@ -118,6 +137,7 @@ impl MapId {
             Self::TranZit => "TranZit",
             Self::DieRise => "Die Rise",
             Self::Buried => "Buried",
+            Self::DeadAir => "Dead Air",
         }
     }
 
@@ -127,6 +147,7 @@ impl MapId {
             Self::TranZit => "TranZit - Green Run",
             Self::DieRise => "Die Rise - Great Leap Forward",
             Self::Buried => "Buried - Resolution 1295",
+            Self::DeadAir => "Dead Air - Station 09",
         }
     }
 
@@ -136,6 +157,7 @@ impl MapId {
             Self::TranZit => "tranzit",
             Self::DieRise => "dierise",
             Self::Buried => "buried",
+            Self::DeadAir => "deadair",
         }
     }
 
@@ -157,7 +179,7 @@ impl MapId {
     }
 
     pub(crate) fn root(self, library: &Path) -> PathBuf {
-        if self == Self::Origins {
+        if self.assets() == Self::Origins {
             library.to_owned()
         } else {
             library.join("levels").join(self.key())
@@ -166,7 +188,7 @@ impl MapId {
 
     pub(crate) fn characters(self) -> [&'static str; 4] {
         match self {
-            Self::Origins => ["dempsey", "nikolai", "richtofen", "takeo"],
+            Self::Origins | Self::DeadAir => ["dempsey", "nikolai", "richtofen", "takeo"],
             _ => ["oldman", "reporter", "farmgirl", "engineer"],
         }
     }
@@ -240,7 +262,6 @@ impl Plugin for ScenarioPlugin {
             .init_resource::<crate::quests::MainQuest>()
             .init_resource::<crate::tank::Tank>()
             .init_resource::<crate::panzer::PanzerWaves>()
-            .add_plugins(crate::side_secrets::SecretPlugin)
             .add_plugins(crate::achievements::AchievementPlugin)
             .init_resource::<crate::portals::Portals>()
             .init_resource::<crate::robots::Robots>()
@@ -263,34 +284,39 @@ impl Plugin for ScenarioPlugin {
                     .after(interaction::activate)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_plugins((
-                interaction::Plugin,
-                assembly::Plugin,
-                devices::Plugin,
-                power::Plugin,
-                profile::Plugin,
-                retrieval::Plugin,
-                dierise::Plugin,
-                buried::Plugin,
-                tranzit::Plugin,
-                exchange::Plugin,
-            ))
-            .add_systems(
-                FixedUpdate,
-                walls::animate
-                    .after(GameStep::Interactions)
-                    .run_if(in_state(GameState::Playing)),
+            .add_plugins(interaction::Plugin);
+        if app.world().get_resource::<MapId>() == Some(&MapId::DeadAir) {
+            dead_air::install(app);
+            return;
+        }
+        app.add_plugins((
+            crate::side_secrets::SecretPlugin,
+            assembly::Plugin,
+            devices::Plugin,
+            power::Plugin,
+            profile::Plugin,
+            retrieval::Plugin,
+            dierise::Plugin,
+            buried::Plugin,
+            tranzit::Plugin,
+            exchange::Plugin,
+        ))
+        .add_systems(
+            FixedUpdate,
+            walls::animate
+                .after(GameStep::Interactions)
+                .run_if(in_state(GameState::Playing)),
+        )
+        .add_systems(Update, movers::animate.run_if(in_state(GameState::Playing)))
+        .add_systems(
+            OnEnter(crate::GameState::StartingSession),
+            (
+                crate::session::reset::<Power>,
+                crate::session::reset::<OnBus>,
+                crate::session::reset::<SuspendRounds>,
             )
-            .add_systems(Update, movers::animate.run_if(in_state(GameState::Playing)))
-            .add_systems(
-                OnEnter(crate::GameState::StartingSession),
-                (
-                    crate::session::reset::<Power>,
-                    crate::session::reset::<OnBus>,
-                    crate::session::reset::<SuspendRounds>,
-                )
-                    .in_set(crate::session::SessionSetup::Prepare),
-            );
+                .in_set(crate::session::SessionSetup::Prepare),
+        );
     }
 }
 
@@ -342,7 +368,7 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         MapId::DieRise => dierise::inspect(world, result),
         MapId::TranZit => tranzit::inspect(world, result),
         MapId::Buried => buried::inspect(world, result),
-        MapId::Origins => return,
+        MapId::Origins | MapId::DeadAir => return,
     }
     if let Ok((inventory, lethal, tactical)) = world
         .query_filtered::<(

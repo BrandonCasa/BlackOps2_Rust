@@ -120,7 +120,7 @@ impl Plugin for PlayerPlugin {
 
 pub(crate) fn starting_weapons(definition: &GameDefinition) -> crate::weapons::WeaponInventory {
     let mut inventory = crate::weapons::WeaponInventory::default();
-    let starter = if definition.map == crate::maps::MapId::Origins {
+    let starter = if definition.map.assets() == crate::maps::MapId::Origins {
         "weapon.c96_zm"
     } else {
         "weapon.m1911_zm"

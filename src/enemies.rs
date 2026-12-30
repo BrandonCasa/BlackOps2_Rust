@@ -2974,7 +2974,7 @@ struct DistanceClock {
 fn tracking_range(map: crate::maps::MapId, crawler: bool) -> (f32, f32) {
     use crate::maps::MapId;
     let (distance, height) = match map {
-        MapId::Origins => (1520., 1000.),
+        MapId::Origins | MapId::DeadAir => (1520., 1000.),
         MapId::TranZit => (1500., f32::INFINITY),
         MapId::DieRise => (1000., 500.),
         MapId::Buried => (if crawler { 2400. } else { 1600. }, 600.),

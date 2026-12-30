@@ -30,7 +30,7 @@ impl MapId {
             Self::TranZit => 0,
             Self::DieRise => 1,
             Self::Buried => 2,
-            Self::Origins => unreachable!("Origins has no Navcard reader"),
+            Self::Origins | Self::DeadAir => unreachable!("This map has no Navcard reader"),
         }
     }
     fn needed(self) -> Self {
@@ -38,7 +38,7 @@ impl MapId {
             Self::TranZit => Self::Buried,
             Self::DieRise => Self::TranZit,
             Self::Buried => Self::DieRise,
-            Self::Origins => unreachable!(),
+            Self::Origins | Self::DeadAir => unreachable!(),
         }
     }
 }

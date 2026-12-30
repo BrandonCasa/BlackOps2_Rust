@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn each_map_assigns_four_distinct_survivor_models() {
-        for map in MapId::ALL {
+        for map in MapId::EXPORTED {
             let models = (0..4)
                 .map(|slot| model(map, slot))
                 .collect::<std::collections::HashSet<_>>();

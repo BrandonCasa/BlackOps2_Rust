@@ -574,3 +574,18 @@ fn pasted_text_respects_the_character_and_utf8_byte_limits() {
     press(&mut menu, MenuCommand::Select);
     assert_eq!(menu.lobby.password, "鍵".repeat(42) + "ab");
 }
+
+#[test]
+fn dead_air_launches_solo_from_the_origins_library() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("world.json"), "{}").unwrap();
+    let mut menu = menu();
+    menu.lobby.root = dir.path().to_owned();
+    for choice in ["Zombies", "Map", "Dead Air"] {
+        choose(&mut menu, choice);
+    }
+    assert!(matches!(choose(&mut menu, "Play Solo"), Some(Launch::Zombies(id)) if id == "deadair"));
+    choose(&mut menu, "Host Zombies");
+    choose(&mut menu, "Map");
+    assert!(!menu.rows.iter().any(|r| r.label == "Dead Air"));
+}

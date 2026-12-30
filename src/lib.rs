@@ -129,7 +129,11 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
 
 #[cfg(not(feature = "renzora"))]
 fn solo_app((options, map): (assets::LaunchOptions, maps::MapId)) -> Result<App, String> {
-    let cinematics = cinematics::Cinematics::load(&options.asset_root)?;
+    let cinematics = if map == maps::MapId::DeadAir {
+        default()
+    } else {
+        cinematics::Cinematics::load(&options.asset_root)?
+    };
     let log = run_log::RunLog::open().map_err(|err| format!("Create the game run log: {err}"))?;
     // Debug glTF loader frames need extra stack space.
     bevy::tasks::IoTaskPool::get_or_init(|| {

@@ -249,7 +249,9 @@ fn setup(
             canvas
                 .spawn(rect(208., 163., 864., 310.))
                 .with_children(|parent| {
-                    if game.map != crate::maps::MapId::Origins {
+                    if game.map == crate::maps::MapId::DeadAir {
+                        crate::maps::dead_air::broadcast::scoreboard(parent);
+                    } else if game.map != crate::maps::MapId::Origins {
                         super::victis::scoreboard(parent, &game, &server);
                     } else {
                         for (x, width, category, title) in [

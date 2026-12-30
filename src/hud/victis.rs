@@ -40,7 +40,8 @@ struct BleedoutClock(Option<u32>);
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (inventory, scratches, time_bomb, whos_who).run_if(not(crate::maps::origins_only)),
+        (inventory, scratches, time_bomb, whos_who)
+            .run_if(|map: Option<Res<MapId>>| map.is_some_and(|id| id.assets() != MapId::Origins)),
     );
 }
 
@@ -184,7 +185,7 @@ pub(super) fn scoreboard(
             ("Equipment", &[Turbine, Trample, Resonator, Chopper]),
             ("Navcard", &[Table]),
         ],
-        MapId::Origins => unreachable!(),
+        MapId::Origins | MapId::DeadAir => unreachable!(),
     };
     let mut parts = game.map.parts();
     parent.spawn((

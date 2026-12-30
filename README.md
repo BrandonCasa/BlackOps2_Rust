@@ -145,6 +145,27 @@ Use the D-pad to navigate menus, A to select and B to go back. LB and RB
 switch tabs in solo settings. Text entry and keyboard rebinding still use
 the keyboard or mouse.
 
+### Dead Air
+
+Dead Air is a solo survival map set on an offshore pirate radio station.
+It uses the full Origins client export for the cast, animations, audio and
+native rendering inputs. No separate map export is needed. Choose **Dead Air**
+under **Zombies → Map**, then **Play Solo**, or launch it directly.
+
+```powershell
+cargo run --locked -- --map deadair
+```
+
+- The deck starts powered. The M14 wall buy is on the left as you approach
+  the tower. Pack-a-Punch is on the back of the tower.
+- Find the Relay-9 and Siren on the two buildings past the tower or roll
+  the Mystery Box. Drop a Siren beacon to draw a crowd, then shoot the
+  beacon with the Relay-9 to detonate it early for double damage.
+- Kill five zombies inside each of the three relay rings in any order.
+  Use the tower console to go on air. Score nine kills inside the tower
+  ring during the rush to earn 3,750 points and the Arc Shield. Five more
+  kills recharge the shield after it discharges.
+
 ### TranZit, Die Rise and Buried
 
 Export one or more installed maps with PowerShell 7. Origins stays the default.

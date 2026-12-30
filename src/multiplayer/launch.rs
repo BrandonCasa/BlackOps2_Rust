@@ -291,6 +291,9 @@ impl Options {
         if survival && map.is_some() && map_id.is_none() {
             return Err("Choose a Zombies map for the survival server".into());
         }
+        if map_id == Some(MapId::DeadAir) {
+            return Err("Dead Air is a solo Zombies map. Use --map deadair.".into());
+        }
         let zombies = survival || map_id.is_some();
         if zombies {
             config.map = map_id.unwrap_or_default().key().to_owned();
@@ -633,7 +636,8 @@ mod tests {
 
     #[test]
     fn survival_sessions_are_limited_to_their_own_maps() {
-        for map in MapId::ALL {
+        assert!(parse("--dedicated zombies --map deadair").is_err());
+        for map in MapId::EXPORTED {
             let options = parse(&format!("--dedicated zombies --map {}", map.zone())).unwrap();
             let Launch::Multiplayer(config) = options.selection else {
                 panic!()

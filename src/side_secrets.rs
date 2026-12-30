@@ -204,7 +204,7 @@ fn setup(
                 (7914., -6557., 269.),
                 (1864., -7., -19.),
             ],
-            MapId::Origins => unreachable!(),
+            MapId::Origins | MapId::DeadAir => unreachable!(),
         };
         for (i, (x, y, z)) in origins.into_iter().enumerate() {
             commands.spawn((
