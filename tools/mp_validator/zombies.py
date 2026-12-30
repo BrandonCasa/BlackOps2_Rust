@@ -14,9 +14,13 @@ def _join(server, stack, start_game, directory, name, password):
     address = server.state()["server"]["addr"]
     args = ["--join", address, "--headless", "--name", name]
     client = stack.enter_context(start_game(args, directory, name=name, env=password))
+    return client, wait_for_survivor(server, client, name)
+
+
+def wait_for_survivor(server, client, name):
     identity = client.state()["client"]
+    assert identity["error"] is None and identity["slot"] is not None, identity
     assert identity["lobby"]["zombies"] and identity["lobby"]["capacity"] == 4
-    assert identity["error"] is None
     slot = identity["slot"]
     # Loading and TCP admission finish separately. A paused host can only
     # consume the ready message and publish the survivor on a fixed tick.
@@ -27,9 +31,9 @@ def _join(server, stack, start_game, directory, name, password):
         time.sleep(.04)
     else:
         raise AssertionError(f"Host never spawned {name} in slot {slot}: {roster}")
-    roster = client.wait(lambda s: any(p["local"] and p["name"] == name for p in s["players"]), timeout=30)
-    assert _survivor(roster, slot)["local"]
-    return client, slot
+    client.wait(lambda s: any(p["id"] == slot and p["local"] and p["name"] == name
+                              for p in s["players"]), timeout=30)
+    return slot
 
 
 def _controls(server, client, slot):

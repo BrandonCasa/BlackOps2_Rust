@@ -333,13 +333,12 @@ def _capture(client, label, expected):
     frame = state["frame"]
     settled = client.wait(lambda s: expected(s) and s["frame"] >= frame + 16, timeout=90)
     client.save(label, settled)
-    capture = client.screenshot(label)
-    assert capture.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
-    return str(capture)
+    return str(client.screenshot(label))
 
 
 def test_coop_render(start_game, log_dir: Path, zone="origins"):
     """Exercise the graphical client against authoritative co-op actors."""
+    from zombies import wait_for_survivor
 
     directory = log_dir / f"coop-render-{zone}"
     dedicated = ["--dedicated", "zombies", "--map", zone, "--bind", f"{HOST}:0"]
@@ -348,8 +347,9 @@ def test_coop_render(start_game, log_dir: Path, zone="origins"):
         join = ["--join", address, "--name", "Scout"]
         with start_game(join, directory, name="camera") as viewer, \
                 start_game(_join(address, "Ranger"), directory, name="teammate") as ally:
+            a = wait_for_survivor(server, viewer, "Scout")
+            b = wait_for_survivor(server, ally, "Ranger")
             initial = server.step(24)
-            a, b = _joined(viewer, "Scout"), _joined(ally, "Ranger")
             assert a != b and initial["server"]["players"] == 2
             origin = _player(initial, a)["position"]
             spawn_yaw = _player(initial, a)["yaw"]

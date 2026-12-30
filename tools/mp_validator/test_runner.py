@@ -2,7 +2,7 @@
 import json
 import subprocess
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -118,6 +118,64 @@ class SurvivalJoinTests(unittest.TestCase):
         with patch("zombies.time.sleep"):
             self.assertEqual(_join(server, stack, Mock(), Path("."), "Alice", {}), (client, 1))
         self.assertEqual(server.step.call_count, 2)
+        joined = client.wait.call_args.args[0]
+        self.assertTrue(joined(loaded))
+        self.assertFalse(joined({"players": [{"id": 0, "name": "Alice", "local": True}]}))
+
+    def test_render_tells_an_admitted_but_unspawned_teammate_from_a_loaded_one(self):
+        from network import test_coop_render
+
+        host, camera, teammate = Mock(), Mock(), Mock()
+        host.state.return_value = {"server": {"addr": "127.0.0.1:1"}}
+        host.step.return_value = {"players": [{"id": 0, "name": "Scout"}]}
+        for slot, client in enumerate((camera, teammate)):
+            client.state.return_value = {"client": {"slot": slot, "error": None,
+                                                    "lobby": {"zombies": True, "capacity": 4}}}
+        launch = Mock(side_effect=[nullcontext(game) for game in (host, camera, teammate)])
+        with patch("zombies.time.sleep"):
+            with self.assertRaisesRegex(AssertionError, "Host never spawned Ranger in slot 1"):
+                test_coop_render(launch, Path("."))
+        camera.wait.assert_called_once()
+        teammate.wait.assert_not_called()
+
+
+class ScreenshotTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.game = Game(__file__, ["--mp"], directory.name)
+        self.game.process = Mock(spec=subprocess.Popen)
+        self.game.process.poll.return_value = None
+        self.game.call = Mock()
+
+    def test_capture_waits_for_the_writer_and_discards_stale_frames(self):
+        path = self.game.capture
+        header = b"\x89PNG\r\n\x1a\n"
+        end = b"IEND\xaeB\x60\x82"
+        path.write_bytes(header + b"old" + end)
+        self.game.call.side_effect = lambda _: self.assertFalse(path.exists())
+        parts = iter((header[:2], header + b"new", header + b"new" + end))
+        with patch("runner.time.sleep", side_effect=lambda _: path.write_bytes(next(parts))):
+            capture = self.game.screenshot("survivors")
+        self.assertEqual(capture.read_bytes(), header + b"new" + end)
+        self.assertFalse(path.exists())
+
+    def test_bad_png_signature_cannot_pass_with_a_trailing_iend(self):
+        self.game.call.side_effect = lambda _: self.game.capture.write_bytes(b"bad dataIEND\xaeB\x60\x82")
+        with self.assertRaisesRegex(ValueError, "Invalid PNG"):
+            self.game.screenshot("walker")
+
+    def test_final_png_can_still_be_locked_by_the_writer(self):
+        self.game.call.side_effect = lambda _: self.game.capture.write_bytes(b"\x89PNG\r\n\x1a\nIEND\xaeB\x60\x82")
+        target = self.game.directory / "walker.png"
+        with patch.object(Path, "replace", side_effect=[PermissionError(), target]), patch("runner.time.sleep"):
+            self.assertEqual(self.game.screenshot("walker"), target)
+
+    def test_process_failure_during_capture_reports_the_log_immediately(self):
+        (self.game.directory / "game.log").write_text("time ERROR renderer: device lost\n")
+        self.game.process.poll.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "device lost"):
+            self.game.screenshot("walker")
 
 
 class GameStopTests(unittest.TestCase):

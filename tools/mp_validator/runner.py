@@ -17,6 +17,19 @@ DEFAULT_MAP = "mp_nuketown_2020"
 SURVIVAL_MAPS = ("origins", "tranzit", "dierise", "buried")
 
 
+def _complete_png(path):
+    # Bevy writes asynchronously. Only inspect the signature and final chunk
+    # while waiting, so a capture does not need to be read into memory twice.
+    with path.open("rb") as stream:
+        header = stream.read(8)
+        if len(header) < 8:
+            return False
+        if header != b"\x89PNG\r\n\x1a\n":
+            raise ValueError(f"Invalid PNG screenshot in {path}")
+        stream.seek(-8, os.SEEK_END)
+        return stream.read(8) == b"IEND\xaeB\x60\x82"
+
+
 class Game:
     """A real app process with its own profile, logs and BRP listener."""
 
@@ -205,10 +218,18 @@ class Game:
         self.call("screenshot")
         end = time.monotonic() + 30
         while time.monotonic() < end:
-            if self.capture.is_file() and self.capture.read_bytes().endswith(b"IEND\xaeB\x60\x82"):
-                return self.capture.replace(self.directory / f"{name}.png")
+            code = self.process.poll()
+            if code is not None:
+                raise self.exit_error(code)
+            try:
+                if self.capture.is_file() and _complete_png(self.capture):
+                    return self.capture.replace(self.directory / f"{name}.png")
+            except PermissionError:
+                # The last bytes can be visible before Windows releases the writer.
+                if time.monotonic() >= end:
+                    raise
             time.sleep(.1)
-        raise TimeoutError("Waiting for screenshot")
+        raise TimeoutError(f"Waiting for screenshot {name} in {self.directory}")
 
 
 def dedicated(zone, mode, bots=5):
