@@ -152,7 +152,8 @@ impl SamplerDefinition {
         let (filter, anisotropy_clamp) = match self.filter.as_str() {
             "disabled" | "nearest" => (FilterMode::Nearest, 1),
             "linear" => (FilterMode::Linear, 1),
-            "aniso2x" | "aniso4x" => (FilterMode::Linear, 2),
+            "aniso2x" => (FilterMode::Linear, 2),
+            "aniso4x" => (FilterMode::Linear, 4),
             other => return Err(format!("Unknown original sampler filter {other}")),
         };
         let mipmap_filter = match self.mip_map.as_str() {
@@ -191,6 +192,30 @@ impl SamplerDefinition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_filter_strength_survives_material_binding() {
+        for (mode, strength) in [
+            ("nearest", 1),
+            ("linear", 1),
+            ("aniso2x", 2),
+            ("aniso4x", 4),
+        ] {
+            let sampler = SamplerDefinition {
+                clamp_u: true,
+                clamp_v: false,
+                clamp_w: false,
+                filter: mode.into(),
+                mip_map: "linear".into(),
+            }
+            .descriptor()
+            .unwrap();
+            assert_eq!(sampler.anisotropy_clamp, strength);
+            assert_eq!(sampler.address_mode_u, AddressMode::ClampToEdge);
+            assert_eq!(sampler.address_mode_v, AddressMode::Repeat);
+            assert_eq!(sampler.mipmap_filter, MipmapFilterMode::Linear);
+        }
+    }
 
     #[test]
     fn program_slots_accept_one_unambiguous_exported_value() {
