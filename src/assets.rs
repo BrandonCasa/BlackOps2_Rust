@@ -1050,6 +1050,19 @@ mod tests {
 }
 
 #[test]
+#[ignore = "needs all local multiplayer exports"]
+fn load_each_multiplayer_world_with_its_materials_and_models() {
+    let levels = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets/levels");
+    let mut errors = Vec::new();
+    for map in crate::multiplayer::maps() {
+        if let Err(error) = WorldGraphics::load(&levels.join(map.id), "world.json", map.id) {
+            errors.push(format!("{}: {error}", map.id));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
 #[ignore = "needs the four local Zombies exports"]
 fn load_each_zombie_world_with_its_own_lighting_and_brushes() {
     use bevy::ecs::system::RunSystemOnce;

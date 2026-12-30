@@ -144,12 +144,8 @@ impl StaticModelDefinition {
                     && model
                         .lods
                         .iter()
-                        .all(|lod| lod.dist.is_finite() && lod.dist > 0.0)
-                    && model
-                        .lods
-                        .windows(2)
-                        .all(|pair| pair[0].dist <= pair[1].dist),
-                "Original model {name} requires its ordered source LOD distances"
+                        .all(|lod| lod.dist.is_finite() && lod.dist > 0.0),
+                "Original model {name} requires one to four positive finite LOD distances"
             );
             require_export!(
                 super::culling::valid_bounds(&model.bounds),
@@ -421,6 +417,8 @@ pub(crate) fn source_lod(
     adjusted: f32,
     raw: f32,
 ) -> Option<usize> {
+    // Some authored thresholds decrease. The first match keeps the surface
+    // and vertex-lighting indices paired with their source LOD.
     let selected = distances.clone().position(|limit| adjusted < limit);
     if selected.is_some() || adjusted == raw {
         selected
@@ -803,6 +801,20 @@ pub(crate) use tests::test_instance;
 mod tests {
     use super::*;
     use crate::rendering::{GameCamera, culling::SourceVisibility};
+
+    #[test]
+    fn decreasing_thresholds_keep_source_lod_indices() {
+        let limits = [500., 100., 2000., 2500.];
+        for (distance, expected) in [
+            (150., Some(0)),
+            (500., Some(2)),
+            (2000., Some(3)),
+            (2500., None),
+        ] {
+            assert_eq!(source_lod(limits.into_iter(), distance, distance), expected);
+        }
+        assert_eq!(source_lod(limits.into_iter(), 2600., 400.), Some(0));
+    }
 
     pub(crate) fn test_instance() -> StaticModelInstance {
         StaticModelInstance {

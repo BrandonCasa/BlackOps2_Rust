@@ -112,7 +112,7 @@ impl StateDefinition {
             );
         }
         let depth_compare = match self.depth_test.as_str() {
-            "always" => CompareFunction::Always,
+            "always" | "disabled" => CompareFunction::Always,
             "less" => CompareFunction::Greater,
             "equal" => CompareFunction::Equal,
             "less_equal" => CompareFunction::GreaterEqual,
@@ -138,7 +138,8 @@ impl StateDefinition {
                 other => return Err(format!("Unsupported original alphaTest {other}")),
             },
             depth_compare,
-            depth_write: self.depth_write,
+            // Disabling depth bypasses writes even with a nonzero write mask.
+            depth_write: self.depth_write && self.depth_test != "disabled",
             polygon_offset,
             cull_mode: self.cull_mode()?,
             front_face: FrontFace::Cw,
@@ -214,4 +215,23 @@ impl StateDefinition {
             alpha_test,
         ))
     }
+}
+
+#[test]
+fn disabled_depth_bypasses_writes_but_always_respects_the_write_mask() {
+    let mut state: StateDefinition = serde_json::from_value(serde_json::json!({
+        "srcBlendRgb": "one", "dstBlendRgb": "zero", "blendOpRgb": "disabled",
+        "srcBlendAlpha": "one", "dstBlendAlpha": "zero", "blendOpAlpha": "disabled",
+        "colorWriteRgb": true, "colorWriteAlpha": true, "polymodeLine": false,
+        "depthWrite": true, "depthTest": "disabled", "polygonOffset": "offset1",
+        "alphaTest": "gt0", "cullFace": "back"
+    }))
+    .unwrap();
+    let disabled = state.world("gt0").unwrap();
+    assert_eq!(disabled.depth_compare, CompareFunction::Always);
+    assert!(!disabled.depth_write);
+    state.depth_test = "always".into();
+    assert!(state.world("gt0").unwrap().depth_write);
+    state.depth_write = false;
+    assert!(!state.world("gt0").unwrap().depth_write);
 }
