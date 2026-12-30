@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "dev-tools")]
+mod evidence;
 use crate::{
     audio::{self, SoundControl, SoundSource},
     combat_effects::Wounds,
@@ -6,6 +8,8 @@ use crate::{
     panzer::FlameIgnited,
     presentation::cues::CueParameters,
 };
+#[cfg(feature = "dev-tools")]
+pub(crate) use evidence::inspect;
 
 #[derive(Component, Default)]
 #[require(CueParameters)]
@@ -97,6 +101,13 @@ fn retire(
     }
 }
 
+pub(super) fn attach_to_joint(commands: &mut Commands, effect: &str, socket: Entity) -> Entity {
+    // A joint is still in Z-up inches beneath the normalized actor root.
+    // FX offsets and particle dimensions are already converted to Y-up metres.
+    let offset = Transform::from_matrix(crate::rendering::world::source_frame().inverse());
+    attach(commands, effect, socket, offset)
+}
+
 fn update(
     mut commands: Commands,
     time: Res<Time<Virtual>>,
@@ -139,18 +150,8 @@ fn update(
         };
         if wounds.burning > 0. && effects.fire.is_none() {
             if let (Some(torso), Some(head)) = (joint("j_spinelower"), joint("j_head")) {
-                let torso = attach(
-                    &mut commands,
-                    "env/fire/fx_fire_zombie_torso",
-                    torso,
-                    Transform::default(),
-                );
-                let head = attach(
-                    &mut commands,
-                    "env/fire/fx_fire_zombie_md",
-                    head,
-                    Transform::default(),
-                );
+                let torso = attach_to_joint(&mut commands, "env/fire/fx_fire_zombie_torso", torso);
+                let head = attach_to_joint(&mut commands, "env/fire/fx_fire_zombie_md", head);
                 effects.fire = Some([torso, head]);
                 let rate = 0.01 + 0.005 * session.fraction();
                 effects.appearance = Some((Appearance::Burn(rate), 0.));
@@ -183,11 +184,10 @@ fn update(
         }
         if wounds.frozen > 0. && effects.ice.is_none() {
             if let Some(spine) = joint("j_spine4").or_else(|| joint("j_spineupper")) {
-                effects.ice = Some(attach(
+                effects.ice = Some(attach_to_joint(
                     &mut commands,
                     "weapon/zmb_staff/fx_zmb_staff_ice_trail_bolt",
                     spine,
-                    Transform::default(),
                 ));
                 audio::emit(
                     &mut commands,
@@ -204,11 +204,10 @@ fn update(
         }
         if wounds.electrical > 0. && effects.lightning.is_none() {
             if let Some(spine) = joint("j_spineupper") {
-                effects.lightning = Some(attach(
+                effects.lightning = Some(attach_to_joint(
                     &mut commands,
                     "weapon/zmb_staff/fx_zmb_staff_elec_ug_impact_hit_torso",
                     spine,
-                    Transform::default(),
                 ));
                 audio::emit(
                     &mut commands,
@@ -227,6 +226,57 @@ fn update(
             inputs
                 .map_unchanged(|cue| &mut cue.vectors[3])
                 .set_if_neq(value.into());
+        }
+    }
+}
+
+#[test]
+fn elemental_effects_follow_animated_joints_at_world_scale() {
+    use crate::{origins::ContentId, rounds::Gait};
+
+    let mut world = World::new();
+    world.init_resource::<Time<Virtual>>();
+    world.init_resource::<crate::gameplay::Session>();
+    world.register_required_components::<Zombie, ActorEffects>();
+    let actor = world
+        .spawn((
+            Zombie::new(Vec3::ZERO, ContentId("enemy.zombie".into()), Gait::Walk),
+            Visibility::Inherited,
+        ))
+        .id();
+    let mut wounds = world.get_mut::<Wounds>(actor).unwrap();
+    wounds.burning = 8.5;
+    wounds.frozen = 1.;
+    wounds.electrical = 3.;
+    let sockets = ["j_spinelower", "j_head", "j_spine4", "j_spineupper"]
+        .map(|name| world.spawn(Name::new(name)).id());
+    let joints = sockets
+        .map(|e| (world.get::<Name>(e).unwrap().to_string(), e))
+        .into();
+    world.spawn((
+        ActorRig::fixture(actor, ContentId("actor.test".into()), joints),
+        ChildOf(actor),
+    ));
+    world.run_system_cached(update).unwrap();
+    let effects = world.get::<ActorEffects>(actor).unwrap();
+    let [torso, head] = effects.fire.unwrap();
+    let active = [
+        torso,
+        head,
+        effects.ice.unwrap(),
+        effects.lightning.unwrap(),
+    ];
+    for (effect, socket) in active.into_iter().zip(sockets) {
+        assert_eq!(world.get::<ChildOf>(effect).unwrap().parent(), socket);
+        let offset = *world.get::<Transform>(effect).unwrap();
+        for angle in [0., 1.2] {
+            let expected =
+                Transform::from_xyz(4., 1.6, -5.).with_rotation(Quat::from_rotation_y(angle));
+            let joint = expected.to_matrix() * crate::rendering::world::source_frame();
+            let actual = Transform::from_matrix(joint * offset.to_matrix());
+            assert!(actual.translation.abs_diff_eq(expected.translation, 1e-5));
+            assert!(actual.rotation.abs_diff_eq(expected.rotation, 1e-5));
+            assert!(actual.scale.abs_diff_eq(Vec3::ONE, 1e-5));
         }
     }
 }

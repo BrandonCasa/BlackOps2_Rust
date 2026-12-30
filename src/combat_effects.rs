@@ -4,6 +4,7 @@ use crate::{
     gameplay::GameStep,
     life::{LifeState, Vitality},
     origins::content::{DamageCategory, WeaponId},
+    rounds::PopulationKind,
     weapons::HitRegion,
 };
 use avian3d::prelude::*;
@@ -364,6 +365,97 @@ pub(crate) fn lightning_arc(commands: &mut Commands, target: Entity, from: Vec3,
     );
     crate::native_fx::finish_trail(commands, arc, start.with_translation(to));
 }
+
+// Sandbox zombies do not count towards the wave. They still need the same
+// hit reactions as ordinary zombies, including delayed shatter and vortex death.
+fn reaction_kind(
+    kind: Option<&PopulationKind>,
+    sandbox: bool,
+    definition: &str,
+) -> Option<PopulationKind> {
+    kind.copied()
+        .or_else(|| (sandbox && definition == "enemy.zombie").then_some(PopulationKind::Ordinary))
+}
+
+#[test]
+fn sandbox_and_wave_zombies_share_reactions_without_counting_extra_actors() {
+    let live = reaction_kind(Some(&PopulationKind::Ordinary), false, "enemy.zombie");
+    assert_eq!(live, Some(PopulationKind::Ordinary));
+    assert_eq!(reaction_kind(None, true, "enemy.zombie"), live);
+    assert_eq!(reaction_kind(None, false, "enemy.zombie"), None);
+    assert_eq!(reaction_kind(None, true, "enemy.panzer"), None);
+    assert_eq!(
+        reaction_kind(Some(&PopulationKind::Special), true, "enemy.zombie"),
+        Some(PopulationKind::Special)
+    );
+}
+
+#[test]
+fn elemental_damage_reaches_both_live_and_sandbox_zombie_reactions() {
+    use crate::{enemies::Zombie, origins::ContentId, rounds::Gait};
+    let mut app = App::new();
+    app.insert_resource(crate::test_support::GAME.clone())
+        .init_resource::<DamageQueue>()
+        .init_resource::<crate::gameplay::Session>()
+        .init_resource::<crate::powerups::PowerupEffects>()
+        .add_message::<DamageApplied>()
+        .add_message::<crate::player_health::PlayerDamage>()
+        .add_message::<crate::player_health::PlayerDeath>()
+        .add_message::<crate::solo_revive::PlayerDowned>()
+        .add_systems(Update, (crate::damage::resolve, observe).chain());
+    let attacker = app
+        .world_mut()
+        .spawn((
+            crate::test_support::standing_player(1.8, 1.6),
+            crate::weapons::WeaponInventory::default(),
+            Transform::IDENTITY,
+        ))
+        .id();
+    for sandbox in [false, true] {
+        let mut spawn = |element: &str, category| {
+            let mut actor = app.world_mut().spawn((
+                Zombie::new(Vec3::NEG_Z, ContentId("enemy.zombie".into()), Gait::Walk),
+                Vitality::ordinary_actor(150, 150).unwrap(),
+                Transform::from_translation(Vec3::NEG_Z),
+            ));
+            if sandbox {
+                actor.insert(crate::cheats::SandboxSpawn);
+            } else {
+                actor.insert(PopulationKind::Ordinary);
+            }
+            let target = actor.id();
+            app.world_mut()
+                .resource_mut::<DamageQueue>()
+                .0
+                .push(Impact {
+                    point: None,
+                    attacker,
+                    target,
+                    source: ImpactSource::Projectile(WeaponId(format!(
+                        "weapon.staff_{element}_zm"
+                    ))),
+                    category,
+                    region: HitRegion::Torso,
+                    amount: 1,
+                });
+            target
+        };
+        let fire = spawn("fire", DamageCategory::Fire);
+        let ice = spawn("water", DamageCategory::Ice);
+        let lightning = spawn("lightning", DamageCategory::Lightning);
+        let wind = spawn("air", DamageCategory::Wind);
+        app.update();
+        let wounds = |entity| app.world().get::<Wounds>(entity).unwrap();
+        assert!(wounds(fire).burning > 0. && wounds(fire).initial_fire.is_some());
+        assert!(wounds(ice).frozen > 0.);
+        assert!(wounds(lightning).electrical > 0.);
+        assert!(wounds(wind).knockback.z < 0.);
+        for actor in [fire, ice, lightning, wind] {
+            assert_eq!(app.world().get::<PopulationKind>(actor).is_none(), sandbox);
+        }
+    }
+}
+
 fn observe(
     mut commands: Commands,
     mut applied: MessageReader<DamageApplied>,
@@ -372,7 +464,8 @@ fn observe(
         &Transform,
         &mut Wounds,
         &mut crate::enemies::Zombie,
-        &crate::rounds::PopulationKind,
+        Option<&PopulationKind>,
+        Has<crate::cheats::SandboxSpawn>,
     )>,
     positions: Query<&Transform>,
     mut session: ResMut<crate::gameplay::Session>,
@@ -385,15 +478,18 @@ fn observe(
 ) {
     for event in applied.read() {
         let hit = &event.impact;
-        let Ok((health, pose, mut wounds, mut zombie, kind)) = actors.get_mut(hit.target) else {
+        let Ok((health, pose, mut wounds, mut zombie, kind, sandbox)) = actors.get_mut(hit.target)
+        else {
+            continue;
+        };
+        let Some(kind) = reaction_kind(kind, sandbox, &zombie.definition.0) else {
             continue;
         };
         let status = matches!(hit.source, ImpactSource::Status(_));
         if event.lethal
             && (wounds.frozen > 0.
                 || wounds.ice_recovery > 0.
-                || (matches!(hit.category, DamageCategory::Ice)
-                    && *kind != crate::rounds::PopulationKind::Special))
+                || (matches!(hit.category, DamageCategory::Ice) && kind != PopulationKind::Special))
         {
             wounds.shattered = true;
         } else if status
@@ -441,8 +537,7 @@ fn observe(
             });
         let gib = matches!(
             kind,
-            crate::rounds::PopulationKind::Ordinary
-                | crate::rounds::PopulationKind::GeneratorDefender
+            PopulationKind::Ordinary | PopulationKind::GeneratorDefender
         ) && wounds.burning == 0.
             && matches!(
                 hit.category,
@@ -531,7 +626,7 @@ fn observe(
                 }
             }
         }
-        if status || *kind == crate::rounds::PopulationKind::Special {
+        if status || kind == PopulationKind::Special {
             continue;
         }
         let Some(weapon) = weapon else {

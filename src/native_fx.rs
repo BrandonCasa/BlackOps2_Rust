@@ -1,5 +1,5 @@
 mod cloud;
-mod combat;
+pub(crate) mod combat;
 pub(crate) mod decal;
 mod geometry;
 mod impact;
