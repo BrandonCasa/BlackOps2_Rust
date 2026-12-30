@@ -110,8 +110,12 @@ networked survival. The existing solo route retains quest and cinematic systems.
 See [menu controls and profiles](docs/multiplayer-menu.md),
 [dedicated hosts and LAN matchmaking](docs/network.md) and
 [BRP gameplay checks](tools/mp_validator/README.md).
-The multiplayer shader catalog lives in `gameplay/multiplayer/<zone>/shader_modules.json`
-and its WESL sources live in `src/rendering/maps/multiplayer`.
+Each multiplayer map has a reference catalog in `gameplay/multiplayer/<zone>/shader_modules.json`.
+Entries point to shared WESL in `src/rendering/maps` or record the SHA-256 of a
+local shader body without its common header. The exporter checks both the header
+and the body. Normal exports never rewrite the reference catalog. After reviewing
+an intentional shader change, refresh a staged map with
+`python tools/track_map_shaders.py --multiplayer mp_raid --write`.
 Re-export older client maps that use material cubemaps, water refraction or screen
 distortion, including Hijacked and Plaza. The client needs the updated texture
 bindings and shaders. A gameplay-only export leaves graphics metadata unchanged.

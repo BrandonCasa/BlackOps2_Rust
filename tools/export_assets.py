@@ -200,7 +200,7 @@ async def export(args, root, pool):
         await asyncio.gather(*pending)
         await run(key, "verify_assets", "--assets", assets, "--reports", report, "--mpv", TOOLS / "mpv/mpv.exe")
 
-    async def multiplayer(key, assets, previous_import):
+    async def multiplayer(key, assets):
         report = reports[key]
         prepare = [shared_oat, stage(key, "export_world_inputs", mp_world, report / "export_world_inputs.log",
                                      assets, sdk, zone / (key + ".ff"), report)]
@@ -211,19 +211,16 @@ async def export(args, root, pool):
         await run(key, "map_shaders", "--assets", assets, "--oat", OAT, "--reports", report,
                   "--multiplayer", key, *cache)
         await shared_mp
-        # Verification of a new map can add programs to the shared tracked library.
-        if previous_import:
-            await previous_import
         await run(key, "verify_mp_map", "--assets", assets, "--reports", report, "--map", key)
 
-    async def level(key, previous_import):
+    async def level(key):
         async with slots:
             assets = root / key / "assets"
             assets.mkdir(parents=True)
             if key in zombies:
                 await zombie(key, assets)
             else:
-                await multiplayer(key, assets, previous_import)
+                await multiplayer(key, assets)
             destination = LIBRARY if key == "origins" else LIBRARY / "levels" / key
             await stage(key, "publish", publish, assets, destination)
             await loop.run_in_executor(pool, shutil.rmtree, assets.parent)
@@ -247,13 +244,7 @@ async def export(args, root, pool):
         tasks.extend((shared_oat, shared_mp))
     if args.maps != ["origins"]:
         (LIBRARY / "levels").mkdir(parents=True, exist_ok=True)
-    previous = None
-    for key in args.maps:
-        bootstrap = key in mp and not (mp_maps.CATALOG.parent / key / "shader_modules.json").exists()
-        task = asyncio.create_task(level(key, previous if bootstrap else None))
-        tasks.append(task)
-        if bootstrap:
-            previous = task
+    tasks.extend(level(key) for key in args.maps)
     await asyncio.gather(*tasks)
     return timings
 

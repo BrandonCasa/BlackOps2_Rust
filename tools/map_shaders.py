@@ -541,8 +541,9 @@ def native_families():
     return families
 
 
-def materials(assets):
-    world = json.loads((assets / "world.json").read_bytes())
+def materials(assets, world=None):
+    if world is None:
+        world = json.loads((assets / "world.json").read_bytes())
     names = {surface["materialFile"] for surface in world["surfaces"]}
     models = set()
     multiplayer = world.get("baseName", "").startswith("mp_")

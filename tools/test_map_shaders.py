@@ -78,6 +78,18 @@ class TextureInstructions(unittest.TestCase):
 
 
 class ShaderInputs(unittest.TestCase):
+    def test_every_multiplayer_map_has_a_checked_catalog(self):
+        from mp_maps import MAPS
+        for level in MAPS:
+            with self.subTest(level=level):
+                modules = json.loads((tracking.catalog(level) / "shader_modules.json").read_bytes())
+                self.assertTrue(modules)
+                for source in modules.values():
+                    if source.startswith("sha256:"):
+                        self.assertRegex(source, r"^sha256:[0-9a-f]{64}$")
+                    else:
+                        self.assertTrue((tracking.SOURCES / source).is_file(), source)
+
     def test_tracked_programs_match_map_catalogs(self):
         programs = {
             path.relative_to(tracking.SOURCES).as_posix()
@@ -87,6 +99,7 @@ class ShaderInputs(unittest.TestCase):
             program
             for catalog in tracking.CATALOGS.rglob("shader_modules.json")
             for program in json.loads(catalog.read_text(encoding="utf-8")).values()
+            if not program.startswith("sha256:")
         }
         self.assertTrue(programs)
         self.assertEqual(references, programs)
@@ -448,6 +461,11 @@ class ShaderCatalog(unittest.TestCase):
 
     def stage(self, level, family, body):
         assets, report = self.library / level, self.reports / level
+        if level.startswith("mp_"):
+            tracking.write(assets / "world.json", json.dumps({
+                "baseName": level, "surfaces": [{"materialFile": "materials/example.json"}],
+                "modelGeometry": {},
+            }))
         tracking.write(assets / "shaders" / f"{family}.wesl", tracking.common_source() + body)
         tracking.write(assets / "materials/example.json", json.dumps({
             "techniqueSet": family, "sourceProgram": {"textures": [], "constants": [], "layout": {"probe": False}},
@@ -565,7 +583,9 @@ class ShaderCatalog(unittest.TestCase):
         raid = json.loads((tracking.catalog("mp_raid") / "shader_modules.json").read_bytes())
         self.assertEqual(raid, {"another_family": "dierise/lit.wesl"})
         self.assertEqual((self.sources / "dierise/lit.wesl").read_text(), body)
-        self.assertEqual(len(list((self.sources / "multiplayer").glob("*.wesl"))), 1)
+        drone = json.loads((tracking.catalog("mp_drone") / "shader_modules.json").read_bytes())
+        self.assertEqual(drone, {"another_family": tracking.fingerprint("fn different() {}\n")})
+        self.assertFalse(list((self.sources / "multiplayer").glob("*.wesl")))
 
     def test_checked_multiplayer_catalog_requires_bound_materials_and_exact_code(self):
         level = "mp_raid"
@@ -582,23 +602,21 @@ class ShaderCatalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "families differ"):
             tracking.check(level, assets, reports)
 
-    def test_first_multiplayer_export_requires_full_coverage_and_never_replaces_a_catalog(self):
+    def test_multiplayer_verification_never_creates_or_replaces_a_catalog(self):
         level = "mp_raid"
         assets, reports = self.library / level, self.reports / level
         self.stage(level, "example_lit", "fn lit() {}\n")
-        tracking.write(assets / "world.json", json.dumps({
-            "baseName": level, "surfaces": [{"materialFile": "materials/example.json"}],
-            "modelGeometry": {},
-        }))
-        tracking.write(reports / "map-shaders.json", "{}")
-        with self.assertRaisesRegex(ValueError, "shader coverage"):
-            tracking.verify_multiplayer(level, assets, reports)
+        with self.assertRaisesRegex(ValueError, "no tracked shader catalog"):
+            tracking.check(level, assets, reports)
         self.assertFalse(tracking.catalog(level).exists())
-        self.stage(level, "example_lit", "fn lit() {}\n")
-        self.assertEqual(tracking.verify_multiplayer(level, assets, reports), 1)
+        tracking.refresh_multiplayer(self.library, self.reports, [level])
+        self.assertEqual(tracking.check(level, assets, reports), 1)
+        tracking.write(reports / "map-shaders.json", '{"example_lit":{"materials":[]}}')
+        with self.assertRaisesRegex(ValueError, "shader coverage"):
+            tracking.check(level, assets, reports)
         self.stage(level, "example_lit", "fn changed() {}\n")
         with self.assertRaisesRegex(ValueError, "differs from the checked-in program"):
-            tracking.verify_multiplayer(level, assets, reports)
+            tracking.check(level, assets, reports)
 
 
 if __name__ == "__main__":

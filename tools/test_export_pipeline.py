@@ -73,7 +73,7 @@ class Pipeline(unittest.TestCase):
         with patch.object(pipeline, "command", command), patch.object(pipeline, "mp_world", world):
             timing = self.export(*names)
         self.assertCountEqual(self.oat_zones, [*pipeline.mp_maps.SHARED, *names])
-        self.assertEqual(verified, names)  # First-time shader catalogs are added in selection order.
+        self.assertCountEqual(verified, names)
         for name in names:
             self.assertIn("verify_mp_map", timing[name])
             self.assertEqual((self.assets / "levels" / name / "world.json").read_text(), name)

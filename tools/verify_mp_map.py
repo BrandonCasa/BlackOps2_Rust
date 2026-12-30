@@ -6,7 +6,7 @@ from pathlib import Path
 
 from mp_collision import check_collision
 from mp_maps import MAPS
-from track_map_shaders import verify_multiplayer as check_shaders
+from track_map_shaders import check as check_shaders
 
 
 def check_owners(data, game, props):
@@ -72,7 +72,7 @@ def verify(name, assets, reports):
     textures = json.loads((reports / "native-images.json").read_bytes())["textures"]
     if not textures or textures != sum(1 for p in (assets / "images").rglob("*.ktx2")):
         raise ValueError(f"{name}: missing verified KTX2 textures")
-    families = check_shaders(name, assets, reports)
+    families = check_shaders(name, assets, reports, world=world)
     result.update(surfaces=len(world["surfaces"]), static_models=len(world["staticModels"]),
                   shader_families=families, textures=textures)
     (reports / "asset-coverage.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

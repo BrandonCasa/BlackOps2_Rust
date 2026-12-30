@@ -164,6 +164,15 @@ fn ray_queries_and_hud() {
     }
 }
 
+fn compile_material(file: &Path, source: String) {
+    let module = ModulePath::from_path(Path::new("/").join(file.file_name().unwrap()));
+    let mut resolver = VirtualResolver::new();
+    resolver.add_module(module.clone(), source.into());
+    for flags in MATERIAL_VARIANTS {
+        compile(&resolver, &module, flags);
+    }
+}
+
 // Check each distinct body once, even if several levels share a technique.
 #[test]
 #[ignore = "compiles the full map catalog and needs the Python exporter"]
@@ -192,15 +201,37 @@ fn exported_map_materials() {
             if file.extension().is_none_or(|ext| ext != "wesl") {
                 continue;
             }
-            let module = ModulePath::from_path(Path::new("/").join(file.file_name().unwrap()));
-            let mut resolver = VirtualResolver::new();
-            resolver.add_module(
-                module.clone(),
-                format!("{header}{}", fs::read_to_string(file).unwrap()).into(),
+            compile_material(
+                &file,
+                format!("{header}{}", fs::read_to_string(&file).unwrap()),
             );
-            for flags in MATERIAL_VARIANTS {
-                compile(&resolver, &module, flags);
+        }
+    }
+
+    // Local modules already include the header. Keep the offline suite usable
+    // in a fresh checkout, but require every local module of a staged client map.
+    let mut seen = std::collections::HashSet::new();
+    for entry in fs::read_dir("gameplay/multiplayer").unwrap() {
+        let folder = entry.unwrap();
+        let catalog = folder.path().join("shader_modules.json");
+        let shaders = Path::new("target/assets/levels")
+            .join(folder.file_name())
+            .join("shaders");
+        if !catalog.is_file() || !shaders.is_dir() {
+            continue;
+        }
+        let modules: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
+        for (family, source) in modules {
+            if source.starts_with("sha256:") {
+                let file = shaders.join(format!("{family}.wesl"));
+                let code =
+                    fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+                if seen.insert(source) {
+                    compile_material(&file, code);
+                }
             }
         }
     }
+    eprintln!("Compiled {} distinct local map programs", seen.len());
 }

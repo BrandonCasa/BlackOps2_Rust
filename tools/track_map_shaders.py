@@ -28,13 +28,30 @@ def catalog(level):
     return CATALOGS / "multiplayer" / level if level.startswith("mp_") else CATALOGS / level
 
 
-def check(level, assets, report):
+def fingerprint(body):
+    return "sha256:" + hashlib.sha256(body.encode()).hexdigest()
+
+
+def check(level, assets, report, *, world=None):
     directory = catalog(level)
-    modules = json.loads(text(directory / "shader_modules.json"))
+    path = directory / "shader_modules.json"
+    if not path.is_file():
+        raise ValueError(f"{level} has no tracked shader catalog at {path}")
+    modules = json.loads(text(path))
     coverage = json.loads(text(report / "map-shaders.json"))
     if modules.keys() != coverage.keys():
         raise ValueError(f"{level} material families differ from the tracked shader catalog")
-    if not level.startswith("mp_"):
+    visible = {}
+    if level.startswith("mp_"):
+        # Use the world as the authority. The report could omit a material
+        # without changing its set of families.
+        expected = collections.defaultdict(list)
+        for family, name, _, material in materials(assets, world):
+            expected[family].append(name)
+            visible[name] = material
+        if not expected or expected != {f: row["materials"] for f, row in coverage.items()}:
+            raise ValueError(f"{level} shader coverage does not match visible material references")
+    else:
         if json.loads(text(assets / "fx_shaders.json")) != json.loads(text(directory / "fx_shaders.json")):
             raise ValueError(f"{level} effect bindings differ from the tracked contracts")
         if text(assets / "native_fx_source.wesl") != text(SOURCES / f"{level}_fx.wesl"):
@@ -46,7 +63,7 @@ def check(level, assets, report):
             raise ValueError(f"No material references {family}")
         program = None
         for record in records:
-            material = json.loads(text(assets / record))
+            material = visible[record] if visible else json.loads(text(assets / record))
             if material["techniqueSet"] != family or not material.get("sourceProgram"):
                 raise ValueError(f"Missing {family} shader binding in {record}")
             if program is not None and program != material["sourceProgram"]:
@@ -54,7 +71,15 @@ def check(level, assets, report):
             program = material["sourceProgram"]
             validate(material, program)
         translated = assets / "shaders" / (family + ".wesl")
-        body = text(SOURCES / source)
+        module = text(translated)
+        if not module.startswith(header):
+            raise ValueError(f"{translated} differs from the checked-in program header. Re-export {level}.")
+        body = module[len(header):]
+        if source.startswith("sha256:"):
+            if fingerprint(body) != source:
+                raise ValueError(f"{translated} differs from the checked-in program fingerprint")
+        elif body != text(SOURCES / source):
+            raise ValueError(f"{translated} differs from the checked-in program {source}")
         layout = program["layout"]
         count = len(program["textures"])
         material_cube = layout.get("material_cube", False)
@@ -67,56 +92,24 @@ def check(level, assets, report):
         declared = re.findall(r"@group\(2\) @binding\((\d+)\) var (\w+): texture_(\w+)<", body)
         if declared != bindings:
             raise ValueError(f"{family} texture bindings differ from {source}. Re-export {level}.")
-        if text(translated) != header + body:
-            raise ValueError(f"{translated} differs from the checked-in program {source}")
     return len(modules)
 
 
 def refresh_multiplayer(library, reports, levels):
-    _track_multiplayer((level, library / level, reports / level) for level in levels)
-
-
-def verify_multiplayer(level, assets, report):
-    """Bootstrap a newly imported map once, then enforce its checked-in catalog."""
-    if not level.startswith("mp_"):
-        raise ValueError(f"Expected a multiplayer zone, got {level}")
-    if not (catalog(level) / "shader_modules.json").exists():
-        coverage = json.loads(text(report / "map-shaders.json"))
-        expected = collections.defaultdict(list)
-        for family, name, _, material in materials(assets):
-            if not material.get("sourceProgram"):
-                raise ValueError(f"Missing {family} shader binding in {name}")
-            validate(material, material["sourceProgram"])
-            expected[family].append(name)
-        if not expected or dict(expected) != {f: row["materials"] for f, row in coverage.items()}:
-            raise ValueError(f"{level} shader coverage does not match visible material references")
-        print(f"Tracking {len(expected)} material families for first import of {level}")
-        _track_multiplayer([(level, assets, report)])
-    return check(level, assets, report)
-
-
-def _track_multiplayer(staged):
-    """Reuse existing Zombie programs without moving them or changing their catalogs."""
+    """Reference shared programs and pin local-only translations without publishing their source."""
     header = common_source()
     programs = {}
     for path in sorted(SOURCES.glob("*/*.wesl")):
-        programs.setdefault(text(path), path.relative_to(SOURCES).as_posix())
-    for level, assets, report in staged:
+        programs.setdefault(fingerprint(text(path)), path.relative_to(SOURCES).as_posix())
+    for level in levels:
         modules = {}
-        for family in sorted(json.loads(text(report / "map-shaders.json"))):
-            path = assets / "shaders" / (family + ".wesl")
+        for family in sorted(json.loads(text(reports / level / "map-shaders.json"))):
+            path = library / level / "shaders" / (family + ".wesl")
             module = text(path)
             if not module.startswith(header):
                 raise ValueError(f"Re-export {path} after changing the renderer declarations")
-            body = module[len(header):]
-            if body not in programs:
-                relative = f"multiplayer/{family}.wesl"
-                if (SOURCES / relative).exists():
-                    suffix = hashlib.sha256(body.encode()).hexdigest()[:12]
-                    relative = f"multiplayer/{family}_{suffix}.wesl"
-                write(SOURCES / relative, body)
-                programs[body] = relative
-            modules[family] = programs[body]
+            key = fingerprint(module[len(header):])
+            modules[family] = programs.get(key, key)
         write(catalog(level) / "shader_modules.json", json.dumps(modules, indent=2) + "\n")
 
 
