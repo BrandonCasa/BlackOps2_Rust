@@ -3,7 +3,6 @@ use crate::{
     achievements::{Achievements, earn},
     damage::EnemyDeath,
     interactions::InteractionFocus,
-    native_fx::shooting::Shot,
     origins::PerkId,
     perks::PerkDrinking,
     rounds::RoundStarted,
@@ -13,7 +12,6 @@ use std::collections::BTreeSet;
 #[derive(Resource, Default)]
 struct Progress {
     flung: u32,
-    with_one_shot: u32,
     purchased: BTreeSet<PerkId>,
     packed: bool,
     collections: u32,
@@ -37,34 +35,17 @@ fn feats(
     mut progress: ResMut<Progress>,
     mut awards: ResMut<Achievements>,
     mut deaths: MessageReader<EnemyDeath>,
-    mut shots: MessageReader<Shot>,
     mut rounds: MessageReader<RoundStarted>,
     session: Res<Session>,
     power: Res<Power>,
     players: Query<(&Player, &Transform)>,
 ) {
-    if shots
-        .read()
-        .any(|s| sliquifier::slip(&s.weapon.0) && s.muzzle)
-    {
-        progress.with_one_shot = 0;
-    }
     for death in deaths.read() {
         let source = death.0.impact.source.id();
         if source == "weapon.equip_springpad_zm" {
             progress.flung += 1;
             if progress.flung == 10 {
                 earn(&mut awards, "ZM_DLC1_VERTIGONER", "Vertigoner");
-            }
-        }
-        if sliquifier::slip(source) || source == "weapon.slip_goo_zm" {
-            progress.with_one_shot += 1;
-            if progress.with_one_shot == 5 {
-                earn(
-                    &mut awards,
-                    "ZM_DLC1_SLIPPERY_WHEN_UNDEAD",
-                    "Slippery When Undead",
-                );
             }
         }
     }
@@ -124,7 +105,8 @@ fn purchases(
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &World, result: &mut serde_json::Value) {
     if let Some(p) = world.get_resource::<Progress>() {
-        result["dierise_awards"] = serde_json::json!({"flung":p.flung, "one_shot":p.with_one_shot,
+        let best = world.resource::<sliquifier::Goo>().best_shot;
+        result["dierise_awards"] = serde_json::json!({"flung":p.flung, "one_shot":best,
             "purchased":p.purchased,"packed":p.packed});
     }
 }
