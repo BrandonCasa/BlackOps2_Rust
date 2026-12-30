@@ -1448,3 +1448,88 @@ pub(crate) fn interact(
         },
     }
 }
+
+#[test]
+fn dead_air_wonder_weapons_roll_and_pack_independently() {
+    use crate::{
+        equipment::{GrenadeInventory, TacticalInventory},
+        life::PlayerLethalPolicy,
+        test_support,
+        weapons::dead_air::{RELAY, SIREN},
+    };
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut game = test_support::armed_game();
+    crate::maps::dead_air::configure(&mut game);
+    for (name, other, result) in [
+        (RELAY, SIREN, "Nine Lives"),
+        (SIREN, RELAY, "Last Broadcast"),
+    ] {
+        let mut world = World::new();
+        let mut inventory = WeaponInventory::default();
+        let tactical = TacticalInventory::default();
+        inventory
+            .grant(game.content.weapon_named(other).unwrap())
+            .unwrap();
+        let candidates = box_candidates(&game, &inventory, &tactical, 1, false);
+        assert!(candidates.iter().any(|(id, _)| id.0 == name));
+        assert!(!candidates.iter().any(|(id, _)| id.0 == other));
+        inventory
+            .receive(game.content.weapon_named(name).unwrap())
+            .unwrap();
+        inventory.cancel_action();
+        let frag = game.content.weapon_named("weapon.frag_grenade_zm").unwrap();
+        let player = world
+            .spawn((
+                test_support::standing_player(1.8, 1.53),
+                Transform::IDENTITY,
+                Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
+                inventory,
+                tactical,
+                GrenadeInventory::new(frag.id.clone(), frag.throwable.as_ref().unwrap()),
+                crate::mines::MineInventory::default(),
+            ))
+            .id();
+        let site = world
+            .spawn((
+                Station::PackAPunch,
+                game.stations.as_ref().unwrap().pack.pose(),
+            ))
+            .id();
+        world.insert_resource(game);
+        world.init_resource::<Time<Fixed>>();
+        world.init_resource::<GameInput>();
+        world.init_resource::<crate::input::ControlSettings>();
+        world.init_resource::<crate::tablets::TabletProgress>();
+        world.init_resource::<crate::powerups::PowerupEffects>();
+        world.init_resource::<crate::generators::Generators>();
+        world.init_resource::<crate::environment::digging::Digging>();
+        world.init_resource::<InteractionFocus>();
+        world.init_resource::<Stations>();
+        world.init_resource::<Session>();
+        world.resource_mut::<Session>().points = 5000;
+        world.resource_mut::<InteractionFocus>().target = Some(site);
+        world.resource_mut::<GameInput>().use_held = true;
+        world.run_system_once(interact).unwrap();
+        assert_eq!(world.resource::<Session>().points, 0);
+        world.resource_mut::<GameInput>().use_held = false;
+        world.run_system_once(interact).unwrap();
+        world
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(std::time::Duration::from_secs(4));
+        world.run_system_once(tick).unwrap();
+        world
+            .entity_mut(player)
+            .remove::<crate::actions::HandReservation>();
+        world.resource_mut::<GameInput>().use_held = true;
+        world.run_system_once(interact).unwrap();
+        assert_eq!(world.resource::<Stations>().collections, 1);
+        game = world.remove_resource::<GameDefinition>().unwrap();
+        let inventory = world.get::<WeaponInventory>(player).unwrap();
+        assert_eq!(
+            inventory.definition(&game.content.weapons).unwrap().name,
+            result
+        );
+        assert!(inventory.owned_ids().any(|id| id.0 == other));
+    }
+}

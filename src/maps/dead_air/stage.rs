@@ -2,6 +2,8 @@
 //! equipment pass convention so they depth-test against the native actors.
 mod rig;
 
+use super::broadcast::Signal;
+
 use crate::{GameState, gameplay::SessionEntity, session::SessionSetup};
 #[cfg(feature = "renzora")]
 use bevy::{light as bevy_light, pbr as bevy_pbr};
@@ -30,6 +32,8 @@ pub(crate) enum Finish {
 #[bind_group_data(Finish)]
 pub(crate) struct Storm {
     finish: Finish,
+    #[uniform(100)]
+    broadcast: Vec2,
 }
 
 impl From<&Storm> for Finish {
@@ -53,17 +57,15 @@ pub(crate) fn surface(color: Color) -> Surface {
         },
         extension: Storm {
             finish: Finish::Metal,
+            broadcast: Vec2::ZERO,
         },
     }
 }
 
 pub(crate) fn weapon_surface(color: Color) -> Surface {
-    Surface {
-        extension: Storm {
-            finish: Finish::ViewModel,
-        },
-        ..surface(color)
-    }
+    let mut weapon = surface(color);
+    weapon.extension.finish = Finish::ViewModel;
+    weapon
 }
 
 impl MaterialExtension for Storm {
@@ -134,7 +136,33 @@ pub(super) fn install(app: &mut App) {
             OnEnter(GameState::StartingSession),
             assemble.in_set(SessionSetup::World),
         )
-        .add_systems(Update, sweep.run_if(in_state(GameState::Playing)));
+        .add_systems(
+            Update,
+            (sweep, tune_sky.run_if(resource_changed::<Signal>))
+                .run_if(in_state(GameState::Playing)),
+        );
+}
+
+#[derive(Component)]
+struct Horizon;
+
+// Carry only the phase and its start time. Kill counts and shield recharges
+// never restart a pulse or trigger another material upload.
+fn tune_sky(
+    signal: Res<Signal>,
+    time: Res<Time>,
+    sky: Single<&MeshMaterial3d<Surface>, With<Horizon>>,
+    mut surfaces: ResMut<Assets<Surface>>,
+) {
+    let phase = match *signal {
+        Signal::Live(_) => 1.,
+        Signal::Shield(_) => 2.,
+        _ => 0.,
+    };
+    if surfaces.get(&sky.0).unwrap().extension.broadcast.x != phase {
+        surfaces.get_mut(&sky.0).unwrap().extension.broadcast =
+            Vec2::new(phase, time.elapsed_secs_wrapped());
+    }
 }
 
 #[derive(Component)]
@@ -152,12 +180,11 @@ fn assemble(
     mut surfaces: ResMut<Assets<Surface>>,
 ) {
     let mut sky = surface(Color::WHITE);
-    sky.extension = Storm {
-        finish: Finish::Horizon,
-    };
+    sky.extension.finish = Finish::Horizon;
     sky.base.cull_mode = Some(bevy::render::render_resource::Face::Front);
     commands.spawn((
         SessionEntity,
+        Horizon,
         Name::new("The eye of the storm"),
         Mesh3d(meshes.add(Cuboid::new(190., 190., 190.))),
         MeshMaterial3d(surfaces.add(sky)),

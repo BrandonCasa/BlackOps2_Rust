@@ -6,6 +6,9 @@ import bevy_pbr::render::{
     pbr_functions::apply_pbr_lighting,
 };
 
+// x selects standby, on air or shield. y is the virtual clock at transition.
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> broadcast: vec2<f32>;
+
 struct Pixel {
     @location(0) color: vec4<f32>,
     @if(DA_VIEWMODEL) @builtin(frag_depth) depth: f32,
@@ -42,6 +45,10 @@ fn storm(ray: vec3<f32>, time: f32, flash: f32) -> vec3<f32> {
     let sun = normalize(vec3<f32>(0.43, 0.23, -1.));
     let radius = distance(vec3<f32>(ray.x, abs(ray.y), ray.z), sun);
     let water = ray.y < 0.;
+    let age = fract((time - broadcast.y) / 3600.) * 3600.;
+    let fade = smoothstep(0., 1.3, age);
+    let calm = select(0., fade, broadcast.x == 2.);
+    let corona = mix(CORONA, vec3<f32>(0.05, 0.91, 0.86), calm);
     var air = MIST;
     if water {
         let t = (view.world_position.y + 5.) / -ray.y;
@@ -51,7 +58,7 @@ fn storm(ray: vec3<f32>, time: f32, flash: f32) -> vec3<f32> {
         let reflection = (0.26 + 3.5 * crest * crest) * exp(-radius * 9.);
         let foam = smoothstep(0.68, 0.86, crest);
         let ocean = mix(vec3<f32>(0.003, 0.012, 0.023), vec3<f32>(0.033, 0.098, 0.121), crest * crest);
-        air = mix(MIST, ocean + 0.1 * foam + CORONA * reflection * 0.31, smoothstep(0.0, 0.105, -ray.y));
+        air = mix(MIST, ocean + 0.1 * foam + corona * reflection * 0.31, smoothstep(0.0, 0.105, -ray.y));
     } else {
         let p = ray.xz * 3.1 / (0.085 + ray.y);
         let strata = clouds(p + vec2<f32>(0.29, -0.08) * time);
@@ -61,10 +68,25 @@ fn storm(ray: vec3<f32>, time: f32, flash: f32) -> vec3<f32> {
         let rim = 0.74 * exp(-410. * ring) + 0.48 * exp(-67. * ring);
         let arc = 0.118 * exp(-460. * abs(radius - 0.157));
         let glow = 0.45 * exp(-9. * ring) + arc;
-        air = mix(MIST, cloud + CORONA * glow * (1.1 - strata), smoothstep(0., 0.05, ray.y));
+        air = mix(MIST, cloud + corona * glow * (1.1 - strata), smoothstep(0., 0.05, ray.y));
         air *= smoothstep(0.108, 0.116, radius) * 0.91 + 0.09;
-        air += CORONA * rim;
-        if flash > 0.01 {
+        air += corona * rim;
+        if broadcast.x == 1. {
+            // Circular wave fronts travel away from the eclipse as the
+            // transmitter takes over. The pulse also colours the cloud bank.
+            let band = fract((radius - 0.115) * 6.2 - age * 0.56) - 0.5;
+            let pulse = exp(-95. * band * band);
+            let field = smoothstep(0.115, 0.14, radius) * exp(-2.4 * radius);
+            air += vec3<f32>(0.28, 0.012, 0.002) * fade * field * (pulse + 0.6 * strata);
+        } else if broadcast.x == 2. {
+            let drift = ray.xz * 2.57 + vec2<f32>(0.046, -0.019) * age;
+            let fold = ray.y - 0.13 - 0.31 * clouds(drift);
+            let rays = noise(58. * drift);
+            let veil = exp(-11. * abs(fold)) * (0.34 + 0.66 * rays);
+            let fringe = exp(-68. * abs(fold));
+            air += vec3<f32>(0.009, 0.157, 0.129) * calm * (veil + 0.64 * fringe);
+        }
+        if flash > 0.01 && calm < 1. {
             // An independently positioned fork in each quadrant per strike.
             let index = floor(time * 0.143);
             let axis = vec2<f32>(sin(index * 1.73), cos(index * 1.73));
@@ -72,10 +94,10 @@ fn storm(ray: vec3<f32>, time: f32, flash: f32) -> vec3<f32> {
             let x = abs(dot(ray.xz, axis)) - 0.67 + 0.21 * (drift - 0.5);
             let fork = min(abs(x), abs(x - max(0.23 - ray.y, 0.) * 0.37));
             air += vec3<f32>(0.56, 0.76, 1.) * (exp(-380. * fork) + 0.34 * exp(-23. * fork))
-                * (1. - smoothstep(0.34, 0.58, ray.y)) * flash;
+                * (1. - smoothstep(0.34, 0.58, ray.y)) * flash * (1. - calm);
         }
     }
-    return air * (1. + flash * 0.7);
+    return air * (1. + flash * 0.7 * (1. - calm));
 }
 
 // Soft contact shadows under the hangars, freight containers and antenna.

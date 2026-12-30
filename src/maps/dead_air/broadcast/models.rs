@@ -14,7 +14,7 @@ struct Lamps {
     amber: Handle<Surface>,
     red: Handle<Surface>,
     cyan: Handle<Surface>,
-    dark: Handle<Surface>,
+    standby: Handle<Surface>,
 }
 
 #[derive(Component)]
@@ -46,7 +46,16 @@ fn illuminate(
                 Signal::Ready => &lamps.amber,
                 Signal::Live(n) if n < level => &lamps.red,
                 Signal::Live(_) | Signal::Shield(_) => &lamps.cyan,
-                Signal::Tuning(_) => &lamps.dark,
+                // Until the broadcast starts each third of the meter
+                // represents one tuned relay.
+                Signal::Tuning(v) => {
+                    let relay = usize::from(level - 1) * RELAYS.len() / usize::from(DEFENSE);
+                    if v[relay] == CHARGE {
+                        &lamps.cyan
+                    } else {
+                        &lamps.standby
+                    }
+                }
             }),
             Indicator::RelayRing(index) => (charge[index] < CHARGE).then_some(&lamps.amber),
             Indicator::TowerRing => matches!(*signal, Signal::Live(_)).then_some(&lamps.red),
@@ -73,15 +82,16 @@ fn build(
         surfaces.add(material)
     };
     let lamps = Lamps {
-        amber: lamp(0.24, 0.084, 0.006),
-        red: lamp(0.25, 0.006, 0.01),
-        cyan: lamp(0.008, 0.22, 0.16),
-        dark: surfaces.add(stage::surface(Color::srgb_u8(25, 46, 51))),
+        amber: lamp(0.48, 0.19, 0.006),
+        red: lamp(0.48, 0.009, 0.004),
+        cyan: lamp(0.008, 0.46, 0.35),
+        standby: lamp(0.21, 0.038, 0.005),
     };
+    let dark = surfaces.add(stage::surface(Color::srgb_u8(25, 46, 51)));
     let copper = surfaces.add(stage::surface(Color::srgb_u8(192, 104, 41)));
     let drum = meshes.add(Cylinder::new(1., 1.));
     let shell = meshes.add(Cuboid::default());
-    let band = meshes.add(Annulus::new(0.986, 1.).mesh().resolution(96));
+    let band = meshes.add(Annulus::new(0.966, 1.).mesh().resolution(96));
     let mut piece = |mesh: &Handle<Mesh>, color: &Handle<Surface>, position, scale| {
         commands.spawn((
             SessionEntity,
@@ -94,10 +104,10 @@ fn build(
     // Ribbed ceramic insulators between copper caps with twin grounding rods.
     for base in RELAYS {
         for (y, radius, height, material) in [
-            (0.52, 0.3, 1.04, &lamps.dark),
+            (0.52, 0.3, 1.04, &dark),
             (0.11, 0.35, 0.22, &copper),
             (0.94, 0.34, 0.14, &copper),
-            (1.43, 0.16, 0.9, &lamps.dark),
+            (1.43, 0.16, 0.9, &dark),
             (1.86, 0.29, 0.08, &copper),
             (2.14, 0.043, 0.5, &copper),
         ] {
@@ -119,7 +129,7 @@ fn build(
     }
     piece(
         &shell,
-        &lamps.dark,
+        &dark,
         CONSOLE + Vec3::Y * 0.68,
         Vec3::new(0.59, 1.36, 0.52),
     );
@@ -136,6 +146,19 @@ fn build(
         &copper,
         CONSOLE + Vec3::Y * 0.08,
         Vec3::new(0.66, 0.16, 0.64),
+    );
+    // Push button in a raised copper collar.
+    piece(
+        &drum,
+        &copper,
+        CONSOLE + Vec3::Y * 1.39,
+        Vec3::new(0.19, 0.08, 0.19),
+    );
+    piece(
+        &drum,
+        &lamps.amber,
+        CONSOLE + Vec3::Y * 1.46,
+        Vec3::new(0.14, 0.07, 0.14),
     );
     for (i, base) in RELAYS.into_iter().enumerate() {
         for level in 1..=CHARGE {
@@ -161,7 +184,7 @@ fn build(
             SessionEntity,
             Indicator::Dial(level),
             Mesh3d(shell.clone()),
-            MeshMaterial3d(lamps.dark.clone()),
+            MeshMaterial3d(lamps.standby.clone()),
             Transform::from_translation(CONSOLE + Vec3::Y * (0.5 + f32::from(level) * 0.09))
                 .with_scale(Vec3::new(0.42, 0.044, 0.55)),
         ));
@@ -202,7 +225,7 @@ fn deck_rings_and_console_bars_track_the_active_objective() {
         .add_systems(Update, illuminate);
     for (phase, relay_rings, tower, cyan_bars) in [
         (Signal::Tuning([0; 3]), 3, false, 0),
-        (Signal::Tuning([CHARGE, 0, 0]), 2, false, 0),
+        (Signal::Tuning([CHARGE, 0, 0]), 2, false, 3),
         (Signal::Ready, 0, false, 0),
         (Signal::Live(4), 0, true, 4),
         (Signal::Shield(0), 0, false, DEFENSE),

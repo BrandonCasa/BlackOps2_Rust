@@ -14,7 +14,7 @@ use crate::{
         ZoneId,
     },
     session::SessionSetup,
-    stations::{BOX_WEAPONS, Site, StationLayout},
+    stations::{BOX_WEAPONS, BoxVisual, Site, Station, StationLayout},
     weapons::dead_air::{RELAY, SIREN},
 };
 use avian3d::prelude::{Collider, RigidBody};
@@ -42,6 +42,7 @@ const CARGO: [Vec3; 6] = [
 const RELAYS: [Vec3; 3] = [deck(-19., -10.), deck(0., -16.), deck(19., -10.)];
 const CONSOLE: Vec3 = deck(0., 3.2);
 const PACK: Vec3 = deck(0., -3.1);
+const BOX_SIZE: Vec3 = Vec3::new(2.2, 0.72, 1.0);
 const BOXES: [Vec3; 3] = [deck(14., 18.9), deck(-14., 18.9), deck(10., -18.9)];
 const PERKS: [(&str, Vec3, f32); 5] = [
     ("perk.quick_revive", deck(-11., 12.2), 0.),
@@ -67,6 +68,12 @@ pub(super) fn install(app: &mut App) {
     stage::install(app);
     broadcast::install(app);
     app.add_plugins(crate::weapons::dead_air::Plugin)
+        .add_systems(
+            Update,
+            box_collision
+                .after(crate::stations::present_boxes)
+                .run_if(in_state(GameState::Playing)),
+        )
         .add_systems(
             OnEnter(GameState::StartingSession),
             (|mut power: ResMut<Power>| {
@@ -270,13 +277,52 @@ pub(crate) fn collision(commands: &mut Commands) {
     }
 }
 
+// Keep the crate solid only while it is at this site. During Fire Sale
+// someone can already be standing on a previously empty pad.
+fn box_collision(
+    mut commands: Commands,
+    boxes: Query<(&ChildOf, &Visibility), With<BoxVisual>>,
+    sites: Query<(&Transform, Has<Collider>), With<Station>>,
+    players: Query<&Transform, With<crate::player::Player>>,
+) {
+    for (parent, visibility) in &boxes {
+        let site = parent.parent();
+        let Ok((pose, solid)) = sites.get(site) else {
+            continue;
+        };
+        if *visibility == Visibility::Hidden {
+            if solid {
+                commands.entity(site).remove::<(Collider, RigidBody)>();
+            }
+        } else if !solid
+            && !players.iter().any(|p| {
+                (p.translation - pose.translation)
+                    .xz()
+                    .abs()
+                    .cmple(BOX_SIZE.xz() * 0.5 + Vec2::splat(0.5))
+                    .all()
+            })
+        {
+            commands.entity(site).insert((
+                RigidBody::Static,
+                world_collision_layers(1),
+                Collider::compound(vec![(
+                    Vec3::Y * BOX_SIZE.y * 0.5,
+                    Quat::IDENTITY,
+                    Collider::cuboid(BOX_SIZE.x, BOX_SIZE.y, BOX_SIZE.z),
+                )]),
+            ));
+        }
+    }
+}
+
 fn routes(content: &mut crate::origins::ContentCatalog, zone: ZoneId) {
     // Leave room for the walker hull on both sides of every edge. Perks
     // install their own colliders. Keep lanes clear of all box locations,
     // including the two empty pads that come online during Fire Sale.
     let obstacles: Vec<_> = structures()
         .chain(PERKS.map(|(_, p, _)| (p, Vec3::splat(1.55))))
-        .chain(BOXES.map(|p| (p, Vec3::new(2.4, 1., 1.2))))
+        .chain(BOXES.map(|p| (p, BOX_SIZE)))
         .map(|(p, size)| (p.xz(), size.xz() * 0.5 + Vec2::splat(0.55)))
         .collect();
     let clear = |p: Vec2| {
@@ -429,13 +475,36 @@ mod tests {
     }
 
     #[test]
+    fn a_fire_sale_cannot_trap_a_player_on_a_box_pad() {
+        let mut world = World::new();
+        let pose = Transform::from_translation(BOXES[1]);
+        let player = world
+            .spawn((test_support::standing_player(1.8, 1.53), pose))
+            .id();
+        let site = world.spawn((Station::Box(1), pose)).id();
+        let model = world
+            .spawn((BoxVisual::new(1), ChildOf(site), Visibility::Inherited))
+            .id();
+        world.run_system_once(box_collision).unwrap();
+        assert!(world.get::<Collider>(site).is_none());
+        world.get_mut::<Transform>(player).unwrap().translation = Vec3::ZERO;
+        world.run_system_once(box_collision).unwrap();
+        assert!(world.get::<Collider>(site).is_some());
+        world.entity_mut(model).insert(Visibility::Hidden);
+        world.run_system_once(box_collision).unwrap();
+        assert!(world.get::<Collider>(site).is_none());
+    }
+
+    #[test]
     fn the_deck_leaves_a_clear_use_ray_to_every_station() {
         use crate::interactions::{InteractionSearch, perk_use_point};
         use avian3d::prelude::SpatialQuery;
 
         let mut app = test_support::fixed_physics_app();
         app.insert_resource(game());
-        app.world_mut().run_system_once(collision).unwrap();
+        app.world_mut()
+            .run_system_once(|mut commands: Commands| collision(&mut commands))
+            .unwrap();
         app.update();
         app.update();
         app.world_mut()
@@ -500,7 +569,9 @@ mod tests {
             .add_message::<rounds::RoundStarted>()
             .add_message::<rounds::RoundEnding>();
         let world = app.world_mut();
-        world.run_system_once(collision).unwrap();
+        world
+            .run_system_once(|mut commands: Commands| collision(&mut commands))
+            .unwrap();
         world.run_system_once(navigation::reset).unwrap();
         world.run_system_once(navigation::refresh).unwrap();
         world.spawn((player, pose));

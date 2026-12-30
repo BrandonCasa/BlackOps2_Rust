@@ -37,7 +37,7 @@ fn relay_ring(base: Vec3) -> Vec3 {
 }
 
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-enum Signal {
+pub(super) enum Signal {
     Tuning([u8; 3]),
     Ready,
     Live(u8),
@@ -255,7 +255,11 @@ fn readout(
     mut labels: Query<&mut NativeText, With<Frequency>>,
     mut meters: Query<&mut BackgroundColor, With<Meter>>,
 ) {
-    if !signal.is_changed() {
+    // The HUD waits for a UI camera and can appear after the first tick.
+    let Ok(mut text) = labels.single_mut() else {
+        return;
+    };
+    if !signal.is_changed() && !text.is_added() {
         return;
     }
     let amber = Color::srgb_u8(255, 177, 68);
@@ -284,9 +288,7 @@ fn readout(
             cyan,
         ),
     };
-    if let Ok(mut text) = labels.single_mut() {
-        text.value = label;
-    }
+    text.value = label;
     if let Ok(mut meter) = meters.single_mut() {
         meter.0 = color;
     }
@@ -356,6 +358,26 @@ mod tests {
                 Transform::from_translation(at),
             ))
             .id()
+    }
+
+    #[test]
+    fn a_late_hud_shows_the_current_objective_without_another_kill() {
+        let mut app = App::new();
+        app.insert_resource(Signal::Live(3))
+            .add_systems(Update, readout);
+        app.update();
+        let world = app.world_mut();
+        world.commands().spawn_empty().with_children(hud);
+        world.flush();
+        app.update();
+        let world = app.world_mut();
+        let text = world.query::<&NativeText>().single(world).unwrap();
+        assert!(text.value.contains("ON AIR   /   3 OF 9"));
+        let meter = world
+            .query_filtered::<&BackgroundColor, With<Meter>>()
+            .single(world)
+            .unwrap();
+        assert_ne!(meter.0, Color::NONE);
     }
 
     fn kills(app: &mut App, at: Vec3, count: u8) {
