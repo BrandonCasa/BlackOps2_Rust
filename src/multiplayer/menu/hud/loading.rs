@@ -1,12 +1,31 @@
-use super::{LevelReady, MatchConfig, MenuFont, ORANGE, PALE, canvas, frame, label, rect, sprite};
+use super::{LevelReady, MatchConfig, MenuFont, ORANGE, PALE, canvas, frame, label, rect};
 use crate::multiplayer::maps;
-use bevy::{prelude::*, text::LineBreak};
+use bevy::{image::ImageLoaderSettings, prelude::*, text::LineBreak};
 
 #[derive(Component)]
 pub(super) struct LoadingScreen;
 
 #[derive(Component)]
 pub(super) struct Pulse(u8);
+
+// Match UI is blended in the native UNORM buffer before display.wesl
+// applies the display ramp. Keep the preview's authored RGB codes here,
+// just like native HUD images. The main menu uses a normal sRGB camera.
+fn preview_settings(settings: &mut ImageLoaderSettings) {
+    settings.is_srgb = false;
+}
+
+fn caption_shade() -> (Node, BackgroundGradient) {
+    (
+        rect(0., 360., 1280., 360.),
+        BackgroundGradient::from(LinearGradient::to_bottom(vec![
+            ColorStop::new(Color::NONE, percent(0)),
+            ColorStop::new(Color::BLACK.with_alpha(0.50), percent(22)),
+            ColorStop::new(Color::BLACK.with_alpha(0.68), percent(58)),
+            ColorStop::new(Color::BLACK.with_alpha(0.80), percent(100)),
+        ])),
+    )
+}
 
 pub(super) fn setup(
     mut commands: Commands,
@@ -29,25 +48,18 @@ pub(super) fn setup(
         .with_children(|root| {
             root.spawn(frame()).with_children(|p| {
                 if config.level_root().join("preview.png").is_file() {
+                    // The match's default source is the selected level. Keep
+                    // this handle separate from the library:// menu thumbnail.
+                    let preview = server
+                        .load_builder()
+                        .with_settings(preview_settings)
+                        .load("preview.png");
                     p.spawn((
-                        sprite(
-                            &server,
-                            format!("levels/{}/preview.png", config.map),
-                            Color::WHITE,
-                        ),
+                        ImageNode::new(preview).with_mode(NodeImageMode::Stretch),
                         rect(0., 0., 1280., 720.),
                     ));
                 }
-                p.spawn((
-                    rect(0., 0., 1280., 720.),
-                    BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                        ColorStop::auto(Color::srgba(0., 0., 0., 0.48)),
-                        ColorStop::auto(Color::NONE),
-                        ColorStop::auto(Color::srgba(0., 0., 0., 0.22)),
-                        ColorStop::auto(Color::srgba(0.01, 0.02, 0.03, 0.91)),
-                        ColorStop::auto(Color::BLACK),
-                    ])),
-                ));
+                p.spawn(caption_shade());
                 p.spawn((rect(84., 437., 5., 88.), BackgroundColor(ORANGE)));
                 p.spawn((
                     label(&face, "MULTIPLAYER", 20., ORANGE),
@@ -102,6 +114,16 @@ pub(super) fn update(
     for (pulse, mut color) in &mut pulses {
         color.0 = ORANGE.with_alpha(0.58 + (phase - f32::from(pulse.0) * 0.72).sin() * 0.42);
     }
+}
+
+#[test]
+fn match_preview_preserves_encoded_rgb_and_leaves_the_upper_half_unshaded() {
+    let mut settings = ImageLoaderSettings::default();
+    preview_settings(&mut settings);
+    assert!(!settings.is_srgb);
+    let (shade, _) = caption_shade();
+    assert_eq!(shade.top, px(360.));
+    assert_eq!(shade.height, px(360.));
 }
 
 #[test]
