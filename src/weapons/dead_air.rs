@@ -13,11 +13,15 @@ use crate::{
     origins::{DamageCategory, FirePattern, GameDefinition, WeaponId},
     weapons::HitRegion,
 };
-use avian3d::prelude::SpatialQuery;
+use avian3d::prelude::{
+    Collider, MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitResponse, SpatialQuery,
+};
 use bevy::prelude::*;
 
 pub(crate) const RELAY: &str = "weapon.relay_zm";
 pub(crate) const SIREN: &str = "weapon.siren_zm";
+pub(crate) const UNDERTOW: &str = "weapon.undertow_zm";
+const MAELSTROM: &str = "weapon.undertow_upgraded_zm";
 const NINE_LIVES: &str = "weapon.relay_upgraded_zm";
 const LAST_BROADCAST: &str = "weapon.siren_upgraded_zm";
 
@@ -27,12 +31,19 @@ pub(crate) fn install(game: &mut GameDefinition) {
         (NINE_LIVES, "Nine Lives", None, 18, 2400),
         (SIREN, "Siren", Some(LAST_BROADCAST), 2, 180),
         (LAST_BROADCAST, "Last Broadcast", None, 4, 420),
+        (UNDERTOW, "Undertow", Some(MAELSTROM), 3, 650),
+        (MAELSTROM, "Maelstrom", None, 6, 1300),
     ] {
-        let relay = matches!(id, RELAY | NINE_LIVES);
-        let (receiver, discharge) = if relay {
-            ("weapon.mp40_zm", "weapon.staff_lightning_zm")
-        } else {
-            ("weapon.m14_zm", "weapon.staff_air_zm")
+        let (receiver, discharge, tracer, interval, muzzle) = match id {
+            RELAY | NINE_LIVES => (
+                "weapon.mp40_zm",
+                "weapon.staff_lightning_zm",
+                RELAY,
+                0.37,
+                3.,
+            ),
+            UNDERTOW | MAELSTROM => ("weapon.ksg_zm", "weapon.staff_water_zm", UNDERTOW, 1.2, 6.),
+            _ => ("weapon.m14_zm", "weapon.staff_air_zm", SIREN, 1., 3.),
         };
         let mut weapon = game
             .content
@@ -53,7 +64,7 @@ pub(crate) fn install(game: &mut GameDefinition) {
         weapon.mechanics.fire = FirePattern::Semi;
         // The rounds themselves stay bullets for headshots, Double Tap and
         // Pack-a-Punch. Their secondary discharges carry elemental damage.
-        weapon.fire_interval = if relay { 0.37 } else { 1. };
+        weapon.fire_interval = interval;
         weapon.mechanics.last_fire_seconds = 0.;
         weapon.effects.flash = game
             .content
@@ -62,12 +73,17 @@ pub(crate) fn install(game: &mut GameDefinition) {
             .effects
             .flash
             .clone();
-        weapon.effects.flash_offset = [3., 0., 0.];
-        weapon.effects.tracer = Some(if relay { RELAY } else { SIREN }.into());
+        weapon.effects.flash_offset = [muzzle, 0., 0.];
+        weapon.effects.tracer = Some(tracer.into());
         weapon.effects.shell = None;
         weapon.effects.last_shell = None;
         game.content.weapons.push(weapon);
 
+        if tracer == UNDERTOW {
+            game.audio
+                .bindings
+                .insert(format!("{id}.explode"), "wpn_waterstaff_storm_imp".into());
+        }
         for event in [
             "shot",
             "last_shot",
@@ -99,7 +115,7 @@ impl bevy::app::Plugin for Plugin {
         models::install(app);
         app.add_systems(
             FixedUpdate,
-            (discharge, collapse)
+            (discharge, undertow, collapse)
                 .chain()
                 .after(crate::gameplay::combat)
                 .in_set(GameStep::Combat)
@@ -109,6 +125,7 @@ impl bevy::app::Plugin for Plugin {
 }
 
 const DELAY: f32 = 2.5;
+const TIDE_DURATION: f32 = 1.85;
 
 #[derive(Component)]
 struct Beacon {
@@ -116,6 +133,16 @@ struct Beacon {
     weapon: WeaponId,
     remaining: f32,
     overloaded: bool,
+}
+
+impl Beacon {
+    fn current_radius(&self) -> Option<f32> {
+        match self.weapon.0.as_str() {
+            UNDERTOW => Some(7.),
+            MAELSTROM => Some(10.),
+            _ => None,
+        }
+    }
 }
 
 type Targets<'w, 's> = Query<'w, 's, (Entity, &'static Transform, &'static Vitality), With<Zombie>>;
@@ -134,28 +161,40 @@ fn discharge(
             continue;
         };
         let id = shot.weapon.0.as_str();
-        if !matches!(id, SIREN | LAST_BROADCAST | RELAY | NINE_LIVES) {
+        if !matches!(
+            id,
+            SIREN | LAST_BROADCAST | RELAY | NINE_LIVES | UNDERTOW | MAELSTROM
+        ) {
             continue;
         }
         // Set off the surface so the impact wall won't occlude the entire effect.
         let mut from = point.move_towards(shot.origin, 0.08);
-        if matches!(id, SIREN | LAST_BROADCAST) {
+        if !matches!(id, RELAY | NINE_LIVES) {
+            let tide = matches!(id, UNDERTOW | MAELSTROM);
             let beacon = commands
                 .spawn((
                     SessionEntity,
                     Beacon {
                         owner: shot.owner,
                         weapon: shot.weapon.clone(),
-                        remaining: DELAY,
+                        remaining: if tide { TIDE_DURATION } else { DELAY },
                         overloaded: false,
-                    },
-                    crate::lures::Signal {
-                        range: if id == LAST_BROADCAST { 13. } else { 10. },
                     },
                     Transform::from_translation(from),
                     Visibility::Inherited,
                 ))
                 .id();
+            if tide {
+                crate::audio::emit_loop(
+                    &mut commands,
+                    "wpn_waterstaff_storm",
+                    crate::audio::SoundSource::attached(beacon),
+                );
+                continue;
+            }
+            commands.entity(beacon).insert(crate::lures::Signal {
+                range: if id == LAST_BROADCAST { 13. } else { 10. },
+            });
             let pulse = crate::audio::emit(
                 &mut commands,
                 "evt_beacon_beep",
@@ -175,7 +214,9 @@ fn discharge(
         };
         for (pose, mut beacon) in &mut beacons {
             let delta = pose.translation - from;
-            if delta.length_squared() <= 1.5_f32.powi(2) && !blocked(from, delta, beacon.owner) {
+            if delta.length_squared() <= beacon.current_radius().unwrap_or(1.5).powi(2)
+                && !blocked(from, delta, beacon.owner)
+            {
                 beacon.overloaded = true;
             }
         }
@@ -220,6 +261,61 @@ fn discharge(
     }
 }
 
+// Keep the hull on the deck. The tide steers along a tightening spiral,
+// with collisions against walls and the player handled by the character solver.
+fn undertow(
+    time: Res<Time<Fixed>>,
+    fields: Query<(&Transform, &Beacon), Without<Zombie>>,
+    mut actors: Query<(
+        Entity,
+        &mut Transform,
+        &mut Zombie,
+        &Vitality,
+        &Collider,
+        &crate::rounds::PopulationKind,
+    )>,
+    zombies: Query<Entity, With<Zombie>>,
+    query: SpatialQuery,
+    slide: MoveAndSlide,
+) {
+    for (pose, field) in &fields {
+        let Some(radius) = field.current_radius() else {
+            continue;
+        };
+        let center = pose.translation;
+        let filter = crate::environment::actor_solids(zombies.iter());
+        for (entity, mut actor, mut zombie, health, body, kind) in &mut actors {
+            let delta = actor.translation - center;
+            if delta.length_squared() > radius * radius
+                || health.state() != LifeState::ActorAlive
+                || *kind != crate::rounds::PopulationKind::Ordinary
+                || !zombie.completed_emerging()
+                || blast_blocked(&query, center, delta, field.owner, entity, |e| {
+                    zombies.contains(e)
+                })
+            {
+                continue;
+            }
+            let radial = delta.with_y(0.).normalize_or_zero();
+            let speed = ((delta.xz().length() - 0.8) * 6.).clamp(-2., 6.5);
+            let flow = Vec3::Y.cross(radial) * 3. - radial * speed;
+            zombie.knockdown(0.2);
+            actor.translation = slide
+                .move_and_slide(
+                    body,
+                    actor.translation,
+                    actor.rotation,
+                    flow,
+                    time.delta(),
+                    &MoveAndSlideConfig::default(),
+                    &filter,
+                    |_| MoveAndSlideHitResponse::Accept,
+                )
+                .position;
+        }
+    }
+}
+
 fn collapse(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -231,15 +327,21 @@ fn collapse(
 ) {
     for (entity, pose, mut beacon) in &mut beacons {
         beacon.remaining -= time.delta_secs();
-        if !beacon.overloaded && beacon.remaining > 0. {
+        // An electrified tide keeps pulling until the pressure wave is ready.
+        let tide = beacon.current_radius();
+        if beacon.remaining > 0. && (!beacon.overloaded || tide.is_some()) {
             continue;
         }
         let center = pose.translation;
-        let (radius, amount) = if beacon.weapon.0 == LAST_BROADCAST {
-            (7., 9000)
-        } else {
-            (5., 3000)
+        let (mut radius, amount) = match beacon.weapon.0.as_str() {
+            UNDERTOW => (3.75, 4200),
+            MAELSTROM => (5.5, 12000),
+            LAST_BROADCAST => (7., 9000),
+            _ => (5., 3000),
         };
+        if beacon.overloaded {
+            radius = tide.unwrap_or(radius);
+        }
         for (target, actor, health) in &targets {
             let delta = actor.translation - center;
             if health.state() != LifeState::ActorAlive
@@ -285,7 +387,11 @@ fn collapse(
         );
         if let Some(effect) = game
             .content
-            .weapon_named("weapon.staff_air_zm")
+            .weapon_named(if tide.is_some() {
+                "weapon.staff_water_zm"
+            } else {
+                "weapon.staff_air_zm"
+            })
             .and_then(|gun| gun.mechanics.projectile_effect.as_deref())
         {
             crate::native_fx::emit(&mut commands, effect, Transform::from_translation(center));
@@ -311,7 +417,11 @@ mod tests {
             .bindings
             .clone_from(&test_support::AUDIO.audio.bindings);
         install(&mut game);
-        for (base, packed) in [(RELAY, NINE_LIVES), (SIREN, LAST_BROADCAST)] {
+        for (base, packed) in [
+            (RELAY, NINE_LIVES),
+            (SIREN, LAST_BROADCAST),
+            (UNDERTOW, MAELSTROM),
+        ] {
             let gun = game.content.weapon_named(base).unwrap();
             assert_eq!(gun.upgraded.as_ref().unwrap().0, packed);
             let upgrade = game.content.weapon_named(packed).unwrap();
@@ -349,7 +459,7 @@ mod tests {
             .init_resource::<DamageQueue>()
             .add_message::<Shot>()
             .add_message::<crate::actions::Rumble>()
-            .add_systems(FixedUpdate, (discharge, collapse).chain());
+            .add_systems(FixedUpdate, (discharge, undertow, collapse).chain());
         app.update();
         app
     }
@@ -437,5 +547,57 @@ mod tests {
         assert_eq!(damage.0.len(), 1);
         assert_eq!(damage.0[0].amount, 3000);
         assert_eq!(damage.0[0].category, DamageCategory::Wind);
+    }
+
+    #[test]
+    fn tide_spirals_ordinary_zombies_only_and_cannot_pull_through_walls() {
+        use crate::rounds::PopulationKind;
+        use avian3d::prelude::RigidBody;
+        let mut app = range();
+        let near = zombie(&mut app, 4.);
+        let blocked = zombie(&mut app, 6.);
+        let heavy = zombie(&mut app, -3.);
+        for (entity, kind) in [
+            (near, PopulationKind::Ordinary),
+            (blocked, PopulationKind::Ordinary),
+            (heavy, PopulationKind::Special),
+        ] {
+            app.world_mut()
+                .entity_mut(entity)
+                .insert((kind, Collider::sphere(0.25)));
+        }
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(0.2, 3., 3.),
+            Transform::from_xyz(5., 0., 0.),
+        ));
+        app.update();
+        fire(&mut app, UNDERTOW);
+        let pos = |id| app.world().get::<Transform>(id).unwrap().translation;
+        assert!(pos(near).x < 4. && pos(near).z < 0.);
+        assert_eq!(pos(blocked), Vec3::X * 6.);
+        assert_eq!(pos(heavy), Vec3::X * -3.);
+        assert!(app.world().resource::<DamageQueue>().0.is_empty());
+    }
+
+    #[test]
+    fn relay_conducts_through_the_whole_tide_without_cutting_the_pull_short() {
+        for (gun, amount) in [(UNDERTOW, 8400), (MAELSTROM, 24000)] {
+            let mut app = range();
+            let target = zombie(&mut app, 6.);
+            fire(&mut app, gun);
+            fire(&mut app, RELAY);
+            assert!(app.world().resource::<DamageQueue>().0.is_empty());
+            let mut fields = app.world_mut().query::<&mut Beacon>();
+            let mut field = fields.single_mut(app.world_mut()).unwrap();
+            assert!(field.overloaded);
+            field.remaining = 0.;
+            app.update();
+            let damage = app.world().resource::<DamageQueue>();
+            assert_eq!(damage.0.len(), 1);
+            assert_eq!(damage.0[0].target, target);
+            assert_eq!(damage.0[0].amount, amount);
+            assert_eq!(damage.0[0].category, DamageCategory::Lightning);
+        }
     }
 }

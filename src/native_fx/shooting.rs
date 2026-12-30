@@ -347,13 +347,14 @@ pub(crate) fn origins_tracers() -> BTreeMap<String, TracerDefinition> {
         .expect("original weapon TracerDef records")
 }
 
-// Both shots start at the animated muzzle. The discharge is a tight helix,
+// All shots start at the animated muzzle. The discharge is a tight helix,
 // the sound wave a wider spiral. Distances are native inches.
 pub(super) fn dead_air_tracers(catalog: &mut Catalog) {
-    use crate::weapons::dead_air::{RELAY, SIREN};
+    use crate::weapons::dead_air::{RELAY, SIREN, UNDERTOW};
     for (id, [r, g, b], radius, pitch) in [
         (RELAY, [0.03, 0.96, 1.], 0.85, 18.),
         (SIREN, [1., 0.37, 0.05], 3.2, 12.),
+        (UNDERTOW, [0.33, 0.51, 1.], 2.4, 37.),
     ] {
         catalog.tracers.insert(
             id.into(),

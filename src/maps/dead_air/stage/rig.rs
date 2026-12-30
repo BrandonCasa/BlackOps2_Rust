@@ -18,10 +18,10 @@ fn color(c: u32) -> Color {
 }
 
 #[derive(Default)]
-pub(super) struct Model(Option<Mesh>);
+pub(in crate::maps::dead_air) struct Model(Option<Mesh>);
 
 impl Model {
-    pub(super) fn build(self) -> Mesh {
+    pub(in crate::maps::dead_air) fn build(self) -> Mesh {
         let mut mesh = self.0.expect("non-empty rig");
         mesh.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
         mesh
@@ -39,7 +39,7 @@ impl Model {
         }
     }
 
-    fn panel(&mut self, center: Vec3, size: Vec3, paint: u32) {
+    pub(in crate::maps::dead_air) fn panel(&mut self, center: Vec3, size: Vec3, paint: u32) {
         self.add(
             Cuboid::from_size(size).into(),
             center,
@@ -48,7 +48,7 @@ impl Model {
         );
     }
 
-    fn beam(&mut self, a: Vec3, b: Vec3, width: f32, paint: u32) {
+    pub(in crate::maps::dead_air) fn beam(&mut self, a: Vec3, b: Vec3, width: f32, paint: u32) {
         self.add(
             Cuboid::new(width, a.distance(b) + width * 0.4, width).into(),
             (a + b) * 0.5,
@@ -57,7 +57,7 @@ impl Model {
         );
     }
 
-    fn tube(&mut self, a: Vec3, b: Vec3, radius: f32, paint: u32) {
+    pub(in crate::maps::dead_air) fn tube(&mut self, a: Vec3, b: Vec3, radius: f32, paint: u32) {
         self.add(
             Cylinder::new(radius, a.distance(b))
                 .mesh()
@@ -69,7 +69,14 @@ impl Model {
         );
     }
 
-    fn hoop(&mut self, center: Vec3, axis: Vec3, radius: f32, width: f32, paint: u32) {
+    pub(in crate::maps::dead_air) fn hoop(
+        &mut self,
+        center: Vec3,
+        axis: Vec3,
+        radius: f32,
+        width: f32,
+        paint: u32,
+    ) {
         self.add(
             Torus::new(radius - width, radius + width)
                 .mesh()
@@ -92,7 +99,14 @@ impl Model {
     }
 
     // Bend neon along a 3x5 jig. The top row is 012 and the foot is CDE.
-    fn sign(&mut self, text: &str, center: Vec3, normal: Vec3, height: f32, ink: u32) {
+    pub(in crate::maps::dead_air) fn sign(
+        &mut self,
+        text: &str,
+        center: Vec3,
+        normal: Vec3,
+        height: f32,
+        ink: u32,
+    ) {
         let width = Vec3::Y.cross(normal);
         let pitch = height * 0.86;
         for (i, letter) in text.chars().enumerate() {
@@ -102,16 +116,37 @@ impl Model {
                 'C' => "210CE",
                 'D' => "C015BDC",
                 'E' => "20CE 68",
+                'F' => "20C 68",
+                'G' => "20CE87",
+                'H' => "0C 2E 68",
                 'I' => "02 1D CE",
+                'J' => "02 2D9",
                 'K' => "0C 26E",
                 'L' => "0CE",
+                'M' => "C072E",
                 'N' => "C0E2",
                 'O' => "02EC0",
                 'P' => "C0286",
+                'Q' => "02EC0 AE",
                 'R' => "C0286 7E",
                 'S' => "2068EC",
                 'T' => "02 1D",
                 'U' => "0CE2",
+                'V' => "0D2",
+                'W' => "0C7E2",
+                'X' => "0E 2C",
+                'Y' => "072 7D",
+                'Z' => "02CE",
+                '0' => "02EC0 2C",
+                '1' => "31D CE",
+                '2' => "0286CE",
+                '3' => "02EC 68",
+                '4' => "068 2E",
+                '5' => "2068EC",
+                '6' => "20CE86",
+                '7' => "02C",
+                '8' => "02EC0 68",
+                '9' => "8602EC",
                 ' ' => continue,
                 _ => unreachable!("missing station letter {letter}"),
             };
@@ -149,7 +184,14 @@ pub(super) fn deck() -> Model {
             (1.08, 0.084, GOLD),
         ] {
             let p = edge + Vec3::Y * y;
-            m.beam(p - half, p + half, width, c);
+            if normal == Vec3::Z {
+                // The raised observation gallery has its own balustrade.
+                for side in [-1., 1.] {
+                    m.beam(p + half * side, p + along * (16.5 * side), width, c);
+                }
+            } else {
+                m.beam(p - half, p + half, width, c);
+            }
         }
         m.panel(
             edge - normal * 0.52,
@@ -157,6 +199,9 @@ pub(super) fn deck() -> Model {
             GOLD,
         );
         for i in -span / 2..span / 2 {
+            if normal == Vec3::Z && (-8..=8).contains(&i) {
+                continue;
+            }
             let p = edge + along * (i * 2) as f32;
             m.beam(p, p + Vec3::Y * 1.1, 0.097, STEEL);
             if i % 3 == 0 {
@@ -194,6 +239,50 @@ pub(super) fn deck() -> Model {
             0.1,
             RED | GLOW,
         );
+        for side in [-1., 1.] {
+            // Outboard capstans, their hawsers still trailing into the swell.
+            let seat = Vec3::new(25.2 * sign, -0.12, 15. * side);
+            m.panel(seat, Vec3::new(2.64, 0.42, 2.96), IRON);
+            m.tube(seat, seat + Vec3::Y * 1.55, 0.54, COPPER);
+            for row in 0..8 {
+                let top = seat + Vec3::Y * (0.47 + row as f32 * 0.115);
+                m.hoop(top, Vec3::Y, 0.58, 0.057, CREAM);
+            }
+            for y in [0.27, 1.42] {
+                let disc = seat + Vec3::Y * y;
+                m.tube(disc, disc + Vec3::Y * 0.13, 0.73, GOLD);
+            }
+            m.wire(
+                seat + Vec3::Y,
+                seat + Vec3::new(6. * sign, -5., 6. * side),
+                0.8,
+            );
+            // Paired drains and inspection covers on either side of the mast.
+            let trench = Vec3::new(5.95 * sign, 0., side * 5.6);
+            m.panel(trench, Vec3::new(0.74, 0.012, 6.6), IRON);
+            for i in -23..=23 {
+                m.panel(
+                    trench + Vec3::Z * (i as f32 * 0.14),
+                    Vec3::new(0.69, 0.022, 0.068),
+                    STEEL,
+                );
+            }
+            let hatch = Vec3::new(16. * sign, 0., 4.28 * side);
+            m.tube(hatch, hatch + Vec3::Y * 0.012, 0.89, IRON);
+            m.tube(hatch, hatch + Vec3::Y * 0.018, 0.74, PAINT);
+            for i in 0..12 {
+                let radial = Quat::from_rotation_y(TAU * i as f32 / 12.) * Vec3::X;
+                let bolt = hatch + radial * 0.81;
+                m.tube(bolt, bolt + Vec3::Y * 0.022, 0.037, STEEL);
+            }
+            for side in [-1., 1.] {
+                m.panel(
+                    hatch + Vec3::X * (side * 0.47),
+                    Vec3::new(0.093, 0.05, 0.41),
+                    GOLD,
+                );
+            }
+        }
     }
     m.panel(Vec3::new(0., 4., -20.15), Vec3::new(5.64, 1.21, 0.16), IRON);
     m.sign("UPLINK", Vec3::new(0., 4., -20.04), Vec3::Z, 0.83, GOLD);
@@ -275,6 +364,84 @@ pub(super) fn zone_color(center: Vec3) -> Color {
     color(station_id(center).1)
 }
 
+// A pair of pressure lines feed each station from the deck. The valve wheels
+// and service dials flank the perk cabinet without entering the walk lane.
+fn valve(m: &mut Model, base: Vec3, face: Vec3, hand: f32) {
+    let along = Vec3::Y.cross(face);
+    let pipe = base + face * 0.075;
+    m.tube(pipe, pipe + Vec3::Y * 2.54, 0.081, COPPER);
+    for y in [0.27, 0.71, 1.24, 2.34] {
+        let p = pipe + Vec3::Y * y;
+        m.tube(p, p + Vec3::Y * 0.076, 0.114, IRON);
+    }
+    let valve = pipe + Vec3::Y + face * 0.115;
+    m.tube(valve - face * 0.12, valve + face * 0.045, 0.067, STEEL);
+    m.hoop(valve, face, 0.273, 0.034, RED);
+    for i in 0..3 {
+        let radial = Quat::from_axis_angle(face, i as f32 * TAU / 3.) * along;
+        m.beam(valve, valve + radial * 0.256, 0.033, RED);
+    }
+    let dial = pipe + Vec3::Y * 1.78 + face * 0.07;
+    m.tube(dial - face * 0.15, dial, 0.299, IRON);
+    m.hoop(dial, face, 0.264, 0.022, STEEL);
+    m.tube(dial, dial + face * 0.01, 0.241, 0xffce81 | GLOW);
+    for tick in -4..=4 {
+        let radial = Quat::from_axis_angle(face, tick as f32 * 0.49) * Vec3::Y;
+        m.beam(
+            dial + face * 0.018 + radial * 0.182,
+            dial + face * 0.018 + radial * 0.237,
+            0.018,
+            IRON,
+        );
+    }
+    let pivot = dial + face * 0.028;
+    let needle = Quat::from_axis_angle(face, hand) * Vec3::Y;
+    m.beam(pivot - needle * 0.075, pivot + needle * 0.19, 0.026, IRON);
+}
+
+pub(super) fn fan() -> Model {
+    let mut m = Model::default();
+    for j in 0..8 {
+        let axis = Quat::from_rotation_x(TAU * j as f32 / 8.);
+        let blade = axis * Quat::from_rotation_z(0.26);
+        m.add(
+            Cuboid::new(0.038, 0.19, 0.646).into(),
+            axis * Vec3::Z * 0.437,
+            blade,
+            if j == 0 { GOLD } else { STEEL },
+        );
+    }
+    m
+}
+
+pub(super) const ROTOR: Vec3 = Vec3::new(0., 10.8, 0.86);
+
+pub(super) fn turbine() -> Model {
+    let mut m = Model::default();
+    for i in 0..3 {
+        let spin = Quat::from_rotation_z(i as f32 * TAU / 3.);
+        let radial = spin * Vec3::Y;
+        m.tube(radial * 0.29, radial * 0.91, 0.14, COPPER);
+        for (distance, length, width, paint) in [
+            (1.68, 1.89, 0.61, CREAM),
+            (3.04, 0.83, 0.49, CREAM),
+            (3.73, 0.55, 0.4, RED),
+            (4.17, 0.33, 0.35, CREAM),
+            (4.48, 0.29, 0.31, RED),
+        ] {
+            m.add(
+                Cuboid::new(width, length, 0.12).into(),
+                radial * distance,
+                spin * Quat::from_rotation_y(0.38),
+                paint,
+            );
+        }
+    }
+    m.tube(Vec3::NEG_Z * 0.27, Vec3::Z * 0.35, 0.47, IRON);
+    m.tube(Vec3::Z * 0.34, Vec3::Z * 0.52, 0.34, RED | GLOW);
+    m
+}
+
 pub(super) fn station(center: Vec3) -> Model {
     let mut m = Model::default();
     let (label, accent) = station_id(center);
@@ -304,6 +471,22 @@ pub(super) fn station(center: Vec3) -> Model {
             Vec3::new(0.19, 0.11, 0.065),
             COPPER,
         );
+        let jamb = normal * 3. + Vec3::Z * side * 1.93;
+        // Three banks of breaker switches and their insulated copper leads.
+        for k in -1..=1 {
+            let p = jamb + Vec3::Z * (k as f32 * 0.145);
+            m.tube(p, p + Vec3::Y * 2.52, 0.042, COPPER);
+            let strip = p + Vec3::Y * 1.32 + normal * 0.075;
+            m.panel(strip, Vec3::new(0.12, 0.84, 0.145), IRON);
+            for row in -1..=1 {
+                let slot = strip + Vec3::Y * (row as f32 * 0.19) + normal * 0.064;
+                m.panel(
+                    slot,
+                    Vec3::new(0.031, 0.087, 0.081),
+                    if k == row { accent | GLOW } else { PAINT },
+                );
+            }
+        }
     }
     for y in -4..=4 {
         m.panel(
@@ -370,21 +553,15 @@ pub(super) fn station(center: Vec3) -> Model {
                     IRON,
                 );
             }
+        } else {
+            for x in [-1.92, 1.92] {
+                valve(&mut m, wall + Vec3::X * x, edge, x * s * 0.72);
+            }
         }
         // Paired exhaust fans on the seaward wall.
         let fan = -normal * 2.99 + edge * 1.03 + Vec3::Y * 1.33;
         m.tube(fan, fan - normal * 0.08, 0.88, IRON);
         m.hoop(fan - normal * 0.11, normal, 0.82, 0.044, STEEL);
-        for j in 0..8 {
-            let axis = Quat::from_axis_angle(normal, TAU * j as f32 / 8.);
-            let blade = fan - normal * 0.112;
-            m.beam(
-                blade + axis * Vec3::Z * 0.14,
-                blade + axis * Vec3::Y * 0.71,
-                0.128,
-                PAINT,
-            );
-        }
         m.tube(fan, fan - normal * 0.21, 0.164, COPPER);
         for i in -2..=2 {
             let x = i as f32 * 0.27;
@@ -436,10 +613,56 @@ pub(super) fn station(center: Vec3) -> Model {
         for y in [4.91, 5.37] {
             let p = Vec3::new(2.66 * s, y, 2.22);
             m.beam(p, p - Vec3::Z * 4.44, 0.044, STEEL);
-            m.beam(p, p - Vec3::X * 5.32 * s, 0.044, STEEL);
+            m.beam(
+                Vec3::new(-2.66, y, 2.22 * s),
+                Vec3::new(2.66, y, 2.22 * s),
+                0.044,
+                STEEL,
+            );
         }
     }
-    if center.z > 0. {
+    if center.z < 0. && center.x < 0. {
+        // Upright nacelle with a visible service ladder.
+        m.tube(Vec3::Y * 4.42, Vec3::Y * ROTOR.y, 0.39, CREAM);
+        m.panel(
+            Vec3::Y * ROTOR.y - Vec3::Z * 0.43,
+            Vec3::new(1.21, 1.04, 2.23),
+            IRON,
+        );
+        for side in [-1., 1.] {
+            let foot = Vec3::new(side * 0.31, 4.44, -0.49);
+            m.beam(foot, foot + Vec3::Y * 5.84, 0.066, RED);
+            let tip = Vec3::new(side * 0.9, 4.44, -0.65);
+            m.beam(tip, Vec3::Y * 8., 0.18, PAINT);
+        }
+        for step in 0..18 {
+            let p = Vec3::new(0., 4.57 + step as f32 * 0.313, -0.49);
+            m.beam(p - Vec3::X * 0.31, p + Vec3::X * 0.31, 0.044, IRON);
+        }
+    } else if center.z > 0. && center.x > 0. {
+        // Directional aerials joined by a low hanging curtain of wire pairs.
+        for side in [-1., 1.] {
+            let base = Vec3::new(1.86 * side, 4.35, 0.);
+            m.tube(base, base + Vec3::Y * 7.2, 0.156, PAINT);
+            for y in [0.52, 2.41, 4.28, 6.15] {
+                let p = base + Vec3::Y * y;
+                m.beam(p - Vec3::Z * 1.28, p + Vec3::Z * 1.28, 0.12, COPPER);
+                for z in [-1.14, 1.14] {
+                    let cap = p + Vec3::Z * z;
+                    m.tube(cap, cap + Vec3::Y * 0.24, 0.105, CREAM);
+                    if side > 0. {
+                        m.wire(cap, cap - Vec3::X * 3.72, 0.54);
+                    }
+                }
+            }
+            m.tube(
+                base + Vec3::Y * 7.2,
+                base + Vec3::Y * 7.66,
+                0.145,
+                RED | GLOW,
+            );
+        }
+    } else if center.z > 0. {
         for (x, height) in [(-1.32, 3.5), (0., 4.8), (1.32, 3.5)] {
             let p = Vec3::new(x, 4.42, 0.);
             m.tube(p, p + Vec3::Y * height, 0.48, IRON);
@@ -576,6 +799,212 @@ pub(super) fn dish() -> Model {
     m
 }
 
+// The last supply ship. The waterline cuts through the bow as she pitches,
+// leaving one lit bridge and a distress call facing the stern gallery.
+pub(super) fn wreck() -> Model {
+    let mut m = Model::default();
+    let contour = [
+        Vec2::new(15., 0.),
+        Vec2::new(12., 2.25),
+        Vec2::new(7., 3.61),
+        Vec2::new(-11., 3.61),
+        Vec2::new(-14., 2.28),
+        Vec2::new(-14., -2.28),
+        Vec2::new(-11., -3.61),
+        Vec2::new(7., -3.61),
+        Vec2::new(12., -2.25),
+    ];
+    for (bottom, height, paint) in [
+        (-7.5, 5.2, 0x8c271d),
+        (-2.3, 2.08, IRON),
+        (-0.22, 0.22, CREAM),
+    ] {
+        let hull = ConvexPolygon::new(contour).expect("convex freighter hull");
+        m.add(
+            Extrusion::new(hull, height).into(),
+            Vec3::Y * (bottom + 0.5 * height),
+            Quat::from_rotation_x(-FRAC_PI_2),
+            paint,
+        );
+    }
+    for i in 0..contour.len() {
+        let edge = |p: Vec2| Vec3::new(p.x, 0.74, -p.y);
+        let a = edge(contour[i]);
+        let b = edge(contour[(i + 1) % contour.len()]);
+        m.beam(a, b, 0.086, STEEL);
+        let count = (a.distance(b) / 1.46).ceil() as u32;
+        for post in 0..count {
+            let p = a.lerp(b, post as f32 / count as f32);
+            m.beam(p - Vec3::Y * 0.74, p, 0.065, STEEL);
+        }
+    }
+    m.panel(Vec3::new(-8., 2.23, 0.), Vec3::new(6., 4.46, 5.3), CREAM);
+    m.panel(Vec3::new(-7., 4.58, 0.), Vec3::new(6., 0.26, 7.3), IRON);
+    m.panel(Vec3::new(-7., 5.95, 0.), Vec3::new(5.46, 2.54, 6.6), PAINT);
+    m.panel(Vec3::new(-7., 7.26, 0.), Vec3::new(6.1, 0.24, 7.31), IRON);
+    for side in [-1., 1.] {
+        let sign = Vec3::new(-8., 2.4, side * 2.7);
+        m.panel(sign, Vec3::new(4.52, 1.8, 0.12), IRON);
+        m.sign(
+            "SOS",
+            sign + Vec3::Z * (side * 0.11),
+            Vec3::Z * side,
+            1.26,
+            RED,
+        );
+        for i in -2..=2 {
+            let k = i as f32;
+            let paint = if i == 1 { IRON } else { 0xffa52b | GLOW };
+            m.panel(
+                Vec3::new(-7. + k, 6.29, side * 3.31),
+                Vec3::new(0.85, 1.18, 0.12),
+                paint,
+            );
+            m.panel(
+                Vec3::new(-7. + side * 2.75, 6.29, k * 1.2),
+                Vec3::new(0.12, 1.18, 1.07),
+                paint,
+            );
+        }
+        for i in -5..=3 {
+            let port = Vec3::new(i as f32 * 1.91, -0.99, side * 3.61);
+            m.tube(
+                port,
+                port + Vec3::Z * (side * 0.13),
+                0.235,
+                if i % 3 == 1 { GOLD | GLOW } else { PAINT },
+            );
+        }
+        let stack = Vec3::new(-11.85, 0., side * 1.24);
+        m.tube(stack, stack + Vec3::Y * 6.4, 0.85, IRON);
+        m.tube(stack + Vec3::Y * 4.4, stack + Vec3::Y * 5.59, 0.89, RED);
+        let aerial = Vec3::new(-6., 11.91, side * 1.96);
+        m.tube(aerial.with_y(7.31), aerial, 0.095, PAINT);
+        m.wire(aerial, Vec3::new(9., 6.67, 0.), 2.23);
+    }
+    // Twist-locked cargo, and one box hanging over a broken stack.
+    for (x, z, y, angle, paint) in [
+        (-1.9, 1.44, 1.19, 0., 0xa74e28),
+        (4., 1.44, 1.19, 0., STEEL),
+        (-1.9, -1.44, 1.19, 0., PAINT),
+        (4., -1.44, 1.19, 0., 0xae5628),
+        (-2., -0.76, 3.57, 0.18, GOLD),
+        (3.67, -0.49, 3.57, -0.24, IRON),
+    ] {
+        let mid = Vec3::new(x, y, z);
+        let turn = Quat::from_rotation_y(angle);
+        m.add(Cuboid::new(5.7, 2.38, 2.71).into(), mid, turn, paint);
+        for rib in -7..=7 {
+            m.add(
+                Cuboid::new(0.122, 2.33, 2.81).into(),
+                mid + turn * Vec3::X * (rib as f32 * 0.39),
+                turn,
+                IRON,
+            );
+        }
+    }
+    let bow = Vec3::new(9., 6.67, 0.);
+    m.tube(bow.with_y(0.), bow, 0.127, STEEL);
+    m.tube(bow, bow + Vec3::Y * 0.59, 0.19, RED | GLOW);
+    m.wire(bow, Vec3::new(14.88, 0.67, 0.), 1.);
+    m
+}
+
+pub(super) const BOOM: Vec3 = Vec3::new(0., 14.3, 16.5);
+
+pub(super) fn crane() -> Model {
+    let mut m = Model::default();
+    m.panel(Vec3::ZERO, Vec3::new(8., 1.15, 9.), IRON);
+    m.tube(Vec3::Y * 0.5, Vec3::Y * 3.35, 2.31, PAINT);
+    m.tube(Vec3::Y * 3.31, Vec3::Y * 4.1, 2.58, GOLD);
+    m.panel(Vec3::new(0., 4.7, -1.), Vec3::new(5.85, 1.35, 9.32), IRON);
+    let root = Vec3::new(0., 5., 2.54);
+    for side in [-1., 1.] {
+        for end in [-1., 1.] {
+            let pile = Vec3::new(side * 3., 0., end * 3.5);
+            m.tube(pile - Vec3::Y * 5., pile, 0.72, IRON);
+            m.beam(
+                pile - Vec3::Y * 5.,
+                pile - Vec3::X * (6. * side),
+                0.216,
+                PAINT,
+            );
+            m.beam(
+                pile - Vec3::Y * 5.,
+                pile - Vec3::Z * (7. * end),
+                0.216,
+                PAINT,
+            );
+        }
+        let head = Vec3::new(side * 0.87, 12.8, -1.44);
+        m.beam(head, Vec3::new(side * 1.86, 5.25, -4.91), 0.32, GOLD);
+        m.beam(head, root + Vec3::X * side, 0.32, GOLD);
+        m.beam(head, BOOM + Vec3::X * side, 0.092, IRON);
+        let offset = Vec3::X * side;
+        for i in 0..10 {
+            let a = root.lerp(BOOM, i as f32 * 0.1) + offset;
+            let b = root.lerp(BOOM, (i + 1) as f32 * 0.1) + offset;
+            let up = Vec3::Y * 1.59;
+            m.beam(a, b, 0.22, GOLD);
+            m.beam(a + up, b + up, 0.22, GOLD);
+            m.beam(a, b + up, 0.152, CREAM);
+            m.beam(a, a + up, 0.162, GOLD);
+            if side > 0. {
+                m.beam(a, a - Vec3::X * 2., 0.17, GOLD);
+            }
+        }
+    }
+    m.panel(Vec3::new(0., 6.81, -3.67), Vec3::new(5.9, 2.9, 3.43), PAINT);
+    m.sign("09", Vec3::new(-3., 6.86, -3.62), Vec3::NEG_X, 1.25, GOLD);
+    let cab = Vec3::new(-2.1, 6.74, 1.51);
+    m.panel(cab, Vec3::new(2.1, 2.8, 3.15), GOLD);
+    for i in -1..=1 {
+        m.panel(
+            cab + Vec3::new(0., 0.46, i as f32 * 0.95),
+            Vec3::new(2.19, 1.45, 0.84),
+            0xffae47 | GLOW,
+        );
+    }
+    m.panel(cab + Vec3::Y * 1.41, Vec3::new(2.42, 0.12, 3.42), IRON);
+    m.panel(BOOM + Vec3::Y * 0.79, Vec3::new(2.53, 1.91, 1.6), IRON);
+    m.tube(
+        BOOM + Vec3::Y * 1.72,
+        BOOM + Vec3::Y * 2.32,
+        0.18,
+        RED | GLOW,
+    );
+    m
+}
+
+pub(super) fn sling() -> Model {
+    let mut m = Model::default();
+    let block = Vec3::NEG_Y * 6.83;
+    m.panel(block, Vec3::new(1.09, 0.64, 0.81), GOLD);
+    let load = block - Vec3::Y * 3.32;
+    m.panel(load, Vec3::new(2.7, 2.52, 5.39), 0xae3a22);
+    for i in -7..=7 {
+        m.panel(
+            load + Vec3::Z * (i as f32 * 0.361),
+            Vec3::new(2.78, 2.47, 0.098),
+            COPPER,
+        );
+    }
+    for x in [-1., 1.] {
+        m.beam(
+            Vec3::X * (x * 0.37),
+            block + Vec3::X * (x * 0.37),
+            0.066,
+            IRON,
+        );
+        for z in [-1., 1.] {
+            let corner = load + Vec3::new(x * 1.31, 0., z * 2.64);
+            m.beam(block, corner + Vec3::Y * 1.29, 0.082, STEEL);
+            m.panel(corner, Vec3::new(0.196, 2.68, 0.192), IRON);
+        }
+    }
+    m
+}
+
 // The other offshore relays have gone dark except for their obstruction lights.
 pub(super) fn repeater() -> Model {
     let mut m = Model::default();
@@ -619,9 +1048,21 @@ mod tests {
 
     #[test]
     fn complete_set_has_finite_geometry_and_valid_indices() {
-        let models = [deck(), mast(), coil(), cargo(), dish(), repeater()]
-            .into_iter()
-            .chain(super::super::super::BUILDINGS.into_iter().map(station));
+        let models = [
+            deck(),
+            mast(),
+            coil(),
+            cargo(),
+            dish(),
+            repeater(),
+            fan(),
+            turbine(),
+            wreck(),
+            crane(),
+            sling(),
+        ]
+        .into_iter()
+        .chain(super::super::super::BUILDINGS.into_iter().map(station));
         for model in models {
             let mesh = model.build();
             assert!(

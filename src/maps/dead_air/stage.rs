@@ -1,6 +1,6 @@
 //! Dead Air's set, built once per session. Opaque meshes share the multiplayer
 //! equipment pass convention so they depth-test against the native actors.
-mod rig;
+pub(super) mod rig;
 
 use super::broadcast::Signal;
 
@@ -166,11 +166,35 @@ fn tune_sky(
 }
 
 #[derive(Component)]
-struct Rotor(f32);
+enum Motion {
+    Spin(Vec3),
+    Adrift,
+    Suspended,
+}
 
-fn sweep(time: Res<Time>, mut rotors: Query<(&Rotor, &mut Transform)>) {
-    for (rpm, mut pose) in &mut rotors {
-        pose.rotate_y(rpm.0 * time.delta_secs());
+fn sweep(time: Res<Time>, mut moving: Query<(&Motion, &mut Transform)>) {
+    let t = time.elapsed_secs();
+    for (motion, mut pose) in &mut moving {
+        match *motion {
+            Motion::Spin(speed) => pose.rotate(Quat::from_scaled_axis(speed * time.delta_secs())),
+            Motion::Adrift => {
+                pose.translation.y = -1.23 + (t * 1.2).sin() * 0.33;
+                pose.rotation = Quat::from_euler(
+                    EulerRot::YZX,
+                    -0.23,
+                    -0.21 + 0.038 * (t * 0.81).cos(),
+                    0.072 + 0.04 * t.sin(),
+                );
+            }
+            Motion::Suspended => {
+                pose.rotation = Quat::from_euler(
+                    EulerRot::XYZ,
+                    0.068 * (t * 0.86).sin(),
+                    0.16 * (t * 0.43).cos(),
+                    0.095 * (t * 0.89).sin(),
+                );
+            }
+        }
     }
 }
 
@@ -186,61 +210,94 @@ fn assemble(
         SessionEntity,
         Horizon,
         Name::new("The eye of the storm"),
-        Mesh3d(meshes.add(Cuboid::new(190., 190., 190.))),
+        // The lower face coincides with the projected sea (-5 m) so wrecks
+        // enter and leave the water as they pitch.
+        Mesh3d(meshes.add(Cuboid::new(190., 100., 190.))),
+        Transform::from_xyz(0., 45., 0.),
         MeshMaterial3d(surfaces.add(sky)),
     ));
     let finish = surfaces.add(surface(Color::WHITE));
-    let mut place = |name: &'static str, mesh: Handle<Mesh>, position: Vec3, speed: f32| {
-        let mut entity = commands.spawn((
-            SessionEntity,
-            Name::new(name),
-            Mesh3d(mesh),
-            MeshMaterial3d(finish.clone()),
-            Transform::from_translation(position),
-        ));
-        if speed != 0. {
-            entity.insert(Rotor(speed));
-        }
-    };
+    let mut place =
+        |name: &'static str, mesh: Handle<Mesh>, position: Vec3, motion: Option<Motion>| {
+            let mut entity = commands.spawn((
+                SessionEntity,
+                Name::new(name),
+                Mesh3d(mesh),
+                MeshMaterial3d(finish.clone()),
+                Transform::from_translation(position),
+            ));
+            if let Some(motion) = motion {
+                entity.insert(motion);
+            }
+        };
     place(
         "Relay platform",
         meshes.add(rig::deck().build()),
         Vec3::ZERO,
-        0.,
+        None,
     );
     place(
         "Broadcast tower",
         meshes.add(rig::mast().build()),
         Vec3::ZERO,
-        0.,
+        None,
     );
     place(
         "Resonator",
         meshes.add(rig::coil().build()),
         Vec3::Y * 9.,
-        -0.7,
+        Some(Motion::Spin(Vec3::NEG_Y * 0.7)),
     );
-    let dish = meshes.add(rig::dish().build());
+    let fan = meshes.add(rig::fan().build());
     for &center in &super::BUILDINGS {
         place(
             "Station",
             meshes.add(rig::station(center).build()),
             center,
-            0.,
+            None,
         );
-        if center.z < 0. {
+        for side in [-1., 1.] {
+            place(
+                "Ventilator",
+                fan.clone(),
+                center + Vec3::new(center.x.signum() * 3.135, 1.33, side * 1.03),
+                Some(Motion::Spin(Vec3::X * (side * 2.35))),
+            );
+        }
+        if center.z < 0. && center.x < 0. {
+            place(
+                "Turbine",
+                meshes.add(rig::turbine().build()),
+                center + rig::ROTOR,
+                Some(Motion::Spin(Vec3::NEG_Z * 0.86)),
+            );
+        } else if center.z < 0. {
             place(
                 "Receiver",
-                dish.clone(),
+                meshes.add(rig::dish().build()),
                 center + Vec3::Y * 5.3,
-                center.x.signum() * 0.38,
+                Some(Motion::Spin(Vec3::Y * 0.38)),
             );
         }
     }
     let cargo = meshes.add(rig::cargo().build());
     for &center in &super::CARGO {
-        place("Freight", cargo.clone(), center, 0.);
+        place("Freight", cargo.clone(), center, None);
     }
+    let port = Vec3::new(34., 0., -9.);
+    place("Derrick 09", meshes.add(rig::crane().build()), port, None);
+    place(
+        "Slung container",
+        meshes.add(rig::sling().build()),
+        port + rig::BOOM,
+        Some(Motion::Suspended),
+    );
+    place(
+        "Last supply ship",
+        meshes.add(rig::wreck().build()),
+        Vec3::new(-4., -1.23, 37.),
+        Some(Motion::Adrift),
+    );
     let repeater = meshes.add(rig::repeater().build());
     for (x, z, yaw) in [
         (-35., -53., 0.4),

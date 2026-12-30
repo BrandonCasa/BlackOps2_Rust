@@ -1,5 +1,7 @@
 //! Station 09. The same deck plan drives the set, collision and walker lanes.
 pub(crate) mod broadcast;
+mod catwalks;
+pub(crate) mod pulse;
 pub(crate) mod stage;
 
 use super::{MapId, Power};
@@ -15,7 +17,7 @@ use crate::{
     },
     session::SessionSetup,
     stations::{BOX_WEAPONS, BoxVisual, Site, Station, StationLayout},
-    weapons::dead_air::{RELAY, SIREN},
+    weapons::dead_air::{RELAY, SIREN, UNDERTOW},
 };
 use avian3d::prelude::{Collider, RigidBody};
 use bevy::prelude::*;
@@ -43,7 +45,7 @@ const RELAYS: [Vec3; 3] = [deck(-19., -10.), deck(0., -16.), deck(19., -10.)];
 const CONSOLE: Vec3 = deck(0., 3.2);
 const PACK: Vec3 = deck(0., -3.1);
 const BOX_SIZE: Vec3 = Vec3::new(2.2, 0.72, 1.0);
-const BOXES: [Vec3; 3] = [deck(14., 18.9), deck(-14., 18.9), deck(10., -18.9)];
+const BOXES: [Vec3; 3] = [deck(20.5, 18.9), deck(-20.5, 18.9), deck(10., -18.9)];
 const PERKS: [(&str, Vec3, f32); 5] = [
     ("perk.quick_revive", deck(-11., 12.2), 0.),
     ("perk.speed_cola", deck(11., 12.2), 0.),
@@ -67,6 +69,13 @@ pub(super) fn install(app: &mut App) {
     install_poster(app);
     stage::install(app);
     broadcast::install(app);
+    pulse::install(app);
+    if app.get_sub_app(bevy::render::RenderApp).is_some() {
+        app.add_systems(
+            OnEnter(GameState::StartingSession),
+            catwalks::build.in_set(SessionSetup::World),
+        );
+    }
     app.add_plugins(crate::weapons::dead_air::Plugin)
         .add_systems(
             Update,
@@ -88,7 +97,7 @@ pub(super) fn install(app: &mut App) {
 
 pub(crate) fn configure(game: &mut GameDefinition) {
     game.map = MapId::DeadAir;
-    game.spawn = [0., 0.04, 16.];
+    game.spawn = [0., 0.04, 14.];
     game.yaw = 0.;
     game.spawn_points = vec![game.spawn];
     game.waypoints.clear();
@@ -117,7 +126,7 @@ pub(crate) fn configure(game: &mut GameDefinition) {
         weapons: BOX_WEAPONS
             .iter()
             .map(|id| WeaponId(format!("weapon.{id}")))
-            .chain([RELAY, SIREN].map(|id| WeaponId(id.into())))
+            .chain([RELAY, SIREN, UNDERTOW].map(|id| WeaponId(id.into())))
             .collect(),
     });
     crate::weapons::dead_air::install(game);
@@ -186,6 +195,17 @@ pub(crate) fn configure(game: &mut GameDefinition) {
         );
     }
 
+    place(
+        UNDERTOW,
+        catwalks::HARPOON,
+        PI,
+        InteractionAction::Weapon {
+            weapon: WeaponId(UNDERTOW.into()),
+            price: 4000,
+            ammo_price: None,
+        },
+    );
+
     // Choose a cast member independently from the open riser, as in native rounds.
     for actor in content.enemies.iter().filter(|e| e.family == "german") {
         if game
@@ -219,7 +239,7 @@ pub(crate) fn configure(game: &mut GameDefinition) {
             game.access.spawns.push(SpawnDefinition {
                 id: format!("riser.{}", game.access.spawns.len()),
                 zone: zone.clone(),
-                position: point.with_y(0.04).to_array(),
+                position: (catwalks::lane(point).unwrap() + Vec3::Y * 0.04).to_array(),
                 yaw: point.z.atan2(-point.x),
                 rising: true,
                 falling: false,
@@ -272,9 +292,15 @@ pub(crate) fn collision(commands: &mut Commands) {
             );
         }
     }
+    solid(
+        Vec3::new(0., 4.7, 19.92),
+        Vec3::new(33., 3.2, 0.24),
+        0x30000,
+    );
     for (base, size) in structures() {
         solid(base + Vec3::Y * (size.y / 2.), size, 1);
     }
+    catwalks::collision(commands);
 }
 
 // Keep the crate solid only while it is at this site. During Fire Sale
@@ -335,7 +361,9 @@ fn routes(content: &mut crate::origins::ContentCatalog, zone: ZoneId) {
     content.navigation_links.clear();
     for x in -15..=15 {
         for z in -12..=12 {
-            let point = deck(x as f32 * 1.5, z as f32 * 1.5);
+            let Some(point) = catwalks::lane(deck(x as f32 * 1.5, z as f32 * 1.5)) else {
+                continue;
+            };
             if !clear(point.xz()) {
                 continue;
             }
@@ -448,6 +476,10 @@ mod tests {
                 .push(&link.to);
             let a = nodes[&link.from];
             let b = nodes[&link.to];
+            assert!(
+                (a.y - b.y).abs() < 0.61,
+                "discontinuous walkway {a:?} -> {b:?}"
+            );
             for (center, size) in structures() {
                 // Segment bounding rectangle, expanded for a standing walker.
                 let d = (a.lerp(b, 0.5) - center).xz().abs();
@@ -455,7 +487,7 @@ mod tests {
                 assert!(!d.cmple(extents).all(), "blocked lane {a:?} -> {b:?}");
             }
         }
-        let start = ContentId("node.0.11".to_owned());
+        let start = ContentId("node.0.9".to_owned());
         let mut pending = vec![&start];
         let mut visited = std::collections::HashSet::new();
         while let Some(node) = pending.pop() {
@@ -467,7 +499,7 @@ mod tests {
         for spawn in &game.access.spawns {
             let position = Vec3::from_array(spawn.position);
             assert!(
-                nodes.values().any(|p| p.xz() == position.xz()),
+                nodes.values().any(|p| p.distance(position) < 0.05),
                 "{}",
                 spawn.id
             );
@@ -509,9 +541,30 @@ mod tests {
         app.update();
         app.world_mut()
             .run_system_once(|game: Res<GameDefinition>, query: SpatialQuery| {
+                // Sample the full ramp run and the weapon gallery, not just
+                // the navigation endpoints at the two landings.
+                for i in -70..=70 {
+                    let x = i as f32 * 0.25;
+                    let floor = query
+                        .cast_ray(
+                            Vec3::new(x, 5., 18.),
+                            Dir3::NEG_Y,
+                            6.,
+                            false,
+                            &crate::environment::solids([]),
+                        )
+                        .unwrap();
+                    assert!(floor.normal.y > 0.9, "steep approach at {x}");
+                    assert!(
+                        (5. - floor.distance - catwalks::height(x)).abs() < 0.01,
+                        "step at {x}"
+                    );
+                }
                 let mut search = InteractionSearch::default();
                 let mut check = |target: Vec3, front: Vec3, reach: f32| {
-                    search.eye = (target + 1.3 * front).with_y(1.53);
+                    let approach = target + 1.3 * front;
+                    let floor = catwalks::lane(approach.with_y(0.)).unwrap_or_default().y;
+                    search.eye = approach.with_y(floor + 1.53);
                     search.forward = (target - search.eye).normalize();
                     assert!(
                         search.visible(&query, target, reach, 0.85, 0.12).is_some(),
@@ -527,6 +580,13 @@ mod tests {
                         _ => pose.translation,
                     };
                     check(target, *pose.back(), item.reach);
+                }
+                check(catwalks::PULSE, Vec3::NEG_Z, 2.);
+                for (fuse, normal) in pulse::FUSES
+                    .into_iter()
+                    .zip([Vec3::X, Vec3::NEG_X, Vec3::Z])
+                {
+                    check(fuse, normal, 2.);
                 }
                 check(CONSOLE + Vec3::Y * 1.2, Vec3::Z, 2.);
                 check(
@@ -601,7 +661,8 @@ mod tests {
             world.resource::<RoundEvidence>().last_rejection
         );
         for (actor, point) in actors {
-            assert!(point.y > 0. && point.y < 2.);
+            let floor = catwalks::lane(point.with_y(0.)).unwrap().y;
+            assert!(point.y > floor && point.y < floor + 2.);
             world.despawn(actor);
         }
         wave.run(world);

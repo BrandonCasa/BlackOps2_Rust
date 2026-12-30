@@ -137,15 +137,30 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
             let stain = noise(uv * 2.4) * 0.64 + noise(uv * 29.) * 0.36;
             let worn = mix(vec3<f32>(0.65, 0.38, 0.27), vec3<f32>(1.27), smoothstep(0.04, 0.72, stain));
             var paint = s.material.base_color.rgb * worn;
+            let footprint = length(fwidth(uv));
             if p.y <= 0.035 && p.y >= -0.01 && s.N.y > 0.95 {
                 let wet = smoothstep(0.39, 0.66, noise(uv * 0.86) + 0.1 * stain);
                 s.material.perceptual_roughness = mix(0.47, 0.18, wet);
                 let groove = abs(fract(uv / 2.) - 0.5);
                 let plate = 1. - smoothstep(0.491, 0.499, max(groove.x, groove.y));
                 paint *= (0.42 + 0.58 * plate) * (1. - 0.29 * wet);
+                // Pressed chequers and recessed fasteners. Fade the pattern
+                // before a single pixel spans one rib of the steel tread.
+                let small = 1. - smoothstep(0.007, 0.035, footprint);
+                let cell = fract(vec2<f32>(uv.x + uv.y, uv.x - uv.y) * 5.) - 0.5;
+                let bar = min(length(cell * vec2<f32>(2., 7.)), length((abs(cell) - 0.5) * vec2<f32>(7., 2.)));
+                let lip = 1. - smoothstep(0.49, 0.82, bar);
+                let bolt = length(groove - 0.455);
+                let stud = 1. - smoothstep(0.009, 0.014, bolt);
+                let recess = 1. - smoothstep(0.014, 0.02, bolt);
+                paint *= 1. + small * (0.29 * lip - 0.69 * recess + 1.12 * stud);
                 let sheen = 0.26 * wet * pow(1. - abs(s.V.y), 4.);
                 s.material.emissive = vec4<f32>(MIST * sheen, 0.);
                 occlusion = contact(uv);
+            } else if abs(s.N.y) < 0.1 && dist < 18. {
+                let rain = noise(p.xz * 11. + vec2<f32>(0.25, -0.37) * p.y);
+                let rust = (1. - smoothstep(0.14, 0.39, rain)) * (1. - smoothstep(10., 18., dist));
+                paint *= mix(vec3<f32>(1.), vec3<f32>(1.12, 0.65, 0.39), rust);
             }
             s.material.base_color = vec4<f32>(paint, 1.);
             s.material.emissive += vec4<f32>(0.29 * light * in.color.rgb, 0.);

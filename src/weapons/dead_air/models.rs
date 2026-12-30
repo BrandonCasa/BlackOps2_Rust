@@ -105,12 +105,85 @@ fn loudspeaker() -> [Mesh; 3] {
     [steel, copper, plasma]
 }
 
+// Three barbed lances fed by a pair of caged pressure cylinders. All
+// dimensions above the bore stay under the KSG's front sight.
+fn trident() -> [Mesh; 3] {
+    let mut steel = tube(21., 143., Vec3::X * -60.);
+    let mut copper = winding(21., 3., Vec3::X * -129.);
+    let mut plasma = winding(21., 2., Vec3::X * -122.);
+    let spike = |base: Vec3, tip: Vec3, radius| {
+        let axis = tip - base;
+        Cone::new(radius, axis.length())
+            .mesh()
+            .resolution(8)
+            .build()
+            .transformed_by(
+                Transform::from_translation((base + tip) * 0.5)
+                    .with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize())),
+            )
+    };
+    for side in [-1., 1.] {
+        let pod = Vec3::new(-73., -24., side * 31.);
+        plasma.merge(&tube(14., 106., pod)).unwrap();
+        for i in 0..6 {
+            let axis = Quat::from_rotation_x(TAU * i as f32 / 6.) * Vec3::Y;
+            steel.merge(&tube(3., 97., pod + axis * 15.)).unwrap();
+        }
+        for dx in [-53., 53.] {
+            let cap = pod + dx * Vec3::X;
+            steel.merge(&tube(19., 18., cap)).unwrap();
+            copper.merge(&winding(18., 2.5, cap)).unwrap();
+        }
+        copper.merge(&winding(16., 2.4, pod)).unwrap();
+        let yoke = Mesh::from(Cuboid::new(24., 23., 68.)).transformed_by(
+            Transform::from_xyz(-14., -13., 31. * side)
+                .with_rotation(Quat::from_rotation_y(0.23 * side)),
+        );
+        steel.merge(&yoke).unwrap();
+    }
+    for prong in [-1., 0., 1.] {
+        let axis = Vec3::new(0., -11., 56. * prong);
+        let length = if prong == 0. { 152. } else { 113. };
+        steel.merge(&tube(13., 38., axis - Vec3::X * 7.)).unwrap();
+        copper
+            .merge(&winding(13., 3.5, axis + Vec3::X * 9.))
+            .unwrap();
+        plasma
+            .merge(&tube(
+                6.,
+                length - 34.,
+                axis + Vec3::X * ((length - 34.) * 0.5),
+            ))
+            .unwrap();
+        let head = axis + Vec3::X * (length - 48.);
+        for x in [22., 29., length - 57.] {
+            copper.merge(&winding(6., 2.5, axis + Vec3::X * x)).unwrap();
+        }
+        copper
+            .merge(&spike(head, head + Vec3::X * 48., 14.))
+            .unwrap();
+        steel.merge(&spike(head, head - Vec3::X * 9., 14.)).unwrap();
+        for side in [-1., 1.] {
+            steel
+                .merge(&spike(
+                    head + Vec3::X * 7. + Vec3::Z * (6. * side),
+                    head - Vec3::X * 21. + Vec3::Z * (21. * side),
+                    6.,
+                ))
+                .unwrap();
+        }
+    }
+    [steel, copper, plasma]
+}
+
 #[derive(Component, Clone, Copy, Hash, Eq, PartialEq)]
 enum Emitter {
     Relay,
     NineLives,
     Siren,
     LastBroadcast,
+    Undertow,
+    Maelstrom,
 }
 
 impl Emitter {
@@ -120,6 +193,8 @@ impl Emitter {
             NINE_LIVES => Self::NineLives,
             SIREN => Self::Siren,
             LAST_BROADCAST => Self::LastBroadcast,
+            UNDERTOW => Self::Undertow,
+            MAELSTROM => Self::Maelstrom,
             _ => return None,
         })
     }
@@ -130,6 +205,8 @@ impl Emitter {
             Self::NineLives => LinearRgba::rgb(0.16, 0.035, 0.3),
             Self::Siren => LinearRgba::rgb(0.29, 0.055, 0.008),
             Self::LastBroadcast => LinearRgba::rgb(0.29, 0.19, 0.015),
+            Self::Undertow => LinearRgba::rgb(0.024, 0.074, 0.4),
+            Self::Maelstrom => LinearRgba::rgb(0.27, 0.014, 0.13),
         }
     }
 }
@@ -182,6 +259,7 @@ fn mount(
         let geometry = match emitter {
             Emitter::Relay | Emitter::NineLives => induction_coils(),
             Emitter::Siren | Emitter::LastBroadcast => loudspeaker(),
+            Emitter::Undertow | Emitter::Maelstrom => trident(),
         };
         let finish = if held { weapon_surface } else { surface };
         let mut steel = finish(Color::srgb_u8(35, 55, 61));
@@ -209,6 +287,41 @@ fn mount(
     }
 }
 
+// Three ribbons of spray taper into the eye. Only the transform animates,
+// so every shot reuses the same geometry.
+fn whirlpool() -> Mesh {
+    let mut mesh = ring(0.45, 0.025);
+    for start in [0., TAU / 3., 2. * TAU / 3.] {
+        let point = |i| {
+            let t = i as f32 / 40.;
+            let yaw = start + t * TAU * 1.25;
+            Quat::from_rotation_y(yaw) * Vec3::new(0.4 + 1.9 * t * t, 1.35 * t, 0.)
+        };
+        for i in 0..40 {
+            let a = point(i);
+            let b = point(i + 1);
+            let spray = Mesh::from(Cuboid::new((b - a).length(), 0.045, 0.023)).transformed_by(
+                Transform::from_translation((a + b) * 0.5)
+                    .with_rotation(Quat::from_rotation_arc(Vec3::X, (b - a).normalize())),
+            );
+            mesh.merge(&spray).unwrap();
+        }
+    }
+    mesh
+}
+
+fn signal_wave() -> Mesh {
+    let mut wave = ring(1., 0.024);
+    for axis in [Vec3::X, Vec3::Z] {
+        wave.merge(&ring(0.67, 0.024).transformed_by(Transform::from_rotation(
+            Quat::from_axis_angle(axis, FRAC_PI_2),
+        )))
+        .unwrap();
+    }
+    wave.merge(&Mesh::from(Cuboid::from_length(0.29))).unwrap();
+    wave
+}
+
 fn resonate(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -222,20 +335,25 @@ fn resonate(
             let parts = waves.entry(kind).or_insert_with(|| {
                 let mut finish = surface(Color::BLACK);
                 finish.base.emissive = kind.glow();
-                let mut wave = ring(1., 0.024);
-                for axis in [Vec3::X, Vec3::Z] {
-                    wave.merge(&ring(0.67, 0.024).transformed_by(Transform::from_rotation(
-                        Quat::from_axis_angle(axis, FRAC_PI_2),
-                    )))
-                    .unwrap();
-                }
-                wave.merge(&Mesh::from(Cuboid::from_length(0.29))).unwrap();
+                let wave = if beacon.current_radius().is_some() {
+                    whirlpool()
+                } else {
+                    signal_wave()
+                };
                 (
                     Mesh3d(meshes.add(wave)),
                     MeshMaterial3d(materials.add(finish)),
                 )
             });
             commands.entity(entity).insert(parts.clone());
+        }
+        if let Some(radius) = beacon.current_radius() {
+            let t = beacon.remaining / TIDE_DURATION;
+            let spin = if beacon.overloaded { 24. } else { 12. };
+            pose.rotation = Quat::from_rotation_y(-t * spin);
+            let size = (t.sqrt() + 0.2) * radius * 0.14;
+            pose.scale = Vec3::new(size, if beacon.overloaded { 1.8 } else { 1. }, size);
+            continue;
         }
         let t = beacon.remaining / DELAY;
         pose.rotation = Quat::from_euler(EulerRot::YXZ, 12. * t, 7. * t, 9. * t);
@@ -245,7 +363,12 @@ fn resonate(
 
 #[test]
 fn emitters_have_complete_indexed_surfaces() {
-    for mesh in induction_coils().into_iter().chain(loudspeaker()) {
+    for mesh in induction_coils()
+        .into_iter()
+        .chain(loudspeaker())
+        .chain(trident())
+        .chain([whirlpool(), signal_wave()])
+    {
         let n = mesh.count_vertices();
         assert!(n > 0);
         assert!(mesh.attributes().all(|(_, values)| values.len() == n));

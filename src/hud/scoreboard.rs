@@ -251,6 +251,7 @@ fn setup(
                 .with_children(|parent| {
                     if game.map == crate::maps::MapId::DeadAir {
                         crate::maps::dead_air::broadcast::scoreboard(parent);
+                        crate::maps::dead_air::pulse::scoreboard(parent);
                     } else if game.map != crate::maps::MapId::Origins {
                         super::victis::scoreboard(parent, &game, &server);
                     } else {

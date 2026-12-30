@@ -1455,7 +1455,7 @@ fn dead_air_wonder_weapons_roll_and_pack_independently() {
         equipment::{GrenadeInventory, TacticalInventory},
         life::PlayerLethalPolicy,
         test_support,
-        weapons::dead_air::{RELAY, SIREN},
+        weapons::dead_air::{RELAY, SIREN, UNDERTOW},
     };
     use bevy::ecs::system::RunSystemOnce;
 
@@ -1464,6 +1464,7 @@ fn dead_air_wonder_weapons_roll_and_pack_independently() {
     for (name, other, result) in [
         (RELAY, SIREN, "Nine Lives"),
         (SIREN, RELAY, "Last Broadcast"),
+        (UNDERTOW, RELAY, "Maelstrom"),
     ] {
         let mut world = World::new();
         let mut inventory = WeaponInventory::default();

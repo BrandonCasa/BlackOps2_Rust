@@ -48,6 +48,7 @@ pub(super) enum Signal {
 struct Console;
 
 pub(super) fn install(app: &mut App) {
+    jammer::install(app);
     if app.get_sub_app(bevy::render::RenderApp).is_some() {
         models::install(app);
     }
@@ -161,6 +162,9 @@ fn harvest(
                         lightning_arc(&mut commands, victim, CONSOLE + PANEL, base + ANTENNA);
                     }
                     *signal = Signal::Shield(CHARGE);
+                    if let Ok(mut site) = console.single_mut() {
+                        jammer::invite(&mut site);
+                    }
                 } else {
                     *signal = Signal::Live(n + 1);
                 }
@@ -224,6 +228,7 @@ fn setup(mut commands: Commands, mut signal: ResMut<Signal>) {
 struct Frequency;
 
 pub(crate) fn hud(parent: &mut ChildSpawnerCommands) {
+    jammer::hud(parent);
     parent
         .spawn((
             SafeAnchor::left(24.),
@@ -294,6 +299,7 @@ fn readout(
     }
 }
 
+mod jammer;
 mod models;
 
 pub(crate) fn scoreboard(parent: &mut ChildSpawnerCommands) {
@@ -371,7 +377,10 @@ mod tests {
         world.flush();
         app.update();
         let world = app.world_mut();
-        let text = world.query::<&NativeText>().single(world).unwrap();
+        let text = world
+            .query_filtered::<&NativeText, With<Frequency>>()
+            .single(world)
+            .unwrap();
         assert!(text.value.contains("ON AIR   /   3 OF 9"));
         let meter = world
             .query_filtered::<&BackgroundColor, With<Meter>>()
