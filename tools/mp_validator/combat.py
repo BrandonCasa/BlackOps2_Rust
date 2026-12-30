@@ -196,6 +196,30 @@ def test_combat(game):
             "picked_up": picked["weapon"], "recovered_rounds": rounds}
 
 
+def test_final_assist(game):
+    """End a one-point match with one MP7 hit and a teammate's melee."""
+    m = Match(game, "tdm")
+    helper, victim = m.a, m.b
+    killer = next(i for i in m.ids if i != helper and m.player(i)["team"] == m.team)
+    pose(m, helper)
+    pose(m, victim, [8., -.60, 1.5])
+    pose(m, killer, [9., -.60, 1.5])
+    single_shot(m, helper, victim)
+    game.control(helper)
+    damage = 100 - m.player(victim)["health"]
+    assert 0 < damage < 50 and not m.stats(helper)["assists"], m.player(victim)
+    game.save("wounded", m.state)
+
+    command(m, killer, .4, melee=True, **aim(m.player(killer), m.player(victim)["position"]))
+    m.win(killer)
+    assert m.player(victim)["killer"] == killer and m.stats(victim)["deaths"] == 1
+    assert m.stats(killer)["kills"] == 1 and m.stats(killer)["assists"] == 0
+    credit = m.stats(helper)
+    assert (credit["assists"], credit["score"], credit["xp"], credit["streak"]) == (1, 25, 25, 25), credit
+    return {"damage": damage, "helper": helper, "killer": killer, "victim": victim,
+            "credit": credit, "winner": m.rules["winner"]}
+
+
 def test_scope_reload(game):
     """Hold aim through a miss and magazine reload on a variable-zoom DSR."""
     shooter, opponent = [p["id"] for p in game.state()["players"]]
@@ -382,6 +406,76 @@ def stuck_semtex(m):
     assert not devices(m, a, "Semtex") and m.player(b)["health"] == 100
 
 
+def smoke_sightline(m):
+    """Release the same bot down the same lane, first through smoke and then in clear air."""
+    owner, bot = m.a, m.enemies[1]
+    equip(m, kit(tactical="willy_pete_mp"))
+    equip(m, kit(lethal="frag_grenade_mp"), bot)
+    pose(m, owner)
+    throw(m, owner, True)
+    pose(m, owner, [8., -.60, 1.5])
+    lane = [8., -.60, 7.]
+    pose(m, bot, lane)
+    smoke, = devices(m, owner, "Smoke")
+    assert not smoke["in_flight"] and math.dist(smoke["position"], m.player(owner)["position"]) < 4.
+    start = m.player(bot)
+    assert start["bot"] and start["magazine"] == start["capacity"]
+    m.game.release(bot)
+    m.step(.85)
+    covered = m.player(bot)
+    travel = math.dist(start["position"], covered["position"])
+    assert travel > .5 and devices(m, owner, "Smoke"), covered
+    assert covered["magazine"] == start["magazine"] and m.player(owner)["health"] == 100, covered
+    m.game.save("smoke-blocked", m.state)
+
+    pose(m, bot, lane)
+    m.step(12.5)
+    assert not devices(m, owner, "Smoke")
+    m.game.release(bot)
+    for _ in range(20):
+        m.step(.1)
+        if m.player(owner)["health"] < 100:
+            break
+    m.game.control(bot)
+    clear = m.player(bot)
+    damage = 100 - m.player(owner)["health"]
+    assert clear["magazine"] < start["magazine"] and damage > 0, (clear, m.player(owner))
+    m.game.save("smoke-cleared", m.state)
+    m.park()
+    return {"bot": bot, "covered_travel_m": travel, "clear_damage": damage}
+
+
+def hacked_trophy(m):
+    """Steal a Trophy, exhaust both charges, then repeat the throw without protection."""
+    hacker, owner, teammate = m.a, m.b, m.enemies[1]
+    equip(m, kit(tactical="pda_hack_mp"))
+    loadout = kit(tactical="trophy_system_mp", lethal="frag_grenade_mp")
+    loadout["lethal"] *= 2
+    loadout["wildcards"] = ["danger_close"]
+    equip(m, loadout, owner)
+    pose(m, owner)
+    throw(m, owner, True)
+    sentry, = devices(m, owner, "Trophy")
+    lane = [8., -.60, 7.]
+    m.place(owner, lane)
+    pose(m, hacker, [8., -.60, 1.5])
+    throw(m, hacker, True, **aim(m.player(hacker), sentry["position"]))
+    stolen, = devices(m, hacker, "Trophy")
+    assert not devices(m, owner, "Trophy") and stolen["id"] == sentry["id"]
+    for remaining in (1, 0):
+        throw(m, owner, pitch=-.45)
+        assert not devices(m, owner, "Frag") and m.player(owner)["health"] == 100
+        assert len(devices(m, hacker, "Trophy")) == remaining
+        m.game.save(f"trophy-{remaining}-left", m.state)
+        m.step(.4)
+    m.place(owner, [-34., -.60, 9.5])
+    pose(m, teammate, lane)
+    throw(m, teammate, pitch=-.45)
+    frag, = devices(m, teammate, "Frag")
+    m.game.save("trophy-exhausted", m.state)
+    return {"intercepted": 2, "unblocked_frag": frag["id"]}
+
+
 def test_equipment(game):
     m = Match(game, "tdm")
     a, b = m.a, m.b
@@ -438,12 +532,7 @@ def test_equipment(game):
         checked_item(item)
         m.step(6.)
 
-    equip(m, kit(tactical="willy_pete_mp"))
-    pose(m, a)
-    throw(m, a, True)
-    assert devices(m, a, "Smoke")
-    m.step(12.5)
-    assert not devices(m, a, "Smoke")
+    smoke = smoke_sightline(m)
     checked_item("willy_pete_mp")
 
     equip(m, kit(tactical="tactical_insertion_mp"))
@@ -460,24 +549,50 @@ def test_equipment(game):
     perks = countermeasures(m)
     hack_sensor(m)
 
-    # Steal an enemy trophy, then make it intercept its previous owner's grenade.
-    equip(m, kit(tactical="pda_hack_mp"))
-    equip(m, kit(tactical="trophy_system_mp", lethal="frag_grenade_mp"), b)
-    pose(m, b)
-    throw(m, b, True)
-    sentry, = devices(m, b, "Trophy")
-    m.place(b, [8., -.60, 7.])
-    pose(m, a, [8., -.60, 1.5])
-    throw(m, a, True, **aim(m.player(a), sentry["position"]))
-    assert not devices(m, b, "Trophy") and devices(m, a, "Trophy")
-    throw(m, b, pitch=-.45)
-    assert not devices(m, b, "Frag") and m.player(b)["health"] == 100
+    trophy = hacked_trophy(m)
     checked_item("trophy_system_mp")
     checked_item("pda_hack_mp")
 
     catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     assert set(checked) == {item["id"] for item in catalog["lethal"] + catalog["tactical"]}
-    return {"ticks": m.ticks, "equipment": checked, "countermeasures": perks}
+    return {"ticks": m.ticks, "equipment": checked, "countermeasures": perks,
+            "smoke": smoke, "trophy": trophy}
+
+
+def test_rc_car(game):
+    """Earn and drive an RC-XD, then verify the actual kill and its score attribution."""
+    m = Match(game, "tdm")
+    owner, victim = m.a, m.b
+    game.select_streaks(owner, ["rcbomb", "spyplane", "missile_drone"])
+    equip(m, kit())
+    assert m.stats(owner)["streaks"][0] == "rcbomb" and not m.stats(owner)["ready"][0]
+    for _ in range(5):
+        m.duel(owner, victim)
+    assert m.stats(owner)["ready"][0], m.stats(owner)
+    m.respawn(victim)
+    pose(m, owner, [8., -.60, 8.])
+    pose(m, victim, [8., -.60, 1.5])
+    m.step(3.1)  # A newly spawned player is protected from scorestreak damage.
+    before = m.stats(owner)
+    deaths = m.stats(victim)["deaths"]
+    score = m.rules["scores"][m.team]
+    pilot = command(m, owner, .05, streak=0)
+    start, = devices(m, owner, "Car")
+    assert pilot["status"]["remote"]["prop"] == start["id"] and not m.stats(owner)["ready"][0]
+    command(m, owner, .65, movement=[0., 1.])
+    car, = devices(m, owner, "Car")
+    travel = math.dist(start["position"], car["position"])
+    assert travel > 4. and math.dist(car["position"], m.player(victim)["position"]) < 1.5, car
+    assert m.player(victim)["health"] == 100 and m.player(owner)["health"] == 100
+    game.save("driven", m.state)
+    exited = command(m, owner, 1 / m.hz, fire=True)
+    assert exited["status"]["remote"] is None and not devices(m, owner, "Car"), exited
+    assert exited["health"] == 100 and m.player(victim)["killer"] == owner
+    assert m.player(victim)["health"] == 0 and m.stats(victim)["deaths"] == deaths + 1
+    assert m.rules["scores"][m.team] == score + 1
+    delta = {key: m.stats(owner)[key] - before[key] for key in ("kills", "score", "xp")}
+    assert delta == {"kills": 1, "score": 25, "xp": 100}, delta
+    return {"owner": owner, "victim": victim, "travel_m": travel, "credit": delta}
 
 
 def test_streaks(game):
@@ -578,22 +693,85 @@ def test_bot_sightlines(game):
             "deaths": sorted(deaths), "revived": sorted(revived)}
 
 
+def bot_movers(state, starts):
+    """Measure horizontal travel within a single life, excluding respawn teleports."""
+    for player in state["players"]:
+        slot = player["id"]
+        x, y, z = player["position"]
+        assert all(math.isfinite(v) for v in (x, y, z)), player
+        if not player["health"]:
+            starts.pop(slot, None)
+            continue
+        deaths = state["rules"]["players"][str(slot)]["deaths"]
+        if slot not in starts or starts[slot][0] != deaths:
+            starts[slot] = (deaths, (x, z))
+        elif math.dist(starts[slot][1], (x, z)) > 2.:
+            yield slot
+
+
+def test_bot_domination(game):
+    """No placement or control overrides. Verify capture credit and every flag payout."""
+    state = game.state()
+    rules = state["rules"]
+    assert rules["mode"] == "dom" and rules["phase"] == "Playing"
+    assert len(state["players"]) == 8 and all(p["bot"] for p in state["players"])
+    assert [flag["label"] for flag in rules["objectives"]] == ["A", "B", "C"]
+    assert all(flag["owner"] is None for flag in rules["objectives"])
+    starts = {}
+    moved = set(bot_movers(state, starts))
+    captures, payouts = [], []
+    # Rules advance at 20 Hz. Sample immediately before and after five-second
+    # payouts, since captures on that same tick pay on the following cycle.
+    period = 5 * 20
+    while rules["phase"] == "Playing" and state["tick"] < 120 * game.hz:
+        before = rules
+        owners = [flag["owner"] for flag in before["objectives"]]
+        until = period - before["round_ticks"] % period
+        ticks = min(20, until - 1) if until > 1 else 1
+        state = game.step(ticks * game.hz // 20)
+        rules = state["rules"]
+        moved.update(bot_movers(state, starts))
+        scores = rules["scores"][:2]
+        expected = before["scores"][:2]
+        if until == 1:
+            expected = [score + owners.count(team) for team, score in enumerate(expected)]
+            payouts.append({"tick": state["tick"], "owners": owners, "scores": scores})
+        assert scores == expected, (state["tick"], owners, scores, expected)
+        for old, flag in zip(owners, rules["objectives"]):
+            if flag["owner"] == old:
+                continue
+            credited = [slot for slot, player in rules["players"].items()
+                        if player["team"] == flag["owner"]
+                        and player["captures"] > before["players"][slot]["captures"]]
+            assert credited, (flag, rules["players"])
+            captures.append({"tick": state["tick"], "flag": flag["label"],
+                             "team": flag["owner"], "credited": credited})
+            game.save("capture", state)
+        if until == 1:
+            game.save("bot_progress", {"captures": captures, "payouts": payouts, "moved": sorted(moved)})
+    assert len(moved) >= 6 and {capture["team"] for capture in captures} == {0, 1}, (moved, captures)
+    scores = rules["scores"][:2]
+    assert min(scores) > 0 and max(scores) >= rules["settings"]["score_limit"], scores
+    winner = None if scores[0] == scores[1] else {"Team": scores.index(max(scores))}
+    assert rules["phase"] == "Finished" and rules["winner"] == winner, rules
+    return {"ticks": state["tick"], "movers": sorted(moved), "captures": captures,
+            "payouts": payouts, "winner": winner}
+
+
 def test_bots(game):
     """No placement or scripted inputs. Finish by score with autonomous opponents."""
     start = game.state()
     assert start["rules"]["phase"] == "Playing" and len(start["players"]) == 8
     assert all(player["bot"] for player in start["players"])
-    positions = {p["id"]: p["position"] for p in start["players"]}
-    moved, shot, deaths = set(), set(), Counter()
+    starts = {}
+    moved, shot, deaths = set(bot_movers(start, starts)), set(), Counter()
     revived = set()
     for epoch in range(120):
         state = game.step(2 * game.hz)
         rules = state["rules"]
+        moved.update(bot_movers(state, starts))
         for player in state["players"]:
             key = player["id"]
-            assert all(math.isfinite(x) for x in player["position"])
-            if math.dist(player["position"], positions[key]) > 2.:
-                moved.add(key)
             if player["magazine"] < player["capacity"]:
                 shot.add(key)
             deaths[key] = rules["players"][str(key)]["deaths"]

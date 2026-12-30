@@ -36,8 +36,11 @@ class Game:
     hz = 60
 
     def __init__(self, exe, args, log_dir, *, paused=False, name="game", env=None, asset_root=None,
-                 background=False, graphical_clients=False):
+                 background=False, graphical_clients=False, loading_checks=False):
         self.args = [str(Path(exe).resolve()), *args]
+        self.loading_checks = loading_checks
+        self.asset_root = asset_root
+        self.loading = None
         if graphical_clients and "--join" in args and "--headless" in args:
             self.args.remove("--headless")
         if asset_root is not None:
@@ -60,6 +63,7 @@ class Game:
             self.env["ORIGINS_MP_PAUSE"] = "1"
         if env:
             self.env.update(env)
+        self.music_samples = [] if self.env.get("ORIGINS_MP_MUSIC_DIR") else None
         if background:
             self.env["ORIGINS_MP_BACKGROUND"] = "1"
         else:
@@ -73,7 +77,11 @@ class Game:
                 self.args, env=self.env, cwd=ROOT, stdout=output,
                 stderr=subprocess.STDOUT)
         try:
-            self.wait(lambda s: s["ready"], timeout=180 if "--headless" in self.args else 360)
+            if self.loading_checks:
+                from loading import capture_loading
+                self.loading = capture_loading(self, self.asset_root)
+            else:
+                self.wait(lambda s: s["ready"], timeout=180 if "--headless" in self.args else 360)
         except BaseException as error:
             self.stop()
             if isinstance(error, ConnectionError) and self.process.returncode:
@@ -154,6 +162,13 @@ class Game:
             raise RuntimeError(f"{method} failed {reply['error']}")
         if "result" not in reply:
             raise RuntimeError(f"{method} missing BRP result")
+        result = reply["result"]
+        samples = getattr(self, "music_samples", None)
+        if samples is not None and isinstance(result, dict) and result.get("music"):
+            current = result["music"]
+            if not samples or samples[-1]["music"] != current:
+                samples.append(dict(frame=result["frame"], tick=result["tick"],
+                                    ready=result["ready"], music=current))
         return reply["result"]
 
     def call(self, method, **kwargs):
@@ -263,21 +278,36 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "target/debug/origins.exe")
+    parser.add_argument("--asset-root", type=Path, help="Use the same exported assets when comparing builds")
     parser.add_argument("--log-dir", type=Path, default=ROOT / "target/reports/mp" / time.strftime("%Y%m%d-%H%M%S"))
     suites = ["menu", "maps", "combat", "arsenal", "modes", "network", "zombies",
-              "render", "coop_render", "coop_doors"]
-    parser.add_argument("--suite", nargs="+", choices=suites)
+              "render", "dive", "coop_render", "coop_doors"]
+    visuals = ("hud", "viewmodel", "tracers", "audio_mix", "music", "camo", "contacts", "blade", "an94", "film")
+    goo_suites = ("zombies_goo", "zombies_bench")
+    parser.add_argument("--suite", nargs="+", choices=[*suites, "mantle", *goo_suites, *visuals])
+    parser.add_argument("--loading-checks", action="store_true",
+                        help="Require rendered loading previews to match the map images in the render suite")
+    parser.add_argument("--speed", type=int, default=1, metavar="1..50",
+                        help="Virtual time multiplier for the menu and unpaused map render checks")
     parser.add_argument("--background", action="store_true", help="Hide graphical test windows")
     parser.add_argument("--graphical-clients", action="store_true",
                         help="Render every joining player in network and co-op checks")
+    parser.add_argument("--graphical-local", action="store_true",
+                        help="Run scripted modes, combat and arsenal with a visible local player")
     parser.add_argument("--arena", action="store_true",
                         help="Use a generated test floor for headless multiplayer and survival checks")
     parser.add_argument("--mode", nargs="+", choices=[*SCENARIOS, "modifiers"])
     parser.add_argument("--map", nargs="+")
     parser.add_argument("--stop-on-failure", action="store_true")
     options = parser.parse_args(argv)
+    if not 1 <= options.speed <= 50:
+        parser.error("--speed must be an integer from 1 to 50")
     if options.graphical_clients and options.arena:
         parser.error("--graphical-clients needs exported levels and cannot use --arena")
+    if options.graphical_local and (options.background or options.arena):
+        parser.error("--graphical-local needs visible exported levels")
+    if options.asset_root and (options.arena or not options.asset_root.is_dir()):
+        parser.error("--asset-root requires an exported assets directory and cannot use --arena")
     if not __debug__:
         parser.error("The gameplay checks require Python assertions. Disable -O and PYTHONOPTIMIZE.")
     if not options.exe.is_file():
@@ -285,6 +315,15 @@ def main(argv=None):
     survival_suites = ("zombies", "coop_doors")
     arena_suites = ["combat", "arsenal", "modes", "network", *survival_suites]
     selected = options.suite or (arena_suites if options.arena else suites)
+    if set(goo_suites).intersection(selected):
+        if options.background or options.arena or not options.graphical_clients:
+            parser.error("The co-op Sliquifier check requires two visible --graphical-clients")
+        if options.map and options.map != ["dierise"]:
+            parser.error("The co-op Sliquifier check requires Die Rise")
+    if options.loading_checks and ("render" not in selected or options.background):
+        parser.error("--loading-checks requires a visible render suite")
+    if options.background and set(visuals).intersection(selected):
+        parser.error("Presentation checks require visible windows")
     if options.arena and (options.map or not set(selected).issubset(arena_suites)):
         parser.error(f"--arena supports {', '.join(arena_suites)} without --map")
     # Zone IDs double as report subdirectories. Validate them before
@@ -292,6 +331,12 @@ def main(argv=None):
     zones = [entry["id"] for entry in json.loads((ROOT / "gameplay/multiplayer/maps.json").read_bytes())]
     mp_filter = [name for name in options.map or [] if name in zones]
     survival_filter = [name for name in options.map or [] if name in SURVIVAL_MAPS]
+    if "mantle" in selected:
+        from mantle import LEDGES, validate as test_mantle
+        if options.background:
+            parser.error("The mantle suite requires visible windows")
+        if options.map and (not mp_filter or not set(mp_filter).issubset(LEDGES)):
+            parser.error(f"The mantle suite supports {', '.join(LEDGES)}")
     if options.map:
         if len(mp_filter) + len(survival_filter) != len(options.map):
             parser.error("Unknown map ID")
@@ -300,16 +345,20 @@ def main(argv=None):
         if {"zombies", "coop_render"}.intersection(selected) and not survival_filter:
             parser.error("The survival suites require a Zombies map name")
     options.log_dir.mkdir(parents=True, exist_ok=True)
+    if options.speed != 1:
+        print(f"Requested {options.speed}x for menu and free-running map renders only. "
+              "Fixed-step and network checks are unchanged.", flush=True)
     arena = None
     if options.arena:
         from arena import build_arena
         arena = build_arena(options.log_dir, DEFAULT_MAP, survival=any(s in selected for s in survival_suites))
         print(f"Using synthetic test arena in {arena}", flush=True)
-    start_game = partial(Game, options.exe, asset_root=arena, background=options.background,
+    asset_root = options.asset_root.resolve() if options.asset_root else arena
+    start_game = partial(Game, options.exe, asset_root=asset_root, background=options.background,
                          graphical_clients=options.graphical_clients)
     results = {}
 
-    def check(name, test, *args):
+    def check(name, test, *args, speed=None):
         start = time.monotonic()
         try:
             evidence = test(*args)
@@ -318,6 +367,8 @@ def main(argv=None):
             traceback.print_exc()
             result = {"passed": False, "reason": str(err)}
         result["seconds"] = round(time.monotonic() - start, 2)
+        if speed is not None:
+            result["requested_speed"] = speed
         if arena is not None:
             result["arena"] = arena.name
         results[name] = result
@@ -326,13 +377,36 @@ def main(argv=None):
         if not result["passed"] and options.stop_on_failure:
             sys.exit(1)
 
-    def local(name, args, test, *params, paused=True):
+    def local(name, args, test, *params, paused=True, loading_checks=False, overrides=None):
+        speed = None if paused else options.speed
+        env = None if paused else {"ORIGINS_VALIDATOR_SPEED": str(speed)}
+        if paused and name == "shrp":
+            env = {"ORIGINS_MP_SHARPSHOOTER_SEED": "1480"}
+        if overrides:
+            env = {**(env or {}), **overrides}
+
         def run():
-            with start_game(args, options.log_dir, name=name, paused=paused) as game:
+            with start_game(args, options.log_dir, name=name, paused=paused, env=env,
+                            loading_checks=loading_checks) as game:
+                if speed is not None and speed != 1 and game.last.get("speed") != speed:
+                    raise RuntimeError(f"Requested {speed}x but BRP reported {game.last.get('speed')!r}. "
+                                       "Rebuild with dev-tools to enable acceleration.")
                 result = test(game, *params)
                 game.save("end", game.state())
+                if loading_checks:
+                    loading = game.loading
+                    if loading["status"] != "passed":
+                        raise RuntimeError(f"Loading preview {loading['status']}: {loading['reason']}")
+                    return {"gameplay": result, "loading": loading["comparison"]}
                 return result
-        check(name, run)
+        check(name, run, speed=speed)
+
+    def scripted(zone, mode, bots=5):
+        # Replace the first scripted pawn with the local player. Autonomous
+        # bot checks and dedicated network servers still need all their bots.
+        if options.graphical_local:
+            return ["--mp", "--map", zone, "--mode", mode, "--bots", str(bots - 1)]
+        return dedicated(zone, mode, bots)
 
     for suite in selected:
         if suite == "maps":
@@ -341,30 +415,38 @@ def main(argv=None):
         elif suite == "modes":
             for mode in options.mode or ["modifiers", *SCENARIOS]:
                 if mode == "modifiers":
-                    local(mode, dedicated(DEFAULT_MAP, "tdm", bots=6) + mode_args(mode), test_modifiers)
+                    local(mode, scripted(DEFAULT_MAP, "tdm", bots=6) + mode_args(mode), test_modifiers)
                 else:
-                    local(mode, dedicated(DEFAULT_MAP, mode) + mode_args(mode), test_mode, mode)
+                    local(mode, scripted(DEFAULT_MAP, mode) + mode_args(mode), test_mode, mode)
         elif suite == "combat":
             from combat import (
+                test_bot_domination,
                 test_bot_sightlines,
                 test_bots,
                 test_combat,
                 test_equipment,
+                test_final_assist,
+                test_rc_car,
                 test_scope_reload,
                 test_streaks,
             )
-            local(suite, dedicated(DEFAULT_MAP, "tdm"), test_combat)
-            local("scope_reload", dedicated(DEFAULT_MAP, "tdm", bots=2), test_scope_reload)
-            local("equipment", dedicated(DEFAULT_MAP, "tdm"), test_equipment)
+            local(suite, scripted(DEFAULT_MAP, "tdm"), test_combat)
+            local("final_assist", scripted(DEFAULT_MAP, "tdm", bots=4) + ["--score-limit", "1"], test_final_assist)
+            local("scope_reload", scripted(DEFAULT_MAP, "tdm", bots=2), test_scope_reload)
+            local("equipment", scripted(DEFAULT_MAP, "tdm"), test_equipment)
+            local("rc_car", scripted(DEFAULT_MAP, "tdm", bots=4), test_rc_car)
             local("bot_sightlines", dedicated(DEFAULT_MAP, "tdm", bots=4), test_bot_sightlines)
-            local("streaks", dedicated(DEFAULT_MAP, "tdm")
+            local("streaks", scripted(DEFAULT_MAP, "tdm")
                   + ["--time-limit", "1800", "--score-limit", "500"], test_streaks)
             for name, mode in (("bots", "tdm"), ("bot_tags", "conf")):
                 local(name, dedicated(DEFAULT_MAP, mode, bots=8)
                       + ["--time-limit", "240", "--score-limit", "8"], test_bots)
+            if not options.arena:  # Requires real Domination spawns and navigation.
+                local("bot_domination", dedicated(DEFAULT_MAP, "dom", bots=8)
+                      + ["--time-limit", "120", "--score-limit", "8"], test_bot_domination)
         elif suite == "arsenal":
             from arsenal import validate
-            local(suite, dedicated(DEFAULT_MAP, "tdm")
+            local(suite, scripted(DEFAULT_MAP, "tdm")
                   + ["--time-limit", "3600", "--score-limit", "1000"], validate)
         elif suite == "menu":
             from menu import test_menu
@@ -377,6 +459,12 @@ def main(argv=None):
             for zone in (["origins"] if arena else survival_filter or SURVIVAL_MAPS):
                 label = "survival-arena" if arena else f"survival-{zone}"
                 check(label, test_survival, start_game, options.log_dir, zone)
+        elif suite == "zombies_goo":
+            from zombies_goo import validate
+            check(suite, validate, start_game, options.log_dir)
+        elif suite == "zombies_bench":
+            from zombies_bench import validate
+            check(suite, validate, start_game, options.log_dir)
         elif suite == "coop_render":
             from network import test_coop_render
             for zone in survival_filter or ["origins"]:
@@ -384,6 +472,38 @@ def main(argv=None):
         elif suite == "coop_doors":
             from network import test_coop_doors
             check(suite, test_coop_doors, start_game, options.log_dir)
+        elif suite == "dive":
+            from dive import validate
+            local(suite, ["--mp", "--mode", "tdm", "--map", DEFAULT_MAP, "--bots", "0"], validate)
+        elif suite in visuals:
+            from importlib import import_module
+            validate = import_module(suite).validate
+            args = ["--mp", "--mode", "tdm", "--map", DEFAULT_MAP,
+                    "--bots", "5" if suite == "hud" else "4",
+                    "--score-limit", "300", "--time-limit", "1800"]
+            if suite == "music":
+                from music import silent_library
+                with silent_library() as directory:
+                    for enabled, name in ((True, "music"), (False, "music-missing")):
+                        path = directory if enabled else directory / "missing"
+                        local(name, ["--mp", "--mode", "tdm", "--map", DEFAULT_MAP, "--bots", "4",
+                                     "--score-limit", "10" if enabled else "1", "--time-limit", "120"],
+                              validate, enabled, overrides={"ORIGINS_MP_MUSIC_DIR": str(path)})
+            elif suite == "an94":
+                local(suite, args, validate, overrides={"ORIGINS_RENDERER": "original",
+                                                       "ORIGINS_MP_BRP_NATIVE_WINDOW": "1"})
+            elif suite == "contacts":
+                for mode in ("original", "quality"):
+                    env = {"ORIGINS_RENDERER": mode}
+                    if os.environ.get("ORIGINS_MP_BRP_NATIVE_WINDOW") == "1":
+                        env["ORIGINS_MP_BRP_NATIVE_WINDOW"] = "1"
+                    local(f"contacts-{mode}", args, validate, mode, overrides=env)
+            else:
+                local(suite, args, validate)
+        elif suite == "mantle":
+            for zone in mp_filter or LEDGES:
+                local(f"mantle-{zone}", ["--mp", "--mode", "tdm", "--map", zone, "--bots", "0"],
+                      test_mantle, zone)
         elif suite == "render":
             from menu import test_match_menu
             from modes import test_objective_render
@@ -402,7 +522,8 @@ def main(argv=None):
 
             render_zones = mp_filter or [DEFAULT_MAP, "mp_raid"]
             for zone in render_zones:
-                local(f"render-{zone}", ["--mp", "--map", zone], capture, paused=False)
+                local(f"render-{zone}", ["--mp", "--map", zone], capture, paused=False,
+                      loading_checks=options.loading_checks)
             if DEFAULT_MAP in render_zones:
                 from arsenal_visual import validate as coated_weapon
                 from first_person import validate as first_person

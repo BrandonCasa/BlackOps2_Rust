@@ -12,6 +12,60 @@ from runner import DEFAULT_MAP, Game, main
 
 
 class ArenaTests(unittest.TestCase):
+    def test_graphical_arsenal_replaces_one_scripted_bot_and_stays_visible(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), \
+                patch.dict("os.environ", ORIGINS_MP_BACKGROUND="1"), \
+                patch("runner.subprocess.Popen") as launch, patch.object(Game, "wait"), \
+                patch.object(Game, "state", return_value={}), patch("arsenal.validate", return_value={}):
+            launch.return_value.returncode = 0
+            args = ["--exe", __file__, "--log-dir", tmp, "--suite", "arsenal", "--graphical-local"]
+            self.assertEqual(main(args), 0)
+            argv = launch.call_args.args[0]
+            self.assertIn("--mp", argv)
+            self.assertNotIn("--dedicated", argv)
+            self.assertEqual(argv[argv.index("--bots") + 1], "4")
+            self.assertNotIn("ORIGINS_MP_BACKGROUND", launch.call_args.kwargs["env"])
+            for incompatible in ("--background", "--arena"):
+                with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                    main(args + [incompatible])
+
+    def test_speed_is_explicit_only_for_free_running_local_checks(self):
+        def speed(game):
+            return game.env.get("ORIGINS_VALIDATOR_SPEED")
+
+        def network(start_game, directory):
+            return speed(start_game(["--join", "localhost"], directory))
+
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), \
+                patch.dict("os.environ", ORIGINS_VALIDATOR_SPEED="37"), \
+                patch("runner.subprocess.Popen") as launch, patch.object(Game, "rpc") as rpc, \
+                patch("network.test_network", network), patch("menu.test_menu", speed), patch("dive.validate", speed):
+            launch.return_value.pid = 12
+            launch.return_value.returncode = 0
+            args = ["--exe", __file__, "--log-dir", tmp, "--suite", "menu", "dive", "network"]
+            for factor in (1, 20, 50):
+                rpc.return_value = {"process_id": 12, "ready": True, "speed": float(factor)}
+                self.assertEqual(main(args + (["--speed", str(factor)] if factor != 1 else [])), 0)
+                results = json.loads((Path(tmp) / "results.json").read_bytes())
+                self.assertEqual(results["menu"]["evidence"], str(factor))
+                self.assertEqual(results["menu"]["requested_speed"], factor)
+                self.assertIsNone(results["dive"]["evidence"])
+                self.assertIsNone(results["network"]["evidence"])
+
+    def test_acceleration_must_be_reported_by_the_child(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), redirect_stderr(StringIO()), \
+                patch("runner.subprocess.Popen") as launch, patch.object(Game, "rpc") as rpc, \
+                patch("menu.test_menu") as play:
+            launch.return_value.pid = 12
+            launch.return_value.returncode = 0
+            for actual in (None, 1., 20.):
+                rpc.return_value = {"process_id": 12, "ready": True, "speed": actual}
+                self.assertEqual(main(["--exe", __file__, "--log-dir", tmp, "--suite", "menu",
+                                       "--speed", "50"]), 1)
+                result = json.loads((Path(tmp) / "results.json").read_bytes())["menu"]
+                self.assertIn("Requested 50x", result["reason"])
+                play.assert_not_called()
+
     def test_menu_is_visible_unless_background_is_requested(self):
         with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), \
                 patch.dict("os.environ", ORIGINS_MP_BACKGROUND="1"), \
@@ -75,6 +129,9 @@ class ArenaTests(unittest.TestCase):
     def test_unknown_map_and_mode_fail_before_writing_reports(self):
         for suite, flag, name in [("maps", "--map", "../invalid"),
                                   ("modes", "--mode", "no_such_mode"),
+                                  ("menu", "--speed", "0"),
+                                  ("network", "--speed", "51"),
+                                  ("render", "--speed", "1.5"),
                                   ("zombies", "--map", "mp_raid"),
                                   ("render", "--map", "origins")]:
             with self.subTest(suite=suite), TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
@@ -97,10 +154,86 @@ class ArenaTests(unittest.TestCase):
 
     def test_arena_cannot_stand_in_for_real_map_coverage(self):
         for args in (["--suite", "maps"], ["--suite", "render"], ["--map", DEFAULT_MAP],
-                     ["--graphical-clients"]):
+                     ["--graphical-clients"], ["--suite", "dive"], ["--asset-root", "."]):
             with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
                 main(["--exe", __file__, "--arena", *args])
             self.assertEqual(error.exception.code, 2)
+
+
+class DiveTests(unittest.TestCase):
+    def test_dive_uses_the_visible_graphical_match_and_explicit_asset_root(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), patch("runner.Game") as launch, \
+                patch("dive.validate", return_value={}):
+            self.assertEqual(main(["--exe", __file__, "--log-dir", tmp, "--asset-root", tmp,
+                                   "--suite", "dive"]), 0)
+            self.assertEqual(launch.call_args.args[1], ["--mp", "--mode", "tdm", "--map", DEFAULT_MAP,
+                                                        "--bots", "0"])
+            self.assertEqual(launch.call_args.kwargs["asset_root"], Path(tmp).resolve())
+            self.assertFalse(launch.call_args.kwargs["background"])
+            self.assertTrue(launch.call_args.kwargs["paused"])
+
+    def test_dive_flags_cannot_substitute_for_player_travel(self):
+        from dive import _measure
+
+        start = dict(tick=0, grounded=True, diving=False, prone=False, health=100, feet_y=0.,
+                     position=[0., .9, 4.], sprint_remaining=4., eye_height=1.62)
+        sprint = dict(start, tick=24, sprinting=True, sprint_remaining=3.6, position=[0., .9, 2.])
+        air = [dict(start, tick=24 + i, sprinting=False, diving=True, sliding=False, grounded=False,
+                    feet_y=min(i, 13 - i) * .15, velocity=[0., 4. if i < 6 else -2., -6.],
+                    position=[0., 1.9, 2. - i / 10])
+               for i in range(1, 13)]
+        ground = [dict(start, tick=37 + i, prone=True, diving=i == 0, sliding=i == 0,
+                       recovery=.1 if i == 1 else 0., eye_height=.3, velocity=[0., 0., 0.],
+                       position=[0., .375, .7 - i / 10]) for i in range(3)]
+        self.assertTrue(_measure(start, sprint, air, ground, start, -1)["dive_flags"])
+        for row in air + ground:
+            row["position"][2] = 2.
+        with self.assertRaises(AssertionError):
+            _measure(start, sprint, air, ground, start, -1)
+
+    def test_camera_check_uses_the_rendered_transform_when_available(self):
+        from dive import _view
+
+        game = Mock()
+        game.state.return_value = {"frame": 2, "tick": 14}
+        player = dict(id=0, position=[0., .9, 1.], height=1.8, eye_height=1.62)
+        rig = dict(id=0, sockets={"tag_flash": [0., 1.5, .5]})
+        game.wait.return_value = dict(frame=10, tick=14, paused=True, players=[player], arsenal={"actors": [rig]})
+        self.assertIsNone(_view(game, 0, "old-build")["camera"])
+        player["camera_position"] = [0., 1.6, 5.]
+        with self.assertRaises(AssertionError):
+            _view(game, 0, "frozen-camera")
+
+    def test_clip_choice_alone_cannot_pass_the_rendered_dive(self):
+        from dive import _check_clips
+
+        views, onset = {}, {}
+        for stage, action in (("enter", "dtp_in"), ("air", "dtp_loop"),
+                              ("slide", "dtp_out"), ("stand", "idleAnim")):
+            clip = dict(clip="actual-node", action=action, weight=1., seek=.15)
+            views["out-" + stage] = dict(tick=10, weapon="mp7_mp", hands=[clip])
+            onset[action] = dict(clip, tick=2, seek=.10)
+        _check_clips(views, "out", onset)
+        for stage, change in (("enter", dict(weight=.001)), ("air", dict(seek=.10)),
+                              ("slide", dict(action="idleAnim")), ("stand", dict(action="dtp_out"))):
+            clip = views["out-" + stage]["hands"][0]
+            with self.subTest(stage=stage), patch.dict(clip, change), self.assertRaises(AssertionError):
+                _check_clips(views, "out", onset)
+
+    def test_missing_weapon_pixels_fail_and_restore_the_model_at_the_same_tick(self):
+        from dive import _weapon_pixels
+
+        game = Mock()
+        game.call.return_value = {"frame": 10}
+        view = dict(tick=64, camera=[1., 2., 3.], image="visible.png")
+        state = dict(tick=64, frame=18, paused=True, players=[dict(id=0, camera_position=view["camera"])])
+        game.wait.side_effect = [dict(state, arsenal={"actors": [dict(id=0, visible=meshes)]})
+                                 for meshes in (0, 16)]
+        game.screenshot.return_value = "empty.png"
+        with patch("first_person.changed_fraction", return_value=0.), self.assertRaisesRegex(
+                AssertionError, "hiding the recovered weapon"):
+            _weapon_pixels(game, 0, "empty", view)
+        self.assertEqual([call.kwargs["visible"] for call in game.call.call_args_list], [False, True])
 
 
 class SurvivalJoinTests(unittest.TestCase):
