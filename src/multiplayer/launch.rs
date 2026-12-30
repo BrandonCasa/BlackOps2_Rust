@@ -174,7 +174,7 @@ impl Options {
         let mut headless = false;
         let mut public = false;
         let mut survival = false;
-        let mut menu = false;
+        let mut menu = None;
         let mut multiplayer = false;
         let mut map = None;
         let mut bots = None;
@@ -198,8 +198,12 @@ impl Options {
                     root = Some(asset_directory(&mut args)?);
                     continue;
                 }
-                "--menu" if !session => {
-                    menu = true;
+                "--menu" if !session && menu.is_none() => {
+                    menu = Some(if args.next_if(|arg| arg == "multiplayer").is_some() {
+                        Launch::MultiplayerMenu
+                    } else {
+                        Launch::Menu
+                    });
                     continue;
                 }
                 "--dedicated" => {
@@ -245,7 +249,7 @@ impl Options {
             }
             match_selected = true;
         }
-        if (menu || session) && match_selected {
+        if (menu.is_some() || session) && match_selected {
             return Err("Cannot combine --menu or --session with another launch mode".into());
         }
         if host && connect.is_some() {
@@ -263,7 +267,7 @@ impl Options {
                 root,
                 headless,
                 session,
-                selection: Launch::Menu,
+                selection: menu.unwrap_or(Launch::Menu),
             });
         }
         config.asset_root = root.clone();
@@ -331,6 +335,11 @@ impl Options {
 fn prepare(root: &Path, launch: Launch, headless: bool) -> Result<App, String> {
     let mut config = match launch {
         Launch::Menu => return Ok(menu_app(root, None)),
+        Launch::MultiplayerMenu => {
+            let mut app = menu_app(root, None);
+            app.insert_resource(menu::StartMultiplayer);
+            return Ok(app);
+        }
         Launch::Disconnected(reason) => return Ok(menu_app(root, Some(reason))),
         Launch::Zombies(map) => {
             let id = MapId::parse(&map).ok_or("Unknown Zombies map")?;
@@ -539,6 +548,18 @@ mod tests {
         assert!(legacy(&args("--asset-root here")));
         assert!(!legacy(&args("--map mp_hijacked")));
         assert!(!legacy(&args("--dedicated zombies --map origins")));
+    }
+
+    #[test]
+    fn multiplayer_menu_does_not_launch_a_match() {
+        assert!(matches!(parse("--menu").unwrap().selection, Launch::Menu));
+        assert!(matches!(
+            parse("--menu multiplayer").unwrap().selection,
+            Launch::MultiplayerMenu
+        ));
+        assert!(parse("--menu multiplayer --mp").is_err());
+        assert!(parse("--menu multiplayer --map mp_raid").is_err());
+        assert!(parse("--menu multiplayer --menu").is_err());
     }
 
     #[test]

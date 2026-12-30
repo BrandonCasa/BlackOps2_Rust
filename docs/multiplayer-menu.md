@@ -1,5 +1,7 @@
 # Multiplayer menu
 
+Use `origins.exe --menu multiplayer` to open Multiplayer directly. Press Esc to return to the main menu.
+
 Launch the game without a map argument or use `--menu`. Choose **Multiplayer** to find a LAN match, set up a private match, or edit your classes. Choose **Zombies** to start solo, host, or join a server. The campaign entry opens the separate Steam installation if available.
 
 | Action | Mouse | Keyboard |

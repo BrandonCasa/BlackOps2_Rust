@@ -152,6 +152,7 @@ impl MatchConfig {
 #[derive(Message, Clone, Serialize, Deserialize)]
 pub enum Launch {
     Menu,
+    MultiplayerMenu,
     Disconnected(String),
     Campaign,
     Zombies(String),

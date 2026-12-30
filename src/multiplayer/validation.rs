@@ -80,6 +80,7 @@ fn frame(mut driver: ResMut<Driver>, mut launches: MessageReader<Launch>) {
     for launch in launches.read() {
         driver.launch = Some(match launch {
             Launch::Menu => json!({"type": "menu"}),
+            Launch::MultiplayerMenu => json!({"type": "multiplayer_menu"}),
             Launch::Disconnected(_) => json!({"type": "disconnected"}),
             Launch::Campaign => json!({"type": "campaign"}),
             Launch::Zombies(map) => json!({"type": "zombies", "map": map}),

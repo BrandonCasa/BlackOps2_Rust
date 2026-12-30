@@ -104,6 +104,10 @@ cargo run --locked --features dev-tools -- --mp --map mp_nuketown_2020 --mode td
 ```
 
 Running the standalone game without arguments opens the main menu.
+Use `--menu multiplayer` to open Multiplayer without starting a match.
+After a release build, run `pwsh -File tools/create_shortcuts.ps1` to create
+Windows desktop shortcuts for Multiplayer and the four solo Zombies maps.
+Pass `-Destination` to choose a different folder.
 Use `--map origins` for direct solo Zombies. A private Zombies host runs
 networked survival. The existing solo route retains quest and cinematic systems.
 

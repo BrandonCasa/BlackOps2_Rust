@@ -31,6 +31,9 @@ use std::path::PathBuf;
 pub struct MenuPlugin;
 pub struct MatchUiPlugin;
 
+#[derive(Resource)]
+pub(super) struct StartMultiplayer;
+
 /// Match overlays that yield to the pause menu and scoreboard.
 #[derive(Component)]
 pub(super) struct HudLayer;
@@ -737,6 +740,7 @@ fn setup(
     root: Res<AssetRoot>,
     campaign: Option<Res<CampaignInstalled>>,
     failure: Option<Res<LaunchError>>,
+    multiplayer: Option<Res<StartMultiplayer>>,
     config: Option<Res<MatchConfig>>,
     controls: Res<ControlSettings>,
 ) {
@@ -746,6 +750,9 @@ fn setup(
         campaign.is_some_and(|c| c.0),
         crate::persistence::local_path("multiplayer.json"),
     );
+    if multiplayer.is_some() {
+        menu.open(Page::Multiplayer);
+    }
     if let Some(failure) = failure {
         menu.error = Some(failure.0.clone());
     }
