@@ -15,6 +15,30 @@ fn command(id: u64, op: &str) -> Value {
 }
 
 #[test]
+fn a_reused_port_cannot_receive_another_games_quit_or_input_batch() {
+    let mut world = session();
+    let mut quit = command(1, "quit");
+    let pid = std::process::id();
+    let input =
+        |id| json!({"process_id":pid, "session":1, "id":id, "action":{"op":"input","ticks":1}});
+    for stale in [json!(pid.wrapping_add(1)), json!(null), json!("unknown")] {
+        quit["process_id"] = stale.clone();
+        assert!(remote_command(In(Some(quit.clone())), &mut world).is_err());
+        let mut batch = json!([input(2), input(3)]);
+        batch[1]["process_id"] = stale;
+        assert!(remote_input_batch(In(Some(batch)), &mut world).is_err());
+        let c = world.resource::<Controller>();
+        assert!(c.controls.is_empty() && c.queue.is_empty() && c.receipts.is_empty());
+    }
+    remote_input_batch(In(Some(json!([input(2), input(3)]))), &mut world).unwrap();
+    quit["process_id"] = json!(pid);
+    remote_command(In(Some(quit)), &mut world).unwrap();
+    let c = world.resource::<Controller>();
+    assert_eq!(c.queue.len(), 2);
+    assert_eq!(c.controls.len(), 1);
+}
+
+#[test]
 fn an_invalid_batch_never_queues_a_prefix_and_retries_keep_their_receipts() {
     let mut world = session();
     let input =

@@ -37,12 +37,18 @@ class Client:
     def rpc(self, method: str, params=None, timeout=5):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
         request = urllib.request.Request(self.url, body, {"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                result = json.load(response)
-        except (http.client.IncompleteRead, json.JSONDecodeError, UnicodeDecodeError) as error:
-            # Let command retries and the heartbeat loop handle a lost response.
-            raise OSError("Incomplete validator response") from error
+        # A dropped read must not end an otherwise healthy long campaign.
+        # Retry the read only. Commands have their own same-ID retries below.
+        reads = 2 if method in ("origins/validator/state", "origins/validator/receipt") else 1
+        for attempt in range(reads):
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    result = json.load(response)
+                break
+            except (http.client.IncompleteRead, json.JSONDecodeError, UnicodeDecodeError,
+                    ConnectionResetError, ConnectionAbortedError) as error:
+                if attempt + 1 == reads:
+                    raise OSError(f"Incomplete validator response to {method}: {error}") from error
         if not isinstance(result, dict) or result.get("id") != 1:
             raise ValidationFailure(f"Unexpected validator reply to {method}")
         if "error" in result:
@@ -53,9 +59,12 @@ class Client:
 
     def state(self):
         state = self.rpc("origins/validator/state")
+        pid = state.get("process_id") if isinstance(state, dict) else None
+        if type(pid) is not int or pid <= 0:
+            raise ValidationFailure("Missing or invalid game process ID")
         if self.process_id is None:
-            self.process_id = state["process_id"]
-        elif self.process_id != state["process_id"]:
+            self.process_id = pid
+        elif self.process_id != pid:
             raise ValidationFailure("The BRP endpoint now belongs to a different game process")
         return state
 
@@ -104,6 +113,9 @@ class Client:
         session = self.session
         requests = [{"session": session, "id": self.next_id + index, "action": step, "label": label}
                     for index, step in enumerate(actions)]
+        if self.process_id is not None:
+            for request in requests:
+                request["process_id"] = self.process_id
         self.next_id += len(requests)
         params = requests if batch else requests[0]
         for attempt in range(3):

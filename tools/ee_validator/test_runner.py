@@ -66,3 +66,24 @@ class Runner(unittest.TestCase):
         process.kill.assert_called_once_with()
         self.assertEqual(process.wait.call_count, 2)
         self.assertEqual(summary["exit_code"], -9)
+
+    def test_explicit_quit_requires_a_clean_shutdown_even_with_a_zero_exit_code(self):
+        state = dict(process_id=41, session=1, map="origins", speed=2)
+        with tempfile.TemporaryDirectory() as root, \
+                patch("sys.argv", ["run.py", "--report", str(Path(root) / "run"), "--windowed", "--quit"]), \
+                patch("run.socket.socket"), patch("run.subprocess.check_output", return_value=""), \
+                patch("run.subprocess.Popen") as launch, patch.object(run.Client, "beat_start"), \
+                patch.object(run.Client, "rpc", return_value=state), patch.object(run.Client, "wait", return_value=state), \
+                patch.dict(run.ROUTE, foundation=lambda _: {}), \
+                patch.object(run.Client, "send", side_effect=[{}, ConnectionResetError("quit failed")]) as send:
+            process = launch.return_value
+            process.pid = 41
+            process.poll.side_effect = [None, None, 0]
+            process.returncode = 0
+            self.assertEqual(run.main(), 1)
+            self.assertEqual([call.args[0]["op"] for call in send.call_args_list], ["finish", "quit"])
+            process.terminate.assert_not_called()
+            summary = json.loads((Path(root) / "run/summary.json").read_bytes())
+            self.assertEqual(summary["status"], "failed")
+            self.assertEqual(summary["exit_code"], 0)
+            self.assertIn("quit failed", summary["error"])

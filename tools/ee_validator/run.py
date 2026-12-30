@@ -270,8 +270,6 @@ def main():
             if process.poll() is None:
                 try:
                     state = client.state()
-                    if state["process_id"] != process.pid:
-                        raise ValidationFailure("Lost the owned BRP endpoint")
                     client.session = state["session"]
                     client.send({"op": "quit"}, wait=False, allow_failure=True)
                     process.wait(timeout=15)
@@ -285,8 +283,11 @@ def main():
                             process.kill()
                             process.wait()
             result["exit_code"] = process.returncode
-            if process.returncode and result["status"] == "passed":
-                result.update(status="failed", error=f"Game exited with code {process.returncode}")
+            if result["status"] == "passed":
+                if "shutdown_error" in result:
+                    result.update(status="failed", error=f"Game shutdown failed: {result['shutdown_error']}")
+                elif process.returncode:
+                    result.update(status="failed", error=f"Game exited with code {process.returncode}")
         (report / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         print(json.dumps({"status": result["status"], "report": str(report), "error": result.get("error")}), flush=True)
     return 0 if result["status"] == "passed" else 1

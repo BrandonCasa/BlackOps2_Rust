@@ -8,6 +8,50 @@ from client import Client, ValidationFailure
 
 
 class Transport(unittest.TestCase):
+    def test_lost_state_and_receipt_do_not_reissue_input(self):
+        client = Client()
+        client.process_id = 123
+        client.next_id = 42
+        command = {"session": 0, "id": 42}
+        state = {"process_id": 123, "session": 0,
+                 "control": {"failure": None, "aborted": False, "simulation_seconds": 0}}
+
+        def reply(result):
+            return io.BytesIO(json.dumps({"id": 1, "result": result}).encode())
+
+        with patch("client.urllib.request.urlopen", side_effect=[
+            reply({"phase": "accepted", "request": command}),
+            ConnectionResetError("connection reset"), reply(state),
+            http.client.IncompleteRead(b"{", 15), reply({"phase": "executed", "request": command}),
+        ]) as send:
+            receipt = client.input()
+        self.assertEqual(receipt["phase"], "executed")
+        calls = [json.loads(call.args[0].data) for call in send.call_args_list]
+        self.assertEqual([call["method"].split("/")[-1] for call in calls],
+                         ["command", "state", "state", "receipt", "receipt"])
+        self.assertEqual(calls[0]["params"]["process_id"], 123)
+        self.assertEqual(calls[-1]["params"], command)
+
+    def test_incomplete_reads_stop_after_one_retry_and_recheck_ownership(self):
+        client = Client()
+        client.process_id = 123
+        with patch("client.urllib.request.urlopen", side_effect=ConnectionResetError) as send:
+            with self.assertRaises(OSError):
+                client.state()
+        self.assertEqual(send.call_count, 2)
+        with patch("client.urllib.request.urlopen", side_effect=[
+            io.BytesIO(b'{"id":'), io.BytesIO(b'{"id":1,"result":{"process_id":321}}'),
+        ]):
+            with self.assertRaisesRegex(ValidationFailure, "different game process"):
+                client.state()
+        self.assertEqual(client.process_id, 123)
+
+    def test_missing_process_id_never_opens_an_unowned_session(self):
+        for state in (None, {}, {"process_id": None}, {"process_id": True}, {"process_id": 0}):
+            with self.subTest(state=state), patch.object(Client, "rpc", return_value=state):
+                with self.assertRaisesRegex(ValidationFailure, "process ID"):
+                    Client().state()
+
     def test_truncated_reply_retries_the_same_command(self):
         client = Client()
         client.next_id = 43
@@ -29,6 +73,7 @@ class Transport(unittest.TestCase):
 
     def test_bad_json_retries_preserve_the_entire_batch(self):
         client = Client()
+        client.process_id = 123
         actions = [{"op": "input", "ticks": n} for n in (1, 2)]
         calls = []
 
@@ -43,6 +88,7 @@ class Transport(unittest.TestCase):
             receipt = client.send(actions, wait=False)
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0], calls[1])
+        self.assertEqual([r["process_id"] for r in calls[0]["params"]], [123, 123])
         self.assertEqual(receipt["request"]["id"], client.next_id - 1)
 
     def test_mismatched_transport_and_batch_receipts_are_never_accepted(self):

@@ -17,3 +17,4 @@ class Control(unittest.TestCase):
             runpy.run_path(str(Path(__file__).with_name("control.py")))
         self.assertEqual(calls.call_count, 2)
         self.assertEqual(calls.call_args.args[1]["action"], {"op": "quit"})
+        self.assertEqual(calls.call_args.args[1]["process_id"], 123)

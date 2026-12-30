@@ -358,9 +358,18 @@ fn remote_heartbeat(In(params): In<Option<Value>>, world: &mut World) -> BrpResu
     world.resource_mut::<Controller>().heartbeat = Instant::now();
     Ok(json!({"session":current}))
 }
+fn decode_request(mut params: Value) -> Result<Request, BrpError> {
+    // A new process can reuse the BRP port and start at the same session number.
+    if let Some(pid) = params.as_object_mut().and_then(|p| p.remove("process_id"))
+        && pid.as_u64() != Some(u64::from(std::process::id()))
+    {
+        return Err(error("Command belongs to a different game process"));
+    }
+    serde_json::from_value(params).map_err(|e| error(e.to_string()))
+}
+
 fn remote_command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let request: Request = serde_json::from_value(params.ok_or_else(|| error("Missing command"))?)
-        .map_err(|e| error(e.to_string()))?;
+    let request = decode_request(params.ok_or_else(|| error("Missing command"))?)?;
     validate_request(world, &request).map_err(error)?;
     Ok(world.resource_mut::<Controller>().accept(request))
 }
@@ -395,20 +404,23 @@ impl Controller {
 }
 
 fn remote_input_batch(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
-    let requests: Vec<Request> =
-        serde_json::from_value(params.ok_or_else(|| error("Missing inputs"))?)
-            .map_err(|e| error(e.to_string()))?;
-    if !(1..=64).contains(&requests.len()) {
+    let Some(Value::Array(inputs)) = params else {
+        return Err(error("Expected an array of inputs"));
+    };
+    if !(1..=64).contains(&inputs.len()) {
         return Err(error("Input batch must contain 1..64 commands"));
     }
+    let mut requests = Vec::with_capacity(inputs.len());
     let mut ids = BTreeSet::new();
-    for request in &requests {
+    for input in inputs {
+        let request = decode_request(input)?;
         if !matches!(request.action, Command::Input { .. }) || !ids.insert(request.id) {
             return Err(error(
                 "Input batches require distinct IDs and ordinary input commands",
             ));
         }
-        validate_request(world, request).map_err(error)?;
+        validate_request(world, &request).map_err(error)?;
+        requests.push(request);
     }
     // Commit only after all inputs pass, with no second validation pass.
     let mut controller = world.resource_mut::<Controller>();
