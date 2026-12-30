@@ -68,15 +68,17 @@ pub(super) fn schedule_element(
 ) {
     let state = &mut emitter.schedules[index];
     let now = emitter.elapsed_ms;
-    if element.kind == 5 {
-        let Some(trail) = &element.trail else { return };
+    if element.kind == 5 || element.sprite_spacing.is_some() {
+        let Some(split_distance) = element.split_distance() else {
+            return;
+        };
         if let Some(previous) = emitter.previous {
             let distance = previous.translation.distance(current.translation);
             state.trail_births(
                 now,
                 delta_ms,
                 distance,
-                trail.split_distance * 0.0254,
+                split_distance * 0.0254,
                 final_frame,
                 births,
             );

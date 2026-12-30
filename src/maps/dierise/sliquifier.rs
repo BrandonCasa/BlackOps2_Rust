@@ -7,6 +7,7 @@ use crate::{
     gameplay::Zombie,
     life::{LifeState, Vitality},
     movement::platforms::MovingPlatform,
+    native_fx::sliquifier as fx,
     origins::{DamageCategory, WeaponId},
     projectiles::ProjectileImpact,
     weapons::HitRegion,
@@ -20,7 +21,7 @@ impl bevy::app::Plugin for Plugin {
         app.init_resource::<Goo>()
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                crate::session::reset::<Goo>.in_set(SessionSetup::Prepare),
+                (crate::session::reset::<Goo>, fx::bind).in_set(SessionSetup::Prepare),
             )
             .add_systems(
                 FixedUpdate,
@@ -70,6 +71,7 @@ struct Burst {
 }
 struct Marked {
     target: Entity,
+    sizzle: Entity,
     chain: Chain,
     time: f32,
 }
@@ -180,11 +182,7 @@ fn burst(
             wounds.disintegrate();
         }
         sound(&mut commands, "wpn_slipgun_zombie_explode", point);
-        crate::native_fx::emit(
-            &mut commands,
-            "weapon/liquifier/fx_liquifier_goo_explo",
-            Transform::from_translation(point + Vec3::Y * 34. * INCH),
-        );
+        fx::burst(&mut commands, point);
     }
 }
 
@@ -197,6 +195,8 @@ fn propagate(
     spatial: SpatialQuery,
     floors: Floors,
     actors: Query<(Entity, &Transform, &Vitality), With<Zombie>>,
+    children: Query<&Children>,
+    rigs: Query<&crate::enemies::ActorRig>,
     mut damage: ResMut<DamageQueue>,
 ) {
     if goo.bursts.is_empty() && goo.marked.is_empty() {
@@ -212,13 +212,16 @@ fn propagate(
     } = &mut *goo;
     marked.retain_mut(|m| {
         let Ok((_, pose, vitality)) = actors.get(m.target) else {
+            crate::native_fx::stop(&mut commands, m.sizzle);
             return false;
         };
         if vitality.state() != LifeState::ActorAlive || m.time < 0. {
+            crate::native_fx::stop(&mut commands, m.sizzle);
             return false;
         }
         m.time -= dt;
         if m.time <= 0. {
+            crate::native_fx::stop(&mut commands, m.sizzle);
             m.time = -1.;
             damage.0.push(Impact {
                 attacker: m.chain.owner,
@@ -279,20 +282,22 @@ fn propagate(
                 continue;
             }
             wait += motion::wait(0.75 + 0.75 * session.fraction());
+            let joint = children.get(entity).ok().and_then(|children| {
+                children.iter().find_map(|child| {
+                    let rig = rigs.get(child).ok()?;
+                    rig.socket(entity, "j_spinelower")
+                        .or_else(|| rig.socket(entity, "j_spineupper"))
+                })
+            });
             marked.push(Marked {
                 target: entity,
+                sizzle: fx::sizzle(&mut commands, entity, joint),
                 chain: Chain {
                     depth: b.chain.depth + 1,
                     ..b.chain
                 },
                 time: wait,
             });
-            crate::native_fx::attach(
-                &mut commands,
-                "weapon/liquifier/fx_liquifier_goo_sizzle",
-                entity,
-                Transform::from_xyz(0., 61. * INCH, 0.),
-            );
         }
         false
     });
@@ -372,10 +377,10 @@ fn slick(
     });
     for (pose, player, mut terrain) in &mut players {
         let feet = pose.translation - Vec3::Y * player.height * 0.5;
-        let slick = goo.spots.iter().any(|s| s.touches(feet));
-        if terrain.slick != slick {
-            terrain.slick = slick;
-            if slick && player.grounded {
+        let on_goo = goo.spots.iter().any(|s| s.touches(feet));
+        if terrain.goo_contact != on_goo {
+            terrain.goo_contact = on_goo;
+            if on_goo && player.grounded {
                 sound(&mut commands, "fly_zmb_goo_step", feet);
             }
         }
@@ -406,11 +411,12 @@ fn slick(
 }
 
 #[cfg(feature = "dev-tools")]
-pub(super) fn inspect(world: &World, result: &mut serde_json::Value) {
+pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if let Some(goo) = world.get_resource::<Goo>() {
         result["sliquifier"] = serde_json::json!({"pools":goo.spots.iter().map(|s|s.origin.to_array()).collect::<Vec<_>>(),
             "kills":goo.kills,"chained":goo.chained,"marked":goo.marked.len(),
             "best_shot":goo.best_shot,"pending_bursts":goo.bursts.len()});
+        result["sliquifier"]["flight"] = fx::flight(world);
     }
 }
 
@@ -517,6 +523,7 @@ mod tests {
         let first = goo.bursts[0].chain;
         goo.marked.push(Marked {
             target,
+            sizzle: Entity::PLACEHOLDER,
             chain: Chain { depth: 1, ..first },
             time: -1.,
         });

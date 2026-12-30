@@ -245,7 +245,7 @@ pub fn step_player(
             downed: false,
             launch_dive,
             jump_started,
-            slick: false,
+            traction: physics::Traction::Normal,
             step_height,
             ground_normal,
         },

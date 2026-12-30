@@ -4,6 +4,7 @@ use crate::{
     gameplay::{GameStep, SessionEntity},
     input::GameInput,
     life::{PlayerLethalPolicy, Vitality},
+    movement::physics::Traction,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -520,7 +521,14 @@ pub(crate) fn move_player(
     if terrain.cushioned {
         surface_flags |= 1;
     }
-    let slick = terrain.slick || surface_flags & 2 != 0;
+    let traction = if terrain.goo_contact {
+        Traction::Goo
+    } else if terrain.slick || surface_flags & 2 != 0 {
+        Traction::Slick
+    } else {
+        Traction::Normal
+    };
+    let slick = traction != Traction::Normal;
     let feet = transform.translation - Vec3::Y * player.height * 0.5;
     if mobility.airborne && player.grounded && !launch_dive {
         let landing = mobility.land(
@@ -686,7 +694,7 @@ pub(crate) fn move_player(
             downed,
             launch_dive,
             jump_started,
-            slick,
+            traction,
             step_height,
             ground_normal,
         },
@@ -714,7 +722,7 @@ pub(crate) struct MotionStep {
     pub downed: bool,
     pub launch_dive: bool,
     pub jump_started: bool,
-    pub slick: bool,
+    pub traction: Traction,
     pub step_height: f32,
     pub ground_normal: Option<Vec3>,
 }
@@ -742,7 +750,7 @@ pub(crate) fn advance_motion(
         downed,
         launch_dive,
         jump_started,
-        slick,
+        traction,
         step_height,
         ground_normal,
     } = step;
@@ -779,7 +787,11 @@ pub(crate) fn advance_motion(
             let fraction = 1. - remaining / m.dive_slide;
             let retained = (friction_speed
                 - friction_speed.max(tuning.physics.stop_speed)
-                    * if slick { 1.5 } else { tuning.physics.friction }
+                    * if traction != Traction::Normal {
+                        1.5
+                    } else {
+                        tuning.physics.friction
+                    }
                     * fraction
                     * dt)
                 .max(0.)
@@ -811,22 +823,31 @@ pub(crate) fn advance_motion(
                 if motion_grounded || downed {
                     speed
                 } else {
-                    tuning.walk_speed * speed_scale * if player.prone || ads { 0.4 } else { 1. }
+                    tuning.walk_speed
+                        * speed_scale
+                        * if player.prone || ads { ADS_PACE } else { 1. }
                 },
                 sprinting && motion_grounded,
                 motion_grounded,
             )
         };
-        player.velocity = tuning.physics.velocity(
-            player.velocity,
-            desired,
-            ground_normal.filter(|_| motion_grounded),
-            player.prone || downed,
-            player.crouched,
-            slick,
-            mobility.landing_recovery > 0.,
-            dt,
-        );
+        let floor = ground_normal.filter(|_| motion_grounded);
+        player.velocity = if let (Traction::Goo, Some(normal)) = (traction, floor) {
+            tuning
+                .physics
+                .goo_velocity(player.velocity, desired, normal, tuning.gravity, dt)
+        } else {
+            tuning.physics.velocity(
+                player.velocity,
+                desired,
+                floor,
+                player.prone || downed,
+                player.crouched,
+                traction == Traction::Slick,
+                mobility.landing_recovery > 0.,
+                dt,
+            )
+        };
     }
     if motion_grounded && let Some(normal) = ground_normal {
         if mobility.dive.is_some() {
@@ -839,7 +860,8 @@ pub(crate) fn advance_motion(
     if launch_dive || jump_started {
         player.grounded = false;
     }
-    let gravity_step = if !player.grounded || mobility.dive.is_some() || slick {
+    let gravity_step = if !player.grounded || mobility.dive.is_some() || traction == Traction::Slick
+    {
         tuning.gravity * dt
     } else {
         0.

@@ -10,6 +10,7 @@ mod material;
 mod schedule;
 use schedule::schedule_element;
 pub(crate) mod shooting;
+pub(crate) mod sliquifier;
 mod visuals;
 use crate::rendering::native_effect::{
     EffectSource, NativeCloudObject, NativeEffectDraw, NativeEffectGeometry, NativeEffectMaterial,
@@ -161,9 +162,20 @@ struct Element {
     lighting_fraction: i8,
     alpha_fade_ms: u16,
     trail: Option<Trail>,
+    #[serde(skip)]
+    sprite_spacing: Option<f32>,
     cloud_density: Option<Range>,
 }
 impl Element {
+    // A moving emitter can leave individual sprites along the same path as a ribbon.
+    fn split_distance(&self) -> Option<f32> {
+        if self.kind == 5 {
+            self.trail.as_ref().map(|t| t.split_distance)
+        } else {
+            self.sprite_spacing
+        }
+    }
+
     // The fluorescent tubes start at the negative end of their local Y axis.
     // A centered quad already extends one half-length in either direction.
     fn tube_starts_at_end(&self) -> bool {
@@ -823,7 +835,7 @@ fn spawn(
                 };
                 let r = channel(&catalog, particle_seed, 17);
                 let mut pose = parent;
-                if e.kind == 5
+                if e.split_distance().is_some()
                     && let Some(previous) = emitter.previous
                 {
                     let phase = ((born - (emitter.elapsed_ms - delta_ms))

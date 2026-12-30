@@ -4,6 +4,15 @@ use bevy::prelude::*;
 #[derive(Component, Clone, Copy, Default)]
 pub struct SurfaceFlags(pub u32);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Traction {
+    Normal,
+    Slick,
+    Goo,
+}
+
+const SLIDE_SPEED_LIMIT: f32 = 500. * crate::assets::SOURCE_UNIT_METERS;
+
 pub fn fall_percent(
     height: f32,
     diving: bool,
@@ -164,9 +173,28 @@ impl PhysicsTuning {
             let wish_speed = 4000. * 0.0254;
             let addition = (wish_speed - velocity.dot(direction)).max(0.);
             velocity += direction * addition.min(2. * wish_speed * dt);
-            velocity = velocity.clamp_length_max(500. * crate::assets::SOURCE_UNIT_METERS);
+            velocity = velocity.clamp_length_max(SLIDE_SPEED_LIMIT);
         }
         velocity
+    }
+
+    pub(crate) fn goo_velocity(
+        &self,
+        velocity: Vec3,
+        wish: Vec3,
+        normal: Vec3,
+        gravity: f32,
+        dt: f32,
+    ) -> Vec3 {
+        // Keep the entry momentum when the stick is released. Air control
+        // gives limited steering until the player's feet reach dry ground.
+        // Project gravity onto the floor so a tiny slope cannot launch a
+        // player at the full speed of a slide chute.
+        let glide = (velocity - Vec3::Y * gravity * dt).reject_from_normalized(normal);
+        let target = wish.reject_from_normalized(normal);
+        glide
+            .move_towards(target, self.air_acceleration * target.length() * dt)
+            .clamp_length_max(SLIDE_SPEED_LIMIT)
     }
 
     pub fn slide_config(&self) -> MoveAndSlideConfig {
@@ -185,6 +213,54 @@ impl PhysicsTuning {
                 + self.step_speed_min
         }
     }
+}
+
+#[test]
+fn goo_preserves_entry_speed_limits_steering_and_releases_to_normal_grip() {
+    let tuning = PhysicsTuning::default();
+    let dt = 1. / 60.;
+    let gravity = 20.32;
+    let forward = Vec3::NEG_Z * 4.826;
+    let turn = Vec3::X * 3.8608;
+    let mut dry = forward;
+    let mut glide = forward;
+    for _ in 0..12 {
+        glide = tuning.goo_velocity(glide, Vec3::ZERO, Vec3::Y, gravity, dt);
+        dry = tuning.velocity(
+            dry,
+            Vec3::ZERO,
+            Some(Vec3::Y),
+            false,
+            false,
+            false,
+            false,
+            dt,
+        );
+    }
+    assert!(glide.abs_diff_eq(forward, 1e-5));
+    assert!(dry.length() < 0.35 * glide.length());
+    for _ in 0..12 {
+        glide = tuning.goo_velocity(glide, turn, Vec3::Y, gravity, dt);
+    }
+    assert!(glide.x > 0. && glide.x < 1. && glide.z < -4.);
+    for _ in 0..30 {
+        glide = tuning.velocity(glide, turn, Some(Vec3::Y), false, false, false, false, dt);
+    }
+    assert!(glide.abs_diff_eq(turn, 0.25));
+}
+
+#[test]
+fn goo_uses_the_actual_floor_slope_and_does_not_launch_an_idle_player() {
+    let tuning = PhysicsTuning::default();
+    let slide =
+        |normal, velocity| tuning.goo_velocity(velocity, Vec3::ZERO, normal, 20.32, 1. / 60.);
+    assert_eq!(slide(Vec3::Y, Vec3::ZERO), Vec3::ZERO);
+    let slight = slide(Vec3::new(0.00001, 1., 0.).normalize(), Vec3::ZERO);
+    assert!(slight.length() < 1e-5);
+    let slope = Vec3::new(0.6, 0.8, 0.);
+    let downhill = slide(slope, Vec3::ZERO);
+    assert!(downhill.x > 0. && downhill.y < 0. && downhill.dot(slope).abs() < 1e-5);
+    assert!((slide(slope, downhill * 100.).length() - SLIDE_SPEED_LIMIT).abs() < 1e-5);
 }
 
 #[test]

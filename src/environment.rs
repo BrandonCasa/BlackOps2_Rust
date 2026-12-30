@@ -128,6 +128,7 @@ pub struct Footstep {
 pub struct TerrainMotion {
     pub muddy: bool,
     pub slick: bool,
+    pub goo_contact: bool,
     pub cushioned: bool,
     pub(crate) slide_sound: Option<Entity>,
     pub step_up: f32,
@@ -139,6 +140,7 @@ impl Default for TerrainMotion {
         Self {
             muddy: false,
             slick: false,
+            goo_contact: false,
             cushioned: false,
             slide_sound: None,
             step_up: 0.,
