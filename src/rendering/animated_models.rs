@@ -5,7 +5,7 @@ use bevy::{
         primitives::Aabb,
         visibility::{NoFrustumCulling, RenderLayers},
     },
-    ecs::{lifecycle::HookContext, query::QueryFilter, world::DeferredWorld},
+    ecs::query::QueryFilter,
     mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
     render::{RenderApp, extract_component::ExtractComponent, sync_world::RenderEntity},
@@ -256,14 +256,7 @@ impl AsAssetId for AnimatedModelInstance {
 #[derive(Component)]
 struct NativeMeshOwner(Entity);
 
-fn remember_mesh_owner(mut world: DeferredWorld, context: HookContext) {
-    let owner = context.entity;
-    let mesh = world.get::<NativeBoneBinding>(owner).unwrap().mesh;
-    world.commands().entity(mesh).insert(NativeMeshOwner(owner));
-}
-
 #[derive(Component)]
-#[component(on_insert = remember_mesh_owner)]
 struct NativeBoneBinding {
     mesh: Entity,
     joints: Vec<Entity>,
@@ -274,6 +267,34 @@ struct NativeBoneBinding {
 
 #[derive(Component, Default)]
 pub(crate) struct NativeSkinPalette(pub Vec<Mat4>);
+
+// Equipping a different weapon can retire the old scene between selecting
+// its bones and applying deferred commands. Commit both halves of the binding
+// together, only while the same model and mesh are still alive.
+fn bind_if_current(
+    commands: &mut Commands,
+    owner: Entity,
+    model: AssetId<AnimatedModel>,
+    binding: NativeBoneBinding,
+    palette: NativeSkinPalette,
+) {
+    commands.queue(move |world: &mut World| {
+        let mesh = binding.mesh;
+        if world
+            .get::<AnimatedModelInstance>(owner)
+            .is_none_or(|current| current.model.id() != model)
+            || world.get_entity(mesh).is_err()
+            || binding
+                .joints
+                .iter()
+                .any(|joint| !world.entities().contains(*joint))
+        {
+            return;
+        }
+        world.entity_mut(owner).insert((binding, palette));
+        world.entity_mut(mesh).insert(NativeMeshOwner(owner));
+    });
+}
 
 fn select_lods(
     cameras: Query<(&Camera, &GlobalTransform), With<super::GameCamera>>,
@@ -392,7 +413,10 @@ fn bind_native_bones<F: QueryFilter>(
                     .find(|&e| meshes.contains(e))
                     .expect("native model instance must retain its Bevy mesh")
             };
-            commands.entity(entity).insert((
+            bind_if_current(
+                &mut commands,
+                entity,
+                instance.model.id(),
                 NativeBoneBinding {
                     mesh,
                     joints: Vec::new(),
@@ -404,7 +428,7 @@ fn bind_native_bones<F: QueryFilter>(
                     ),
                 },
                 NativeSkinPalette(vec![Mat4::IDENTITY; model.definition.bone_names.len()]),
-            ));
+            );
             continue;
         };
         let Some(bind) = inverse_bindposes.get(&skin.inverse_bindposes) else {
@@ -427,7 +451,10 @@ fn bind_native_bones<F: QueryFilter>(
                 "native blend indices must use the scene's bone order"
             );
         }
-        commands.entity(entity).insert((
+        bind_if_current(
+            &mut commands,
+            entity,
+            instance.model.id(),
             NativeBoneBinding {
                 mesh,
                 joints: skin.joints.clone(),
@@ -442,7 +469,7 @@ fn bind_native_bones<F: QueryFilter>(
                 ),
             },
             NativeSkinPalette(vec![Mat4::IDENTITY; skin.joints.len()]),
-        ));
+        );
     }
 }
 
@@ -973,6 +1000,46 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
 }
 
 #[test]
+fn replacing_a_weapon_during_binding_never_leaves_an_orphaned_mesh_or_palette() {
+    for removed in 0..4 {
+        let mut world = World::new();
+        let model = Handle::<AnimatedModel>::default();
+        let id = model.id();
+        let owner = world
+            .spawn(AnimatedModelInstance {
+                model,
+                lod: Some(0),
+            })
+            .id();
+        let mesh = world.spawn_empty().id();
+        let joint = world.spawn_empty().id();
+        let mut commands = world.commands();
+        if removed < 3 {
+            commands.entity([owner, mesh, joint][removed]).despawn();
+        } else {
+            commands.entity(owner).remove::<AnimatedModelInstance>();
+        }
+        bind_if_current(
+            &mut commands,
+            owner,
+            id,
+            NativeBoneBinding {
+                mesh,
+                joints: vec![joint],
+                inverse_bindposes: default(),
+                bounds_meshes: vec![mesh],
+                bounds: Aabb::default(),
+            },
+            NativeSkinPalette(vec![Mat4::IDENTITY]),
+        );
+        world.flush();
+        assert!(world.get::<NativeBoneBinding>(owner).is_none());
+        assert!(world.get::<NativeSkinPalette>(owner).is_none());
+        assert!(world.get::<NativeMeshOwner>(mesh).is_none());
+    }
+}
+
+#[test]
 fn rigid_scene_models_retain_their_authored_mesh_and_identity_palette() {
     use bevy::ecs::system::RunSystemOnce;
     let mut world = World::new();
@@ -1009,6 +1076,7 @@ fn rigid_scene_models_retain_their_authored_mesh_and_identity_palette() {
     let mesh = world.spawn((ChildOf(root), Mesh3d::default())).id();
     world.run_system_once(bind_native_bones::<()>).unwrap();
     assert_eq!(world.get::<NativeBoneBinding>(root).unwrap().mesh, mesh);
+    assert_eq!(world.get::<NativeMeshOwner>(mesh).unwrap().0, root);
     assert_eq!(
         world.get::<NativeSkinPalette>(root).unwrap().0,
         [Mat4::IDENTITY]
