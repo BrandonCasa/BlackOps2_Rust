@@ -68,6 +68,7 @@ pub struct ElementalField {
     pub category: DamageCategory,
     pub remaining: f32,
     pub radius: f32,
+    pub(crate) loop_voice: Option<Entity>,
     pulse: f32,
     delay: Option<f32>,
     tier: u32,
@@ -104,13 +105,19 @@ impl Plugin for StaffFieldsPlugin {
 
 fn retire(
     removed: On<Remove<ElementalField>>,
+    mut commands: Commands,
     fields: Query<&ElementalField>,
     mut actors: Query<&mut Wounds>,
 ) {
-    if !matches!(
-        fields.get(removed.entity).unwrap().category,
-        DamageCategory::Wind
-    ) {
+    let field = fields.get(removed.entity).unwrap();
+    if matches!(field.category, DamageCategory::Fire)
+        && let Some(sound) = field.loop_voice
+    {
+        // The grenade loop has zero release time. Cancel its request even
+        // when the field was cleared before the mixer accepted this voice.
+        commands.entity(sound).try_despawn();
+    }
+    if !matches!(field.category, DamageCategory::Wind) {
         return;
     }
     for mut wounds in &mut actors {
@@ -168,6 +175,7 @@ fn create(
         tier,
         endpoint,
         targets: BTreeMap::new(),
+        loop_voice: None,
     };
     commands.queue(move |world: &mut World| {
         if !matches!(category, DamageCategory::Fire)
@@ -530,7 +538,7 @@ impl ElementalField {
     }
 
     fn start(
-        &self,
+        &mut self,
         commands: &mut Commands,
         query: &SpatialQuery,
         entity: Entity,
@@ -552,7 +560,14 @@ impl ElementalField {
             ),
             _ => unreachable!(),
         };
-        audio::emit_loop(commands, sound, SoundSource::attached(entity));
+        if self.loop_voice.is_some() {
+            return;
+        }
+        self.loop_voice = Some(audio::emit_loop(
+            commands,
+            sound,
+            SoundSource::attached(entity),
+        ));
         if matches!(self.category, DamageCategory::Ice) {
             audio::emit(
                 commands,
@@ -579,4 +594,63 @@ impl ElementalField {
             crate::native_fx::follow(commands, effect, entity, center);
         }
     }
+}
+
+#[test]
+fn overlapping_charged_fire_fields_release_their_own_loops_on_expiry_and_removal() {
+    use crate::{audio::SoundRequest, test_support};
+    let mut app = test_support::fixed_physics_app();
+    let world = app.world_mut();
+    world.init_resource::<DamageQueue>();
+    world.init_resource::<crate::gameplay::Session>();
+    world.init_resource::<crate::powerups::PowerupEffects>();
+    world.insert_resource(test_support::armed_game());
+    world.add_observer(retire);
+    let owner = world.spawn_empty().id();
+    let gun = test_support::weapon("weapon.staff_fire_upgraded3_zm");
+    let discharge = |world: &mut World, point: Vec3| {
+        spawn(&mut world.commands(), owner, gun, point);
+        world.flush();
+        world
+            .query::<(Entity, &Transform, &ElementalField)>()
+            .iter(world)
+            .find(|(_, pose, _)| pose.translation == point)
+            .unwrap()
+            .0
+    };
+    let step = |world: &mut World| {
+        world
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(std::time::Duration::from_millis(100));
+        world.run_system_cached(tick).unwrap();
+    };
+    let first = discharge(world, Vec3::ZERO);
+    step(world);
+    let voice = world
+        .get::<ElementalField>(first)
+        .unwrap()
+        .loop_voice
+        .unwrap();
+    world.entity_mut(voice).remove::<SoundRequest>();
+    let second = discharge(world, Vec3::X);
+    step(world);
+    let other = world
+        .get::<ElementalField>(second)
+        .unwrap()
+        .loop_voice
+        .unwrap();
+    assert_ne!(voice, other);
+    assert_eq!(world.query::<&SoundRequest>().iter(world).count(), 1);
+    for _ in 0..47 {
+        step(world);
+    }
+    assert!(world.get_entity(voice).is_ok());
+    assert!(world.get_entity(other).is_ok());
+    step(world);
+    assert!(world.get_entity(first).is_err() && world.get_entity(voice).is_err());
+    assert!(world.get_entity(second).is_ok() && world.get_entity(other).is_ok());
+    world.despawn(second);
+    world.flush();
+    assert!(world.get_entity(other).is_err());
+    assert_eq!(world.query::<&SoundRequest>().iter(world).count(), 0);
 }

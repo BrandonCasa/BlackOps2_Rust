@@ -1378,7 +1378,7 @@ fn fire(
         {
             commands
                 .entity(death.0.impact.target)
-                .insert(Visibility::Hidden);
+                .insert((Visibility::Hidden, crate::native_fx::combat::FireSacrifice));
             let mut appearance = crate::combat_effects::Wounds::default();
             appearance.crawler = wounds.crawler;
             appearance.headless = wounds.headless;

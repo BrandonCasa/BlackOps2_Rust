@@ -39,21 +39,23 @@ pub(crate) fn inspect(world: &mut World) -> Value {
             json!({
                 "id":entity.to_bits(), "owner":field.owner.to_bits(), "weapon":field.weapon.0,
                 "position":pose.translation.to_array(), "remaining":field.remaining,
+                "loop_voice":field.loop_voice.map(Entity::to_bits),
             })
         })
         .collect();
     let mut emitters = BTreeMap::new();
-    for (id, emitter, parent, source, stopped) in world
+    for (id, emitter, parent, source, stopped, ash) in world
         .query::<(
             Entity,
             &Emitter,
             Option<&ChildOf>,
             Option<&AttachedSource>,
             Has<Stopped>,
+            Option<&ash::AshTarget>,
         )>()
         .iter(world)
     {
-        let target = joints.get(&id);
+        let target = joints.get(&id).or_else(|| ash.map(|a| &a.0));
         if target.is_none() && !emitter.name.starts_with("weapon/zmb_staff/") {
             continue;
         }
@@ -109,5 +111,35 @@ pub(crate) fn inspect(world: &mut World) -> Value {
             value
         })
         .collect();
-    json!({"targets":targets,"fields":fields,"emitters":rows})
+    let voices = world
+        .query::<(Entity, &audio::PlayingSound, &audio::SemanticPlayback)>()
+        .iter(world)
+        .filter(|(_, sound, _)| {
+            matches!(
+                sound.alias.as_str(),
+                "wpn_firestaff_grenade_loop"
+                    | "wpn_firestaff_proj_loop"
+                    | "zmb_fire_loop"
+                    | "zmb_squest_fire_zombie_ash"
+            )
+        })
+        .map(|(entity, sound, playback)| {
+            let owner = match sound.source {
+                SoundSource::Entity { entity, .. } => Some(entity.to_bits()),
+                SoundSource::World(_) => None,
+            };
+            json!({
+                "id":entity.to_bits(), "alias":sound.alias, "accepted":playback.accepted,
+                "source":owner, "looping":sound.looping, "peak":playback.rendered_peak(),
+            })
+        })
+        .collect::<Vec<_>>();
+    // A charged Wind bolt has no trail emitter. The isolated range checks
+    // the actual moving collider instead, independently of its presentation.
+    let bolts: Vec<_> = world
+        .query_filtered::<(Entity, &Transform), With<crate::projectiles::WeaponProjectile>>()
+        .iter(world)
+        .map(|(id, pose)| json!({"id":id.to_bits(),"position":pose.translation.to_array()}))
+        .collect();
+    json!({"targets":targets,"fields":fields,"emitters":rows,"fire_voices":voices,"bolts":bolts})
 }

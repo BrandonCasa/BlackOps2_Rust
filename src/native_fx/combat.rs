@@ -1,4 +1,5 @@
 use super::*;
+mod ash;
 #[cfg(feature = "dev-tools")]
 mod evidence;
 use crate::{
@@ -19,7 +20,12 @@ struct ActorEffects {
     ice: Option<Entity>,
     lightning: Option<Entity>,
     appearance: Option<(Appearance, f32)>,
+    disintegrated: bool,
 }
+
+/// A sacrifice clone owns the later burst, at the puzzle's timing.
+#[derive(Component)]
+pub(crate) struct FireSacrifice;
 
 #[derive(Clone, Copy)]
 enum Appearance {
@@ -79,6 +85,12 @@ impl ActorEffects {
 }
 
 pub(super) fn install(app: &mut App) {
+    app.add_systems(
+        OnEnter(GameState::StartingSession),
+        ash::bind
+            .in_set(crate::session::SessionSetup::Prepare)
+            .run_if(resource_exists::<Catalog>),
+    );
     app.register_required_components::<Zombie, ActorEffects>()
         .add_observer(retire)
         .add_systems(
@@ -125,9 +137,27 @@ fn update(
         Without<crate::panzer::Panzer>,
     >,
     rigs: Query<&ActorRig>,
+    poses: Query<(&Transform, Has<FireSacrifice>)>,
+    catalog: Option<Res<Catalog>>,
     mut controls: Query<&mut SoundControl>,
 ) {
-    for (owner, children, wounds, visibility, ignited, mut effects, inputs) in &mut actors {
+    for (owner, children, wounds, visibility, ignited, mut effects, mut inputs) in &mut actors {
+        if wounds.disintegrated {
+            if !effects.disintegrated {
+                effects.disintegrated = true;
+                effects.stop(&mut commands);
+                effects.appearance = None;
+                inputs
+                    .map_unchanged(|cue| &mut cue.vectors[3])
+                    .set_if_neq(Vec4::ZERO);
+                if let Ok((pose, false)) = poses.get(owner)
+                    && catalog.as_deref().is_some_and(|fx| fx.contains(ash::NAME))
+                {
+                    ash::burst(&mut commands, owner, pose.translation);
+                }
+            }
+            continue;
+        }
         if wounds.shattered {
             if let Some(effect) = effects.ice.take() {
                 commands.entity(effect).try_despawn();
@@ -158,6 +188,15 @@ fn update(
             }
         } else if wounds.burning <= 0. && effects.fire.is_some() {
             effects.stop_flames(&mut commands);
+            if let Some((Appearance::Burn(_), age)) = effects.appearance {
+                effects.appearance = (wounds.frozen > 0.).then_some((Appearance::Freeze, age));
+                if effects.appearance.is_none() {
+                    inputs
+                        .reborrow()
+                        .map_unchanged(|cue| &mut cue.vectors[3])
+                        .set_if_neq(Vec4::ZERO);
+                }
+            }
         }
         // Panzer flames can overlap a staff burn, even before the rig is ready.
         // Keep the same voice across handoffs and use the louder active source.
