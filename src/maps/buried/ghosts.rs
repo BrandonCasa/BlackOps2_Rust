@@ -20,6 +20,8 @@ use avian3d::prelude::SpatialQuery;
 use std::collections::VecDeque;
 
 const MODEL: &str = "c_zom_zombie_buried_ghost_woman_fb";
+const IDLE: &str = "ai_zombie_ghost_idle";
+const PLAYING_PIANO: &str = "ai_zombie_ghost_playing_piano";
 const APPEAR: &str = "maps/zombie_buried/fx_buried_ghost_spawn";
 const VANISH: &str = "maps/zombie_buried/fx_buried_ghost_evaporation";
 const TRAIL: &str = "maps/zombie_buried/fx_buried_ghost_trail";
@@ -492,7 +494,7 @@ fn presentation(
         let pose = mansion.windows[1];
         let e = prop(&mut commands, &game, &server, MODEL, pose);
         let mut animation = ScriptAnimation::default();
-        animation.play("ai_zombie_ghost_idle", true);
+        animation.play(IDLE, true);
         commands.entity(e).insert(animation);
         mansion.window = Some(e);
         e
@@ -769,6 +771,19 @@ fn damage(
     }
 }
 
+fn pianist_clip(game: &GameDefinition) -> &'static str {
+    // ScriptAnimation samples clips bound to the spawned scene. The combat
+    // animation catalog does not include the pianist's performance.
+    if native_scene(game, MODEL)
+        .and_then(|scene| game.scene_clip(scene, PLAYING_PIANO).flatten())
+        .is_some()
+    {
+        PLAYING_PIANO
+    } else {
+        IDLE
+    }
+}
+
 fn piano(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -826,20 +841,7 @@ fn piano(
         scenes.play(&mut commands, "mansion_piano_play");
         let ghost = prop(&mut commands, &game, &server, MODEL, seat());
         let mut animation = ScriptAnimation::default();
-        let playing = "ai_zombie_ghost_playing_piano";
-        animation.play(
-            if game
-                .content
-                .animations
-                .iter()
-                .any(|a| a.id.0.ends_with(playing))
-            {
-                playing
-            } else {
-                "ai_zombie_ghost_idle"
-            },
-            true,
-        );
+        animation.play(pianist_clip(&game), true);
         commands.entity(ghost).insert(animation);
         native_fx::emit(&mut commands, APPEAR, seat());
         state.player = Some(ghost);
@@ -871,6 +873,33 @@ fn piano(
             sound(&mut commands, "zmb_ai_ghost_death", seat().translation);
             prompt.enabled = false;
         }
+    }
+}
+
+#[test]
+fn pianist_uses_the_ghost_scene_track_even_when_it_is_not_a_combat_animation() {
+    use crate::origins::{ContentId, actors::SceneModel, content::PresentationDefinition};
+
+    let mut game = crate::test_support::GAME.clone();
+    game.content.animations.clear();
+    game.content.presentations = vec![PresentationDefinition {
+        id: ContentId(format!("actor.{MODEL}")),
+        scene: Some("ghost.glb#Scene0".into()),
+        animations: default(),
+        sounds: default(),
+    }];
+    for (path, expected) in [
+        (None, IDLE),
+        (Some("piano.glb#Animation0".into()), PLAYING_PIANO),
+    ] {
+        game.scene_models.insert(
+            "ghost.glb".into(),
+            SceneModel {
+                model: MODEL.into(),
+                clips: [(PLAYING_PIANO.into(), path)].into(),
+            },
+        );
+        assert_eq!(pianist_clip(&game), expected);
     }
 }
 
