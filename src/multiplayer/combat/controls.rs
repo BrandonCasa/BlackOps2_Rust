@@ -261,9 +261,20 @@ fn sample_local(
 }
 
 #[cfg(feature = "dev-tools")]
-fn apply_script(mut players: Query<(&ScriptedControl, &mut CommandsForTick)>) {
-    for (script, mut input) in &mut players {
+fn apply_script(
+    mut players: Query<(
+        &ScriptedControl,
+        &mut CommandsForTick,
+        &mut Player,
+        Has<LocalPlayer>,
+    )>,
+) {
+    for (script, mut input, mut player, local) in &mut players {
         if let Some(control) = script.0.normalized() {
+            // Graphical clients keep their own look angles between server snapshots.
+            if local {
+                (player.yaw, player.pitch) = (control.yaw, control.pitch);
+            }
             input.current = control;
         }
     }
@@ -281,6 +292,28 @@ fn remember(battle: Res<Battle>, mut players: Query<(&mut CommandsForTick, Has<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn scripted_look_matches_the_command_sent_by_the_local_camera() {
+        let mut app = App::new();
+        app.add_systems(FixedUpdate, apply_script);
+        let pawn = app
+            .world_mut()
+            .spawn((
+                Player::standing(&crate::test_support::GAME.tuning, 0.),
+                LocalPlayer,
+                CommandsForTick::default(),
+                ScriptedControl(Control::looking(1.5, -0.4)),
+            ))
+            .id();
+        app.world_mut().run_schedule(FixedUpdate);
+        let actor = app.world().entity(pawn);
+        let player = actor.get::<Player>().unwrap();
+        let sent = actor.get::<CommandsForTick>().unwrap().current;
+        assert!((sent.yaw - 1.5).abs() < 1e-5 && sent.pitch == -0.4);
+        assert_eq!((player.yaw, player.pitch), (sent.yaw, sent.pitch));
+    }
 
     #[test]
     fn closing_a_class_menu_consumes_the_selection_frame() {
