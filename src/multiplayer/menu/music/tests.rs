@@ -50,7 +50,7 @@ fn track(alias: &str) -> Track {
         alias: alias.to_owned(),
         source: Handle::default(),
         entity: None,
-        waited: 0.,
+        queued_at: 0.,
         level: 0.,
         gain: 0.,
         started: false,

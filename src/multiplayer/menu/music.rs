@@ -308,7 +308,7 @@ struct Track {
     alias: String,
     source: Handle<AudioSource>,
     entity: Option<Entity>,
-    waited: f32,
+    queued_at: f64,
     level: f32,
     gain: f32,
     started: bool,
@@ -385,7 +385,7 @@ fn play(
             alias,
             source,
             entity: None,
-            waited: 0.,
+            queued_at: clock.elapsed_secs_f64(),
             level: 0.,
             gain: 0.,
             started: false,
@@ -394,12 +394,12 @@ fn play(
     let Some(mut track) = music.active.take() else {
         return;
     };
-    track.waited += dt;
     if let Some(entity) = track.entity
         && let Ok(mut sink) = sinks.get_mut(entity)
     {
         if sink.empty() {
             if track.alias.starts_with("mus_spawn") {
+                music.requested = Some("mus_underscore".into());
                 music.candidates.retain(|name| name == "mus_underscore");
             } else {
                 music.candidates.clear();
@@ -412,15 +412,6 @@ fn play(
             music.started += 1;
         }
         track.adjust(&mut sink, volume, dt / 0.25);
-    } else if track.waited > 8.
-        || matches!(
-            server.get_load_state(track.source.id()),
-            Some(LoadState::Failed(_))
-        )
-    {
-        music.failures += 1;
-        track.stop(&mut commands);
-        return;
     } else if track.entity.is_none()
         && let Some(source) = sources.get(&track.source)
     {
@@ -433,6 +424,9 @@ fn play(
         } else {
             PlaybackSettings::ONCE
         };
+        // Slow loading frames before this request must not consume the
+        // audio device's opportunity to create its own playback sink.
+        track.queued_at = clock.elapsed_secs_f64();
         track.entity = Some(
             commands
                 .spawn((
@@ -441,6 +435,15 @@ fn play(
                 ))
                 .id(),
         );
+    } else if clock.elapsed_secs_f64() - track.queued_at > 8.
+        || matches!(
+            server.get_load_state(track.source.id()),
+            Some(LoadState::Failed(_))
+        )
+    {
+        music.failures += 1;
+        track.stop(&mut commands);
+        return;
     }
     music.active = Some(track);
 }
