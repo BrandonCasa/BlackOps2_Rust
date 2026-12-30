@@ -1,6 +1,6 @@
 use super::{
     models::{Clip, Library},
-    rigs::{Playback, Role},
+    rigs::{KnifeGrip, Playback, Role},
     sound::Cue,
 };
 use crate::{
@@ -499,13 +499,14 @@ pub(super) fn sample(
         &mut AnimationPlayer,
         &mut BlendGraphHandle,
         Option<&mut Visibility>,
+        Option<&mut KnifeGrip>,
     )>,
 ) {
     #[cfg(feature = "dev-tools")]
     let dt = sample_delta(&time, &mut previous);
     #[cfg(not(feature = "dev-tools"))]
     let dt = time.delta_secs();
-    for (driver, mut rig, mut scenes, mut player, mut graph, visible) in &mut rigs {
+    for (driver, mut rig, mut scenes, mut player, mut graph, visible, grip) in &mut rigs {
         let Ok((actor, sprint, mobility, inventory, soldier, throwing)) = actors.get(rig.owner)
         else {
             continue;
@@ -661,6 +662,14 @@ pub(super) fn sample(
                 &mut graph_assets,
             )
         });
+        if sampled
+            && looping
+            && let Some(mut grip) = grip
+            && track(&rig, &["idleAnim"], &library).is_some_and(|idle| idle.path == clip.path)
+            && let Some((node, _)) = scenes.node(&clip.path, &mut graph, &mut graph_assets)
+        {
+            grip.idle = Some(node);
+        }
         if sampled
             && rig.role == Role::Hands
             && !left

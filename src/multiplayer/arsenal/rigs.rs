@@ -23,6 +23,7 @@ use bevy::{
 };
 use std::{collections::BTreeMap, f32::consts::FRAC_PI_2, sync::Arc};
 
+mod grip;
 mod rounds;
 
 pub(super) fn install(app: &mut App) {
@@ -46,7 +47,7 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (hide_tags, rounds::update).in_set(AnimationPoseModifiers),
+            (hide_tags, rounds::update, grip::position).in_set(AnimationPoseModifiers),
         );
 }
 
@@ -88,6 +89,12 @@ struct Model {
 
 #[derive(Component)]
 struct SplitHands(Entity);
+
+#[derive(Component, Default)]
+pub(super) struct KnifeGrip {
+    pub(super) idle: Option<crate::animation::BlendNodeIndex>,
+    joints: Option<[Entity; 6]>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Role {
@@ -294,6 +301,9 @@ impl Build<'_> {
             },
             &actions,
         );
+        if self.local && id == "knife_ballistic_mp" {
+            commands.entity(root).insert(KnifeGrip::default());
+        }
         if let Some(extra) = extra {
             commands.entity(root).insert(SplitHands(extra));
         }
