@@ -3,7 +3,7 @@ import json
 import math
 from pathlib import Path
 
-from client import ValidationFailure
+from client import GAMEPLAY_SPEEDS, ValidationFailure
 from perks import _lane
 from routes import capture
 
@@ -15,6 +15,13 @@ PREFIX = "weapon.knife_ballistic_"
 def _check(condition, reason):
     if not condition:
         raise ValidationFailure(reason)
+
+
+def _speed(state):
+    # BRP serializes the current virtual-time scale as f32 but accepts u32.
+    value = state["speed"]
+    _check(type(value) in (int, float) and value in GAMEPLAY_SPEEDS, f"Invalid gameplay speed {value}")
+    return int(value)
 
 
 def _rigid_lods(model):
@@ -41,13 +48,18 @@ def _variants(root):
             weapon = f"{PREFIX}{variant}{upgrade}zm"
             gun = weapons[weapon]
             info = definitions[weapon.removeprefix("weapon.")]["info"]
-            launcher = _rigid_lods(models[info["gunModel"]])[0]
+            model = models[info["gunModel"]]
+            launcher = _rigid_lods(model)[0]
             vertices = launcher["rigid"].get("tag_clip", 0)
             projectile = _rigid_lods(models[info["projectileModel"]])[0]
+            tip = models[info["projectileModel"]]["bounds"][1][0]
+            muzzle = model["localTranslations"][model["boneNames"].index("tag_flash")]
+            clip = model["localTranslations"][model["boneNames"].index("tag_clip")]
+            exposed = math.dist(muzzle, [clip[0] + tip, *clip[1:]]) * .0254
             rows.append(dict(weapon=weapon, integrated=vertices > 0, blade_vertices=vertices,
                              model=info["gunModel"], world_model=info["worldModel"],
                              world_lods=_rigid_lods(models[info["worldModel"]]),
-                             projectile_vertices=projectile["vertices"],
+                             projectile_vertices=projectile["vertices"], tip=tip, exposed=exposed,
                              projectile=info["projectileModel"], attachments=list(gun.get("attachments", {})),
                              ads_enabled=gun["mechanics"]["ads_enabled"], samples={}, captures={},
                              comparisons={}))
@@ -70,6 +82,8 @@ def _sample(state, weapon):
     return dict(tick=state["control"]["tick"], input=state["control"].get("active") or {},
                 held=firing["weapon"], action=firing["action"],
                 ready=firing["ready"], ads=firing["ads"], magazine=inventory["magazine"],
+                attachment=firing.get("attachment"), ads_enabled=firing.get("ads_enabled"),
+                reserve=firing.get("reserve") if firing["weapon"] == weapon else None,
                 shots=firing["shots"], feet=state["player"]["feet"], velocity=state["player"]["velocity"],
                 visible_blades=sum(r["visible"] for r in state["loaded_blades"]), rig=rig)
 
@@ -88,10 +102,19 @@ def _verify(frame, row, name, visible):
         _check(rig["scale"] == 0, f"{name}: integrated blade vertices still visible")
     else:
         _check(rig["shown_draws"] == 0, f"{name}: separate blade draw remains visible")
-    if name in ("idle", "aim", "reselected", "reloaded"):
+    if name in ("idle", "aim", "sprint-return", "reselected", "reloaded"):
         _check(rig["view"][2] < 0 and math.hypot(*rig["view"]) < 1.1,
                f"{name}: blade outside the standing player's reach {rig['view']}")
         _check(rig["shift"] < .1, f"{name}: blade not seated, socket shift {rig['shift']}")
+        if "offhand_view" in rig:
+            offhand = rig["offhand_view"]
+            _check(offhand and offhand[2] < 0 and math.hypot(*offhand) < 1.2,
+                   f"{name}: missing or distant offhand knife {offhand}")
+            _check(rig["muzzle"], f"{name}: launcher muzzle missing")
+            tip = [p + axis * row["tip"] for p, axis in zip(rig["world"], rig["axis"])]
+            frame["exposed"] = math.dist(rig["muzzle"], tip)
+            _check(math.isclose(frame["exposed"], row["exposed"], abs_tol=.002),
+                   f"{name}: blade length past muzzle {frame['exposed']} m, expected {row['exposed']} m")
 
 
 def _difference(shown, hidden, restored):
@@ -106,6 +129,9 @@ def _difference(shown, hidden, restored):
     changed = ImageChops.darker(peak(shown, hidden), peak(restored, hidden))
     clean = ImageChops.subtract(changed, peak(shown, restored))
     mask = clean.point(lambda v: 255 if v >= 18 else 0).filter(ImageFilter.MedianFilter(3))
+    # The paused menu is disabled, but the validator still writes each PNG
+    # name in an upper-left overlay. Its changing label is not weapon geometry.
+    mask.paste(0, (0, 0, mask.width * 3 // 5, mask.height // 6))
     return dict(pixels=mask.histogram()[255], bounds=mask.getbbox(), size=mask.size)
 
 
@@ -166,6 +192,9 @@ def _compare(client, row, short, name, predicate):
             _check(frame and after["game_state"] == "Paused" and frame["tick"] == reference["tick"]
                    and after["camera"] == pose["camera"] and predicate(frame),
                    f"Camera or gameplay changed during {key} comparison")
+            _check(all(frame["rig"][field] == reference["rig"][field]
+                       for field in ("entity", "animation", "sample", "angle")),
+                   f"Changed blade rig or animation during {key} comparison")
             for field in ("world", "local", "view"):
                 _check(math.dist(frame["rig"][field], reference["rig"][field]) < .0001,
                        f"Blade {field} moved during {key} comparison")
@@ -199,8 +228,8 @@ def _case(client, row, lane):
         client.wait(matches, seconds=5)
         frame = row["samples"][name] = row.pop("last")
         _verify(frame, row, name, visible)
-        compare = name == "idle" or (short in ("base", "bowie")
-                                     and name in ("sprint", "melee", "inserting", "reloaded"))
+        compare = name in ("idle", "inserting") or (short in ("base", "bowie")
+                  and name in ("sprint", "sprint-return", "melee", "reloaded"))
         if screenshot and compare and "comparison_enabled" in frame["rig"]:
             _compare(client, row, short, name, predicate)
         elif screenshot:
@@ -230,7 +259,7 @@ def _case(client, row, lane):
     try:
         aimed = observe("aim", lambda f: idle(f) and f["input"].get("id") == command
                         and f["input"]["remaining"] < 160)
-        _check(aimed["ads"] == 0 and aimed["shots"] == initial["shots"],
+        _check(aimed["ads_enabled"] is False and aimed["ads"] == 0 and aimed["shots"] == initial["shots"],
                "Unsupported aim unexpectedly zoomed or fired the knife")
     finally:
         client.send(dict(op="cancel", command=command))
@@ -245,6 +274,7 @@ def _case(client, row, lane):
     _check(client.receipt(command)["after"]["player"]["sprinting"], "Sprint did not engage")
     _check(sprint["shots"] == initial["shots"], "Sprinting discharged the knife")
     client.input(35, aim=aim)
+    observe("sprint-return", idle, screenshot=short in ("base", "bowie"))
     client.input(1, ["melee"])
     melee = observe("melee", lambda f: f["action"].startswith("Melee")
                     and f["rig"]["animation"] == "Melee" and f["magazine"] == 1,
@@ -272,7 +302,20 @@ def _case(client, row, lane):
                      and f["magazine"] == 0 and (f["rig"]["sample"] or 0) > .6)
     _check(seated["rig"]["shift"] < .1, "Replacement did not reach the socket before transfer")
     final = observe("reloaded", idle, screenshot=True)
-    _check(final["shots"] == initial["shots"] + 1, "Unexpected shot during reload or swap")
+    _check(final["shots"] == initial["shots"] + 1 and final["reserve"] == initial["reserve"] - 1,
+           "Reload or swap consumed the wrong number of blades")
+    if short in ("base", "bowie"):
+        # Unlike the slot change, interrupt with the launcher still in hand.
+        client.input(1, ["fire"], aim=aim)
+        observe("second-incoming", inserting)
+        client.input(1, ["melee"])
+        interrupted = observe("empty-melee", lambda f: f["held"] == weapon and f["magazine"] == 0
+                              and f["action"].startswith("Melee") and f["rig"]["animation"] == "Melee",
+                              visible=False, screenshot=True)
+        _check(interrupted["reserve"] == final["reserve"], "Cancelled reload consumed a spare blade")
+        recovered = observe("after-interruption", idle)
+        _check(recovered["shots"] == final["shots"] + 1 and recovered["reserve"] == final["reserve"] - 1,
+               "Interrupted reload did not recover exactly one blade")
 
 
 def validate(client, map_name, assets):
@@ -285,7 +328,8 @@ def validate(client, map_name, assets):
     def save():
         path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
-    speed = client.state()["speed"]
+    speed = _speed(client.state())
+    missing = []
     save()
     try:
         if speed != 1:
@@ -298,7 +342,13 @@ def validate(client, map_name, assets):
             print(f"Inspecting {row['weapon']}", flush=True)
             try:
                 _case(client, row, report["lane"])
-                row["status"] = "passed"
+                absent = [name for name, data in row["comparisons"].items()
+                          if name in ("idle", "sprint-return", "reloaded") and not data["pixels"]]
+                if absent:
+                    missing.append((row["weapon"], absent))
+                    row.update(status="failed", error=f"No repeatable seated blade pixels during {absent}")
+                else:
+                    row["status"] = "passed"
             except (ValidationFailure, KeyError, TypeError) as error:
                 row.update(status="failed", error=str(error))
                 raise
@@ -306,9 +356,9 @@ def validate(client, map_name, assets):
                 save()
     finally:
         if speed != 1:
-            client.send(dict(op="speed", value=speed))
-    missing = [r["weapon"] for r in report["cases"]
-               if r["comparisons"] and not r["comparisons"]["idle"]["pixels"]]
-    _check(not missing, f"No repeatable idle blade pixels on {missing}")
+            status = client.state()
+            if status["game_state"] == "Playing" and not status["control"]["aborted"]:
+                client.send(dict(op="speed", value=speed))
+    _check(not missing, f"No repeatable seated blade pixels on {missing}")
     return dict(cases=len(report["cases"]), captures=sum(len(r["captures"]) for r in report["cases"]),
                 comparisons=sum(len(r["comparisons"]) for r in report["cases"]), evidence=str(path))

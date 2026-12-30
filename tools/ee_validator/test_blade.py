@@ -1,11 +1,31 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from blade import _compare, _difference, _rigid_lods, _sample, _verify
+from blade import _compare, _difference, _rigid_lods, _sample, _speed, _verify
 from client import Client, ValidationFailure
 
 
 class BladeEvidence(unittest.TestCase):
+    def test_brp_speed_roundtrips_as_integer_without_truncating_fractions(self):
+        for value in (1, 1., 50, 50.):
+            self.assertIs(type(_speed(dict(speed=value))), int)
+            self.assertEqual(_speed(dict(speed=value)), value)
+        for value in (0, .75, 2.5, 51., True):
+            with self.subTest(value), self.assertRaises(ValidationFailure):
+                _speed(dict(speed=value))
+
+    def test_floating_ticks_are_rejected_before_sending_or_allocating_command_ids(self):
+        client = Client()
+        first = client.next_id
+        with patch.object(client, "rpc") as rpc:
+            for value in (1., 50., .1, True):
+                with self.subTest(value), self.assertRaisesRegex(ValidationFailure, "integer"):
+                    client.input(value)
+            with self.assertRaisesRegex(ValidationFailure, "integer"):
+                client.send([dict(op="input", ticks=2), dict(op="input", ticks=2.0)], wait=False)
+            rpc.assert_not_called()
+        self.assertEqual(client.next_id, first)
+
     def setUp(self):
         self.row = dict(weapon="weapon.knife_ballistic_bowie_zm", integrated=True)
         self.rig = dict(weapon=self.row["weapon"], visible=True, integrated=True, meshes=2,
@@ -37,6 +57,9 @@ class BladeEvidence(unittest.TestCase):
         self.assertEqual(result["bounds"], (8, 4, 18, 14))
         self.assertEqual(result["pixels"], 96)
         self.assertEqual(_difference(shown, hidden, hidden)["pixels"], 0)
+        label = shown.copy()
+        label.paste((200, 200, 200), (0, 0, 18, 3))
+        self.assertEqual(_difference(shown, label, shown)["pixels"], 0)
         with self.assertRaises(ValidationFailure):
             _difference(shown, hidden, hidden.crop((0, 0, 10, 10)))
 
@@ -74,6 +97,16 @@ class BladeEvidence(unittest.TestCase):
             _verify(self.frame, self.row, "shot", False)
         self.rig["scale"] = 0
         _verify(self.frame, self.row, "shot", False)
+
+    def test_seated_blade_checks_the_actual_offhand_and_projectile_length(self):
+        self.row.update(tip=7., exposed=.1778)
+        self.rig.update(world=[0, 0, 0], muzzle=[0, 0, 0], offhand_view=[-.2, -.1, -.4],
+                        axis=[.0254, 0., 0.])
+        _verify(self.frame, self.row, "idle", True)
+        for field, bad in (("offhand_view", None), ("offhand_view", [0., 0., 2.]),
+                           ("muzzle", [.1, 0., 0.]), ("axis", [.0006, 0., 0.])):
+            with self.subTest(field), self.assertRaises(ValidationFailure):
+                _verify(dict(self.frame, rig={**self.rig, field: bad}), self.row, "idle", True)
 
     def test_separate_blade_must_hide_native_surfaces(self):
         self.frame["visible_blades"] = 0

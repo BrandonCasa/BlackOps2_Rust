@@ -140,6 +140,9 @@ class Client:
         actions = action if batch else [action]
         if not 1 <= len(actions) <= 64:
             raise ValidationFailure("Input batch must contain 1..64 commands")
+        for step in actions:
+            if step.get("op") == "input" and type(step.get("ticks")) is not int:
+                raise ValidationFailure("Input ticks must be an integer")
         session = self.session
         requests = [{"session": session, "id": self.next_id + index, "action": step, "label": label}
                     for index, step in enumerate(actions)]

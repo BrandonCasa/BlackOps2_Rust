@@ -195,12 +195,24 @@ pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
         let (draws, shown_draws) = crate::rendering::animated_models::surface_counts(world, model);
         let mut meshes = 0;
         let mut shown = 0;
-        let mut stack = vec![model];
-        while let Some(child) = stack.pop() {
+        let mut offhand = None;
+        let mut muzzle = None;
+        let mut stack = vec![(blade.rig, integrated)];
+        while let Some((child, on_blade)) = stack.pop() {
             if let Some(nodes) = world.get::<Children>(child) {
-                stack.extend(nodes.iter());
+                stack.extend(nodes.iter().map(|e| (e, on_blade || e == model)));
             }
-            if world.get::<Mesh3d>(child).is_some() {
+            if let (Some(name), Some(pose)) = (
+                world.get::<Name>(child),
+                world.get::<GlobalTransform>(child),
+            ) {
+                match name.as_str() {
+                    "tag_knife_fx" => offhand = Some(pose.translation()),
+                    "tag_flash" => muzzle = Some(pose.translation()),
+                    _ => {}
+                }
+            }
+            if on_blade && world.get::<Mesh3d>(child).is_some() {
                 meshes += 1;
                 shown += usize::from(
                     world
@@ -217,6 +229,13 @@ pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
                 .inverse()
                 .transform_point3(global.translation())
         });
+        let offhand_view = camera.zip(offhand).map(|(camera, position)| {
+            camera
+                .affine()
+                .inverse()
+                .transform_point3(position)
+                .to_array()
+        });
         rows.push(json!({
             "weapon": blade.weapon.0, "meshes": meshes,
             "comparison_enabled": crate::rendering::RenderFeature::BallisticBlade.enabled(),
@@ -226,6 +245,8 @@ pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
             "animation": rig.and_then(|r| r.playback.map(|p| format!("{p:?}"))),
             "sample": rig.and_then(|r| r.source_sample),
             "scale": scale, "view": camera_space.map(|p| p.to_array()),
+            "offhand_view": offhand_view, "muzzle": muzzle.map(|p| p.to_array()),
+            "axis": global.affine().matrix3.x_axis.to_array(),
             "visible": visible.get() && shown > 0 && global.affine().matrix3.determinant() != 0.,
             "local": pose.translation.to_array(), "world": global.translation().to_array(),
             "shift": rest.map(|r| r.0.translation.distance(pose.translation)),
