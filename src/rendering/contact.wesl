@@ -74,31 +74,36 @@ fn grip_contact(r: Receiver, pixels: f32) -> f32 {
         vec2<f32>(0., 1.), vec2<f32>(-.5, .866), vec2<f32>(-.866, .5),
         vec2<f32>(-1., 0.), vec2<f32>(-.866, -.5), vec2<f32>(-.5, -.866),
         vec2<f32>(0., -1.), vec2<f32>(.5, -.866), vec2<f32>(.866, -.5));
-    let far = clamp(pixels * .58, 3., 58.);
-    let growth = pow(far / 1.5, .25);
+    // Mix the lengths in successive directions. Shared, fixed pixel steps
+    // between a raised cuff and a smooth arm used to leave concentric bands.
+    // The furthest taps carry zero weight before we stop sampling.
+    let far = clamp(pixels * .84, 4., .135 / r.texel.y);
     var blocked = 0.;
+    var total = 0.;
     for (var i = 0; i < 12; i++) {
-        var peak = 0.;
-        var step_size = 1.5;
-        for (var j = 0; j < 5; j++) {
-            let offset = vec2<i32>(round(directions[i] * step_size));
+        var axis = directions[i];
+        let stagger = fract(f32(i) * .618034);
+        for (var j = 0; j < 9; j++) {
+            let u = (f32(j) + .2 + .6 * stagger) / 9.;
+            let step_size = 1.35 + (far - 1.35) * u * u;
+            let offset = vec2<i32>(round(axis * step_size));
+            // Each ring samples a different azimuth, fixed in screen space.
+            axis = vec2<f32>(.9781476 * axis.x - .2079117 * axis.y, .2079117 * axis.x + .9781476 * axis.y);
             let z = sample_z(r, offset);
-            step_size *= growth;
+            let radial = (1. - u * u * u) * (1. - u * u * u);
+            total += radial;
             if z <= 0. { continue; }
             let dp = separation(r, offset, z);
             let d2 = max(dot(dp, dp), 1e-10);
             let h = (dot(dp, r.normal) - r.bias) * inverseSqrt(d2);
             let angular = saturate((h - .09) * 1.1);
-            let near = saturate(1. - d2 / (r.radius * r.radius));
-            let footprint = 1. / (1. + 1600. * d2);
-            // Wider separations occlude less of the hemisphere. Retain some
-            // indirect shadow beneath a broad palm or the receiver itself.
-            let weight = near * mix(.47, 1., footprint);
-            peak = max(peak, weight * angular);
+            // Integrate instead of picking a maximum. A surface that fills
+            // most of the hemisphere occludes more than a thin silhouette.
+            let reach = 1. - smoothstep(.0016, r.radius * r.radius, d2);
+            blocked += angular * reach * radial / (1. + 480. * d2);
         }
-        blocked += peak;
     }
-    return min(.7, 1. - exp(-3.35 * blocked / 12.));
+    return .78 * (1. - exp(-6.8 * blocked / total));
 }
 
 // March towards the map's light in view space and reproject each step.
@@ -137,7 +142,7 @@ fn contacts(input: Input, late_pass: bool) -> vec4<f32> {
     if d <= 0.0 || (!r.weapon && view.projection.w == 0.0) { discard; }
     if late_pass && d <= textureLoad(before_transparency, r.pixel, 0).r { discard; }
     r.z = metres(d, r.weapon);
-    r.radius = select(0.18, 0.084, r.weapon);
+    r.radius = select(0.18, 0.118, r.weapon);
     r.pitch = 2.0 * r.z * r.texel * view.projection.xy;
     let pixels = r.radius / r.pitch.y;
     if pixels < 1.5 || r.z > select(30.0, 2.0, r.weapon) { discard; }
@@ -153,7 +158,7 @@ fn contacts(input: Input, late_pass: bool) -> vec4<f32> {
     if r.weapon {
         let indirect = grip_contact(r, pixels);
         let direct = sun_contact(r);
-        let visibility = max(.25, (1. - indirect) * (1. - .21 * direct));
+        let visibility = max(.22, (1. - indirect) * (1. - .135 * direct));
         return vec4<f32>(vec3<f32>(sqrt(visibility)), 1.);
     }
     // The short horizon catches finger/stock and foot/floor contacts even
