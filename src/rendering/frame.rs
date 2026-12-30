@@ -1,3 +1,4 @@
+use super::contact::{self, ContactPass, PreparedContacts};
 use super::native::{NativeOrderedDraws, NativeWorldPass};
 use super::native_effect::NativeEffectView;
 use super::native_water::{PreparedWaterView, render_water};
@@ -17,6 +18,7 @@ use bevy::{
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         camera::{CameraMainPassTextureFormats, ExtractedCamera, extract_cameras},
+        diagnostic::RecordDiagnostics,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         render_asset::RenderAssets,
         render_phase::{ViewBinnedRenderPhases, ViewSortedRenderPhases},
@@ -73,7 +75,7 @@ pub(crate) struct NativeRenderView;
 
 #[derive(Component)]
 pub struct NativeDepthImage {
-    float_z: AssetId<Image>,
+    pub(super) float_z: AssetId<Image>,
     pub(super) resolved_scene: AssetId<Image>,
     refractive: bool,
 }
@@ -127,6 +129,8 @@ pub struct NativeFramePlugin;
 
 impl Plugin for NativeFramePlugin {
     fn build(&self, app: &mut App) {
+        contact::install(app);
+        super::gel::install(app);
         app.add_plugins(ExtractComponentPlugin::<NativeRenderView>::default())
             .add_systems(PostUpdate, maintain_float_z.after(CameraUpdateSystems));
         let depth_shader = shader_entry!(app, "depth_resolve.wesl");
@@ -176,11 +180,13 @@ impl Plugin for NativeFramePlugin {
                             { super::native::NativeWorldPass::EmissiveOpaque as u8 },
                         >,
                         resolve_float_z,
+                        contact::render,
                         snapshot_scene,
                         render_water,
                         super::native::render_ordered::<{ NativeWorldPass::RefractiveOpaque as u8 }>,
                         resolve_water_float_z,
                         super::hybrid::trace.run_if(super::hybrid::enabled),
+                        super::gel::render,
                         super::native::render_ordered::<
                             { super::native::NativeWorldPass::Translucent as u8 },
                         >,
@@ -312,6 +318,10 @@ pub(crate) fn maintain_float_z(
             image.texture_descriptor.label = Some("native resolved floatZ");
             image.texture_descriptor.usage =
                 TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
+            #[cfg(feature = "dev-tools")]
+            if std::env::var_os("ORIGINS_VALIDATOR_CAPTURE_DEPTH").is_some() {
+                image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            }
             let float_z = images.add(image);
             commands.entity(entity).insert(NativeEffectView {
                 float_z,
@@ -464,6 +474,9 @@ pub(crate) fn render_native_opaque(
     let entity = view.entity();
     let (camera, view, color, depth, resolution) = view.into_inner();
     let clear = native_clear_color(camera, &clear);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(ctx.command_encoder(), "origins_opaque");
     let mut attachments = color.material_attachments(true);
     attachments[0].as_mut().unwrap().ops.load = LoadOp::Clear(clear.to_linear().into());
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
@@ -493,6 +506,8 @@ pub(crate) fn render_native_opaque(
             .render(&mut pass, world, entity)
             .expect("native alpha-mask phase");
     }
+    drop(pass);
+    span.end(ctx.command_encoder());
 }
 
 fn render_native_transparent(
@@ -503,12 +518,13 @@ fn render_native_transparent(
         &NativeSceneColor,
         &ViewDepthStencilTexture,
         Option<&bevy::camera::MainPassResolutionOverride>,
+        Option<&PreparedContacts>,
     )>,
     phases: Res<ViewSortedRenderPhases<Transparent3d>>,
     mut ctx: RenderContext,
 ) {
     let entity = view.entity();
-    let (camera, view, color, depth, resolution) = view.into_inner();
+    let (camera, view, color, depth, resolution, contacts) = view.into_inner();
     let Some(phase) = phases
         .get(&view.retained_view_entity)
         .filter(|phase| !phase.items.is_empty())
@@ -532,6 +548,12 @@ fn render_native_transparent(
     phase
         .render(&mut pass, world, entity)
         .expect("native transparent phase");
+    drop(pass);
+    // MP solid gear is queued with glass but still writes depth. Only shade
+    // surfaces added since the opaque resolve, preserving existing contacts.
+    if let Some(contacts) = contacts {
+        contacts.draw(color, world.resource::<PipelineCache>(), &mut ctx, ContactPass::Late);
+    }
 }
 
 fn render_native_distortion(
@@ -1005,16 +1027,21 @@ fn encode_scene(
             &NativeSceneColor,
             &ViewDepthStencilTexture,
             Option<&super::dlss::DlssInputs>,
+            Option<&PreparedContacts>,
         ),
         With<NativeRenderView>,
     >,
     opaque: Res<ViewBinnedRenderPhases<Opaque3d>>,
+    worlds: Query<
+        Option<&super::native::QueuedWorldPipelines>,
+        With<super::native::WorldPipelines>,
+    >,
     models: super::native_model::ModelOrderedRenderer,
     encoded: Option<ResMut<NativeEncodedScene>>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepared, view, color, depth, dlss) = view.into_inner();
+    let (target, prepared, view, color, depth, dlss, contacts) = view.into_inner();
     let Some(mut encoded) = encoded else { return };
     let pass = if let Some(encode) = &prepared.encode {
         let Some(inputs) = dlss.filter(|inputs| inputs.rendered_input.is_some()) else {
@@ -1042,13 +1069,16 @@ fn encode_scene(
         None
     };
     if !encoded.ready {
-        encoded.ready = opaque.get(&view.retained_view_entity).is_some_and(|phase| {
-            !phase.non_mesh_items.is_empty()
-                && phase
-                    .non_mesh_items
-                    .keys()
-                    .all(|(key, _)| cache.get_render_pipeline(key.pipeline).is_some())
-        });
+        encoded.ready = worlds
+            .iter()
+            .all(|world| world.is_some_and(|world| world.settled(&cache)))
+            && opaque.get(&view.retained_view_entity).is_some_and(|phase| {
+                !phase.non_mesh_items.is_empty()
+                    && phase
+                        .non_mesh_items
+                        .keys()
+                        .all(|(key, _)| cache.get_render_pipeline(key.pipeline).is_some())
+            });
     }
     let Some((pipeline, bind_group, weapon)) = pass else {
         return;
@@ -1066,6 +1096,10 @@ fn encode_scene(
             ..default()
         });
         models.draw_weapon(view, &cache, &mut pass);
+        drop(pass);
+        if let Some(contacts) = contacts {
+            contacts.draw(color, &cache, &mut ctx, ContactPass::Weapon);
+        }
     }
     let attachments = [Some(RenderPassColorAttachment {
         view: &encoded.image.default_view,

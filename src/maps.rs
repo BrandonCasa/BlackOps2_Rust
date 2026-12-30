@@ -7,7 +7,7 @@ pub(crate) mod doors;
 mod movers;
 pub(crate) use movers::{Climb, MoverShapes, platform};
 mod buried;
-mod dierise;
+pub(crate) mod dierise;
 mod exchange;
 mod power;
 mod profile;

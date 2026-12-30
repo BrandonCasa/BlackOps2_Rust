@@ -45,6 +45,10 @@ pub(crate) struct ConstantBinding {
 }
 
 impl ConstantBinding {
+    pub(crate) fn scalar(&self, value: Vec4) -> Option<f32> {
+        (self.width == 1 && self.offset < 4).then(|| value[self.offset])
+    }
+
     /// Map programs supply a single register. FX offsets span the whole buffer.
     pub(crate) fn write(&self, registers: &mut [Vec4], value: Vec4) -> Result<(), String> {
         let end = self.offset.checked_add(self.width);

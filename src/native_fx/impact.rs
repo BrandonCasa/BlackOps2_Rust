@@ -95,6 +95,8 @@ impl super::Catalog {
             .impact(impact_type, surface, 0)
             .filter(|name| *name != "impacts/fx_missing_impact");
         // A direct hit needs both the victim response and the explosive payload.
+        let explicit_effect =
+            explicit_effect.map(|name| super::sliquifier::surface_splash(name, normal));
         let blast = explicit_effect.or_else(|| {
             if matches!(impact_type, 7..=10) && (surface == 7 || impact.is_none()) {
                 self.impact(impact_type, 0, 0)

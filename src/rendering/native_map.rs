@@ -122,6 +122,7 @@ pub(super) struct Constants {
 
 #[derive(Clone)]
 pub struct MapMaterial {
+    pub(super) emission: Option<Box<super::hybrid::emission::Material>>,
     pub(super) layout: Layout,
     pub(super) shader: Handle<Shader>,
     pub(super) textures: Vec<super::material::MaterialTexture>,
@@ -186,6 +187,7 @@ mod tests {
         let mut images = Assets::<Image>::default();
         let handles = [images.add(Image::default()), images.add(Image::default())];
         let map = MapMaterial {
+            emission: None,
             layout: default(),
             shader: default(),
             textures: handles.iter().map(|h| (h.clone(), default())).collect(),

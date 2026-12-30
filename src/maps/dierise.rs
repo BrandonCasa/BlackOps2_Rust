@@ -20,6 +20,7 @@ mod hazards;
 mod leapers;
 pub(crate) use leapers::spawn_leaper;
 mod sliquifier;
+pub(crate) use sliquifier::{Goo, GooPool, POOL_LIMIT};
 mod tower;
 pub(crate) mod whos_who;
 pub(super) struct Plugin;

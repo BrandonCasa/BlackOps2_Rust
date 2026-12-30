@@ -6,15 +6,66 @@ const SPRAY: &str = "sliquifier/flight_spray";
 const FUMES: &str = "weapon/liquifier/fx_liquifier_goo_splat_fumes";
 const SIZZLE: &str = "weapon/liquifier/fx_liquifier_goo_sizzle";
 const FLESH_SPLASH: &str = "weapon/liquifier/fx_liquifier_goo_explo_bounce";
+const PAYLOAD: &str = "impacts/fx_liquifier_explo_gen";
+const FLOOR_SPLASH: &str = "sliquifier/floor_splash";
+
+// The equipment bolt includes a five-second projected decal and dark debris.
+// On the player's floor hits the wet field already supplies the entire mark.
+// Keep just the short, upward water sheets, without any secondary splatters.
+fn floor_splash(source: &SourceEffect) -> Option<SourceEffect> {
+    let mut sheet = source
+        .elements
+        .iter()
+        .find(|e| {
+            e.kind == 4
+                && matches!(e.spawn, Spawn::Once { .. })
+                && e.visuals.iter().flatten().any(|v| {
+                    v.material
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with("gfx_fxt_env_water_splash"))
+                })
+        })?
+        .clone();
+    for sample in &mut sheet.visual_samples {
+        for state in [&mut sample.base, &mut sample.amplitude] {
+            state.color_rgba8[3] *= 0.65;
+            state.size = state.size.map(|size| size * 0.7);
+        }
+    }
+    Some(SourceEffect {
+        flags: source.flags,
+        non_looping_life_ms: sheet.life_ms.base
+            + sheet.life_ms.amplitude
+            + sheet.delay_ms.base
+            + sheet.delay_ms.amplitude,
+        elements: vec![sheet],
+        looping_count: 0,
+        looping_life_ms: 0.,
+    })
+}
+
+pub(super) fn surface_splash(effect: &str, normal: Vec3) -> &str {
+    if effect == FLOOR_SPLASH && normal.y <= 0. {
+        PAYLOAD
+    } else {
+        effect
+    }
+}
 
 pub(crate) fn bind(mut game: ResMut<GameDefinition>, mut catalog: ResMut<Catalog>) {
-    let splash = game
+    let mut splash = game
         .content
         .weapons
         .iter()
         .find(|weapon| weapon.id.0 == "weapon.slip_bolt_zm")
         .and_then(|weapon| weapon.mechanics.projectile_effect.clone())
         .filter(|name| catalog.contains(name));
+    if splash.as_deref() == Some(PAYLOAD)
+        && let Some(sheet) = floor_splash(&catalog.effects[PAYLOAD])
+    {
+        catalog.effects.insert(FLOOR_SPLASH.into(), sheet);
+        splash = Some(FLOOR_SPLASH.into());
+    }
     let spray = catalog
         .effects
         .get(FUMES)
@@ -177,6 +228,97 @@ pub(crate) fn flight(world: &mut World) -> serde_json::Value {
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn floor_impacts_have_only_a_short_water_spray_and_keep_wall_and_flesh_effects() {
+        let mut catalog = crate::test_support::FX.clone();
+        let mut payload = catalog.effects["maps/zombie_tomb/fx_tomb_mech_jump_landing"].clone();
+        let mut water = payload.elements[0].clone();
+        water.kind = 4;
+        water.spawn = Spawn::Once {
+            count: Range {
+                base: 2.,
+                amplitude: 0.,
+            },
+        };
+        water.delay_ms = Range {
+            base: 0.,
+            amplitude: 0.,
+        };
+        water.life_ms = Range {
+            base: 500.,
+            amplitude: 300.,
+        };
+        water.visuals = vec![Some(
+            serde_json::from_value(serde_json::json!({
+                "material": "gfx_fxt_env_water_splash2_ds64_add"
+            }))
+            .unwrap(),
+        )];
+        let mut decal = water.clone();
+        decal.kind = 11;
+        let mut debris = water.clone();
+        debris.visuals[0].as_mut().unwrap().material = Some("gfx_fxt_debris_clump".into());
+        payload.elements = vec![decal, debris, water];
+        payload.non_looping_life_ms = 5000.;
+        catalog.effects.insert(PAYLOAD.into(), payload);
+        let mut gun = crate::test_support::weapon("weapon.dsr50_upgraded_zm").clone();
+        gun.id.0 = "weapon.slipgun_zm".into();
+        gun.mechanics.projectile_effect = None;
+        let mut bolt = gun.clone();
+        bolt.id.0 = "weapon.slip_bolt_zm".into();
+        bolt.mechanics.projectile_effect = Some(PAYLOAD.into());
+        let mut game = crate::test_support::GAME.clone();
+        game.content.weapons = vec![gun, bolt];
+        let mut world = World::new();
+        world.insert_resource(game);
+        world.insert_resource(catalog);
+        world.run_system_once(bind).unwrap();
+        let weapons = &world.resource::<GameDefinition>().content.weapons;
+        assert_eq!(
+            weapons[0].mechanics.projectile_effect.as_deref(),
+            Some(FLOOR_SPLASH)
+        );
+        assert_eq!(
+            weapons[1].mechanics.projectile_effect.as_deref(),
+            Some(PAYLOAD)
+        );
+        let catalog = world.remove_resource::<Catalog>().unwrap();
+        let spray = &catalog.effects[FLOOR_SPLASH];
+        assert_eq!(spray.non_looping_life_ms, 800.);
+        assert_eq!(spray.elements.len(), 1);
+        assert_eq!(spray.elements[0].kind, 4);
+        assert!(
+            spray.elements[0].visuals[0]
+                .as_ref()
+                .unwrap()
+                .material
+                .as_deref()
+                .unwrap()
+                .contains("water")
+        );
+        assert_eq!(catalog.effects[PAYLOAD].elements.len(), 3);
+        for (effect, normal, expected) in [
+            (FLOOR_SPLASH, Vec3::Y, FLOOR_SPLASH),
+            (FLOOR_SPLASH, Vec3::new(-0.6, 0.8, 0.), FLOOR_SPLASH),
+            (FLOOR_SPLASH, Vec3::X, PAYLOAD),
+            (FLOOR_SPLASH, Vec3::NEG_Y, PAYLOAD),
+            (FLESH_SPLASH, Vec3::Y, FLESH_SPLASH),
+            (PAYLOAD, Vec3::Y, PAYLOAD),
+        ] {
+            let [surface, blast] = catalog.emit_explosion(
+                &mut world.commands(),
+                0,
+                0,
+                Some(effect),
+                Vec3::ZERO,
+                normal,
+            );
+            world.flush();
+            assert!(surface.is_none());
+            assert_eq!(world.get::<Emitter>(blast.unwrap()).unwrap().name, expected);
+        }
+    }
 
     #[test]
     fn a_subframe_bolt_leaves_a_spaced_spray_and_the_payload_splash() {

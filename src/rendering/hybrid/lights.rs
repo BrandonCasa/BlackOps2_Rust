@@ -15,9 +15,12 @@ use bevy::{
 };
 
 pub(super) fn install(render: &mut SubApp) {
-    render
-        .init_resource::<Lighting>()
-        .add_systems(ExtractSchedule, extract_lights.run_if(enabled));
+    render.init_resource::<Lighting>().add_systems(
+        ExtractSchedule,
+        extract_lights
+            .after(super::emission::ExtractEmission)
+            .run_if(enabled),
+    );
 }
 
 #[derive(Component)]
@@ -342,6 +345,7 @@ fn extract_lights(
         >,
     >,
     lights: Extract<Query<(&GlobalTransform, &FxOmniLight)>>,
+    emission: Res<super::emission::Sources>,
     weather: Extract<Option<Res<Weather>>>,
     mut output: ResMut<Lighting>,
     mut fixed: Local<FixedLights>,
@@ -392,6 +396,7 @@ fn extract_lights(
             });
         }
     }
+    current.extend_from_slice(&emission.lights);
     if !rebuild && *current == output.previous_fx && output.grid.buffer().is_some() {
         return;
     }

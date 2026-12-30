@@ -12,6 +12,7 @@ var<private> guide_roughness: f32 = 0.78;
 var<private> guide_diffuse: vec3<f32>;
 var<private> guide_emission: f32;
 var<private> primary_visibility: f32 = 1.0;
+var<private> has_lightmap_visibility: bool;
 var<private> has_gloss: bool;
 var<private> primary_f0: vec3<f32> = vec3<f32>(0.04);
 var<private> primary_occlusion: f32 = 1.0;
@@ -26,6 +27,7 @@ fn capture_specular_occlusion(value: f32) {
 
 fn capture_primary_visibility(value: f32) {
     primary_visibility = value;
+    has_lightmap_visibility = true;
 }
 
 fn capture_diffuse(normal: vec3<f32>, linear_albedo: vec3<f32>) {
@@ -140,7 +142,7 @@ fn direct_color(
     return vec4<f32>(sqrt(max(linear, vec3<f32>(0.0))), encoded.a);
 }
 
-// The original lit omni / spot passes evaluate one primary light per
+// The original lit passes evaluate one primary light per
 // surface. The last lightmap bank (or model grid) encodes its visibility.
 // Opaque RT draws receive the same light in trace instead. Translucent
 // edges and cutouts drawn after that pass still need the raster lighting.
@@ -149,6 +151,10 @@ fn primary_color(
     fog: f32, visibility: f32, exposure: f32,
 ) -> vec4<f32> {
     @if(!HYBRID && !TRACED_MATERIAL) {
+        if light[0].w < 0.0 && has_lightmap_visibility {
+            return direct_color(encoded, vertex, light[0].xyz, light[1].rgb,
+                visibility * primary_visibility * fog * exposure);
+        }
         if light[0].w > 0.0 && visibility * primary_visibility > 0.0 {
             let direct_light = primary_direction(light, vertex);
             return direct_color(encoded, vertex, direct_light.direction, light[1].rgb * direct_light.weight,

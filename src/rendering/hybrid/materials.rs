@@ -134,7 +134,16 @@ impl HitTexture {
                 };
                 Some(Emission::new(map.id(), scale, mask))
             }
-            ZombieEyes(_) | Crystal3Layer { .. } => Some(Emission::new(color, 1.0, false)),
+            Crystal3Layer {
+                textures,
+                constants,
+                ..
+            } => Some(Emission::new(
+                textures.layers[2].0.id(),
+                constants.source[9].z,
+                false,
+            )),
+            ZombieEyes(_) => Some(Emission::new(color, 1.0, false)),
             _ => None,
         };
         Some(Self { color, emission })
@@ -389,7 +398,12 @@ impl HitMaterials {
                 color_origin.x,
                 color_origin.y,
                 emission_tile,
-                u32::from(cutoff),
+                u32::from(cutoff)
+                    | if emission_tile >= 2 {
+                        super::emission::tag(key) << 8
+                    } else {
+                        0
+                    },
             ]
             .map(u32::to_le_bytes);
             changed = true;
@@ -530,6 +544,7 @@ fn update(
 #[test]
 fn only_material_images_can_feed_the_planar_ray_atlas() {
     let mut map = MapMaterial {
+        emission: None,
         layout: default(),
         shader: default(),
         textures: Vec::new(),
@@ -602,7 +617,9 @@ fn ray_material_updates_distinguish_motion_rebinding_and_late_images() {
         Some(1)
     );
     assert_eq!(table.tiles.live[&TileKey::Color(texture.color)].1, 2);
-    assert_eq!(u32::from_le_bytes(table.records[1][3]), 90);
+    let flags = u32::from_le_bytes(table.records[1][3]);
+    assert_eq!(flags & 255, 90);
+    assert_eq!(flags >> 8, super::emission::tag(lamp));
     assert_eq!(
         table.refresh(&scene, |_| unreachable!(), |_, _| unreachable!()),
         None

@@ -294,6 +294,9 @@ impl MaterialDefinition {
         let shader = server.load(format!("shaders/{family}.wesl"));
         Ok((
             Box::new(MapMaterial {
+                emission: super::hybrid::emission::Material::mapped(
+                    family, program, &textures, &constants,
+                ),
                 layout,
                 shader,
                 textures,

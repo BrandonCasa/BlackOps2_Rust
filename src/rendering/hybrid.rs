@@ -1,5 +1,6 @@
 use crate::upscale::Dlss;
 pub(super) mod animation;
+pub(super) mod emission;
 pub(super) mod gbuffer;
 mod lights;
 pub(crate) use lights::Fixture;
@@ -19,6 +20,7 @@ use bevy::{
     render::{
         Render, RenderApp, RenderStartup, RenderSystems,
         camera::TemporalJitter,
+        diagnostic::RecordDiagnostics,
         render_resource::*,
         renderer::{RenderAdapterInfo, RenderContext, RenderDevice, RenderQueue, ViewQuery},
         texture::{CachedTexture, TextureCache},
@@ -78,6 +80,7 @@ struct SceneStats {
 #[cfg(feature = "dev-tools")]
 #[derive(Default, serde::Serialize)]
 struct TraceStats {
+    emissive_lights: emission::Stats,
     completed_frames: u64,
     spatial_denoise: bool,
     weapon_resolves: u64,
@@ -99,6 +102,8 @@ pub(super) fn weapon_resolved() {
 pub(crate) fn inspect() -> serde_json::Value {
     let mut data = serde_json::to_value(&*TRACES.lock().unwrap()).unwrap();
     data["mode"] = serde_json::json!(active_mode());
+    data["contact_shadows"] = super::contact::inspect();
+    data["gel"] = super::gel::diagnostics::inspect();
     data
 }
 
@@ -130,6 +135,7 @@ impl Plugin for HybridPlugin {
             return;
         }
         app.add_plugins(animation::AnimationPlugin);
+        emission::install(app);
         let render = app.sub_app_mut(RenderApp);
         scene::install(render);
         materials::install(render);
@@ -182,11 +188,11 @@ pub(crate) fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> b
         && limits.max_blas_geometry_count > 0
         && limits.max_blas_primitive_count > 0
         && limits.max_tlas_instance_count > 0
-        && limits.max_bindings_per_bind_group >= 19
+        && limits.max_bindings_per_bind_group >= 20
         && limits.max_uniform_buffers_per_shader_stage >= 2
         && limits.max_samplers_per_shader_stage >= 1
         && limits.max_storage_buffers_per_shader_stage >= 6
-        && limits.max_sampled_textures_per_shader_stage >= 6
+        && limits.max_sampled_textures_per_shader_stage >= 7
         && limits.max_storage_textures_per_shader_stage >= 1
         && limits.max_color_attachments >= 3
         && limits.max_color_attachment_bytes_per_sample >= 24
@@ -377,6 +383,7 @@ pub(crate) struct HybridOutput {
     clip_from_world: Mat4,
     frame: Option<u32>,
     history_valid: bool,
+    emissive_lights: bool,
     pub(super) index: usize,
 }
 
@@ -444,6 +451,7 @@ fn allocate(
         clip_from_world: Mat4::IDENTITY,
         frame: None,
         history_valid: false,
+        emissive_lights: false,
         index: 0,
     }
 }
@@ -459,6 +467,7 @@ fn prepare(
     queue: Res<RenderQueue>,
     pipelines: Res<Pipelines>,
     lights: Res<Lighting>,
+    emission: Res<emission::Sources>,
     frame: Res<bevy::diagnostic::FrameCount>,
     mut textures: ResMut<TextureCache>,
     mut views: Query<
@@ -516,8 +525,11 @@ fn prepare(
             jitter.jitter_projection(&mut projection, size.as_vec2());
         }
         let matrix = projection * view.world_from_view.to_matrix().inverse();
-        let valid =
-            out.rendered && out.frame == Some(frame.0.wrapping_sub(1)) && !history_reset((sr, rr));
+        let valid = out.rendered
+            && out.emissive_lights == emission.enabled
+            && out.frame == Some(frame.0.wrapping_sub(1))
+            && !history_reset((sr, rr));
+        out.emissive_lights = emission.enabled;
         let sun = scene.sun_position;
         let mut uniforms = TraceView {
             world_from_clip: matrix.inverse(),
@@ -582,12 +594,15 @@ pub(super) fn trace(
     scene: Res<scene::RayScene>,
     materials: Res<materials::HitMaterials>,
     lights: Res<Lighting>,
+    emission: Res<emission::Radiance>,
     masks: Res<super::projectors::Prepared>,
     mut ctx: RenderContext,
 ) {
     let (color, depth, Some(mut out)) = view.into_inner() else {
         return;
     };
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
     let encoder = ctx.command_encoder();
     let (Some(tlas), Some(materials), Some(gbuffer), Some(atlas), Some(triangles)) = (
         &scene.tlas,
@@ -649,6 +664,7 @@ pub(super) fn trace(
             (16, &masks.view),
             (17, &masks.sampler),
             (18, masks.table.binding().unwrap()),
+            (19, &emission.colors),
         )),
     );
     let group = device.create_bind_group(
@@ -672,6 +688,7 @@ pub(super) fn trace(
             (16, &masks.view),
             (17, &masks.sampler),
             (18, masks.table.binding().unwrap()),
+            (19, &emission.colors),
         )),
     );
     if !out.history_valid {
@@ -679,6 +696,7 @@ pub(super) fn trace(
     }
     let mut dispatch =
         |label, pipeline: &ComputePipeline, inputs: &BindGroup, size: UVec2, tile| {
+            let span = diagnostics.time_span(encoder, label);
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some(label),
                 timestamp_writes: None,
@@ -686,6 +704,8 @@ pub(super) fn trace(
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, inputs, &[]);
             pass.dispatch_workgroups(size.x.div_ceil(tile), size.y.div_ceil(tile), 1);
+            drop(pass);
+            span.end(encoder);
         };
     let size = out.size;
     dispatch(

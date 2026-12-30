@@ -16,6 +16,24 @@ struct LightGrid {
     lights: array<Light>,
 }
 @group(0) @binding(13) var<storage, read> grid: LightGrid;
+@group(0) @binding(19) var emitter_radiance: texture_2d<f32>;
+
+fn is_emitter(light: Light) -> bool {
+    return light.direction_outer.w < -1.0;
+}
+
+fn light_color(light: Light) -> vec3f {
+    if is_emitter(light) {
+        let slot = u32(light.rgb_inner.w);
+        return textureLoad(emitter_radiance, vec2u(slot % 256u, slot / 256u), 0).rgb;
+    }
+    return light.rgb_inner.rgb;
+}
+
+fn light_span(p: vec3f) -> vec2u {
+    let cell = vec2u(clamp(p.xz / 8.0 + 32.0, vec2f(0), vec2f(63)));
+    return grid.cells[cell.y * 64u + cell.x];
+}
 struct TraceView {
     world_from_clip: mat4x4f,
     previous_clip_from_world: mat4x4f,
@@ -149,7 +167,7 @@ fn covered(hit: RayIntersection) -> bool {
     let a = mix(taps.x, taps.y, f.x);
     let b = mix(taps.z, taps.w, f.x);
     let coverage = vertex * mix(a, b, f.y);
-    return select(coverage >= 128.0 / 255.0, coverage > 0.0, tile.w == 1u);
+    return select(coverage >= 128.0 / 255.0, coverage > 0.0, (tile.w & 255u) == 1u);
 }
 
 fn visible(p: vec3f, direction: vec3f, distance: f32) -> bool {
@@ -171,6 +189,7 @@ struct Hit {
     water: bool,
     albedo: vec3f,
     emission: vec3f,
+    emitter_tag: u32,
 }
 
 fn emission_at(pixel: vec2u) -> vec3f {
@@ -210,7 +229,7 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     let id = hit.instance_custom_data + hit.geometry_index;
     let tile = materials[id];
     if tile.z == 0u {
-        return Hit(hit.t, faceForward(n, direction, n), tile.w != 0u, vec3f(0), vec3f(0));
+        return Hit(hit.t, faceForward(n, direction, n), tile.w != 0u, vec3f(0), vec3f(0), 0u);
     }
     // Bilinear secondary hits without bleeding into adjacent 64x64 tiles.
     let uv = hit_uv(hit, id);
@@ -223,10 +242,17 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
         let origin = vec2u(index % 64u, index / 64u) * 64u;
         emission = hit_emission(origin, uv);
     }
-    return Hit(hit.t, faceForward(n, direction, n), false, color * color, emission);
+    return Hit(hit.t, faceForward(n, direction, n), false, color * color, emission, tile.w >> 8u);
 }
 
 fn falloff(light: Light, from_light: vec3f, d: f32) -> vec3f {
+    if is_emitter(light) {
+        // Projected solid angle of a disc divided by pi. Bounded at contact,
+        // inverse square at distance and smoothly culled at the grid radius.
+        let r2 = light.emitter_radius * light.emitter_radius;
+        let edge = 1.0 - smoothstep(0.65, 1.0, d / light.position_radius.w);
+        return vec3f(edge * r2 / (r2 + d * d));
+    }
     let cone = light.direction_outer;
     if light.projector.y > 0.0 {
         let cosine = dot(cone.xyz, from_light);
@@ -279,8 +305,7 @@ struct Lamps {
 }
 
 fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
-    let cell = vec2u(clamp(p.xz / 8.0 + 32.0, vec2f(0), vec2f(63)));
-    let span = grid.cells[cell.y * 64u + cell.x];
+    let span = light_span(p);
     var first: Candidate;
     var second: Candidate;
     var spare: Candidate;
@@ -292,8 +317,9 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
         if (light.projector.y == 0.0 && d2 >= radius * radius)
             || d2 <= BIAS * BIAS || dot(n, delta) <= 0.0 { continue; }
         let d = sqrt(d2);
+        if is_emitter(light) && d <= light.shell { continue; }
         let dir = delta / d;
-        let rgb = light.rgb_inner.rgb * (dot(n, dir) * falloff(light, -dir, d));
+        let rgb = light_color(light) * (dot(n, dir) * falloff(light, -dir, d));
         let power = luminance(rgb);
         if power <= max(0.0001, select(second.power, spare.power, budget == 2u)) { continue; }
         let candidate = Candidate(rgb, power, dir, d - light.shell, light.emitter_radius / d, i);
@@ -373,6 +399,27 @@ fn save_radiance(slot: CacheSlot, value: vec3f) {
 struct Path {
     radiance: vec3f,
     distance: f32,
+    reflected_emission: vec3f,
+}
+
+// Direct visibility samples already integrate this surface over the diffuse
+// lobe. Retain its textured ray hit for reflections. Unrepresented materials,
+// distant emitters and the baseline renderer keep the original BSDF estimate.
+fn emitter_at(receiver: vec3f, hit: vec3f, tag: u32) -> vec4f {
+    let span = light_span(receiver);
+    var closest = 1e20;
+    var result = vec4f(0);
+    for (var i = span.x; i < span.y; i++) {
+        let lamp = grid.lights[i];
+        if !is_emitter(lamp) || lamp.projector.x != f32(tag) { continue; }
+        let d = distance(lamp.position_radius.xyz, hit);
+        if d < closest && d <= 2.0 * lamp.emitter_radius
+            && distance(receiver, lamp.position_radius.xyz) < lamp.position_radius.w {
+            result = vec4f(light_color(lamp), 1);
+            closest = d;
+        }
+    }
+    return result;
 }
 
 fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
@@ -394,6 +441,16 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
             result.distance = hit.distance;
         }
         let n = hit.normal;
+        var glow = hit.emission;
+        if hit.emitter_tag != 0u {
+            let lamp = emitter_at(p, p + hit.distance * direction, hit.emitter_tag);
+            if lamp.a > 0.0 {
+                if bounce == 0u && any(lamp.rgb > vec3f(0)) {
+                    result.reflected_emission = glow;
+                }
+                glow = vec3f(0);
+            }
+        }
         p += hit.distance * direction + BIAS * n;
         if hit.water {
             direction = reflect(direction, n);
@@ -405,17 +462,17 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
         // Most nearby paths hit the same cells. Amortize refreshes while
         // retaining the staggered 32-frame invalidation in slot_for.
         if cached.x >= 0.0 && (bounce > 0u || random() > 0.025 * view.options.x) {
-            result.radiance += throughput * (hit.emission + hit.albedo * cached);
+            result.radiance += throughput * (glow + hit.albedo * cached);
             break;
         }
         let irradiance = irradiance_at(p, n);
         if bounce > 0u {
-            result.radiance += throughput * (hit.emission + hit.albedo * irradiance);
+            result.radiance += throughput * (glow + hit.albedo * irradiance);
             break;
         }
         first_slot = slot;
         first_albedo = hit.albedo;
-        first_emission = hit.emission;
+        first_emission = glow;
         old = cached;
         result.radiance = irradiance;
         direction = cosine_ray(n);
@@ -535,6 +592,7 @@ fn previous_at(pixel: vec2i, size: vec2u, expected_depth: f32, n: vec3f,
 fn local_light(c: Candidate, visibility: f32, diffuse: vec3f, n: vec3f, v: vec3f,
     roughness: f32, f0: f32) -> vec3f {
     if visibility <= 0.0 || c.power <= 0.0 { return vec3f(0); }
+    if is_emitter(grid.lights[c.id]) { return c.rgb * visibility * diffuse; }
     let width = sqrt(min(1.0, roughness * roughness + 0.5 * c.angular_radius));
     return c.rgb * visibility * (diffuse + direct_specular(n, v, c.dir, width, vec3f(f0)));
 }
@@ -650,7 +708,8 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
         let spec_pdf = pdf_scale / (f * f);
         let scale = 1.0 / max(1e-10, f32(count) * mix(nl, spec_pdf, share));
         if !water { gi += path.radiance * (nl * scale); }
-        reflection.radiance += path.radiance * (spec_pdf * scale * smith(nl, alpha) * fresnel(f0, dot(v, h)));
+        reflection.radiance += (path.radiance + path.reflected_emission)
+            * (spec_pdf * scale * smith(nl, alpha) * fresnel(f0, dot(v, h)));
         if glossy { reflection.distance = path.distance; }
     }
     if view.options.w > 0.0 && !water {

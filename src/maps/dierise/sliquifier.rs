@@ -15,6 +15,10 @@ use crate::{
 use avian3d::prelude::{Sensor, SpatialQuery};
 use std::collections::HashMap;
 
+mod pools;
+pub(crate) use pools::{GooPool, POOL_LIMIT};
+use pools::{Pools, Spot};
+
 pub(super) struct Plugin;
 impl bevy::app::Plugin for Plugin {
     fn build(&self, app: &mut App) {
@@ -41,20 +45,14 @@ impl bevy::app::Plugin for Plugin {
 }
 
 #[derive(Resource, Default)]
-pub(super) struct Goo {
-    spots: Vec<Spot>,
+pub(crate) struct Goo {
+    spots: Pools,
     bursts: Vec<Burst>,
     marked: Vec<Marked>,
     active_shots: HashMap<u32, u32>,
     kills: u32,
     chained: u32,
     pub(super) best_shot: u32,
-}
-struct Spot {
-    origin: Vec3,
-    normal: Vec3,
-    delay: f32,
-    life: f32,
 }
 type Floors<'w, 's> =
     Query<'w, 's, Has<MovingPlatform>, (Without<Player>, Without<Zombie>, Without<Sensor>)>;
@@ -79,6 +77,10 @@ struct Marked {
 const GOO: &str = "weapon.slip_goo_zm";
 
 impl Goo {
+    pub(crate) fn pools(&self) -> impl ExactSizeIterator<Item = GooPool> + '_ {
+        self.spots.active()
+    }
+
     fn record_kill(&mut self, hit: &Impact, point: Vec3) -> Option<u32> {
         let chain = if slip(hit.source.id()) {
             // Each bolt has one direct victim. Even a marked zombie starts
@@ -143,7 +145,18 @@ fn impact(
         let Ok((pose, player)) = players.get(hit.owner) else {
             continue;
         };
-        let start = hit.point + (player.eye(pose) - hit.point).normalize_or_zero() * 6. * INCH;
+        // The swept bolt's centre is already just above an upward face.
+        // Casting straight down keeps even the initial core on the splash.
+        // Back away from walls before tracing to the supporting floor.
+        let start = if hit.normal.y >= game.tuning.physics.ground_normal_min
+            && hit
+                .target
+                .is_none_or(|(_, region)| region == HitRegion::None)
+        {
+            hit.point
+        } else {
+            hit.point + (player.eye(pose) - hit.point).normalize_or_zero() * 6. * INCH
+        };
         let life = if hit.weapon.0.contains("_upgraded") {
             36.
         } else {
@@ -234,9 +247,9 @@ fn propagate(
             });
             if spots.len() < 8
                 && session.one_in(6)
-                && !spots.iter().any(|s| s.contains(pose.translation))
                 && let Some(spot) =
                     Spot::on_floor(pose.translation + Vec3::Y, 24., &spatial, &floors)
+                && !spots.touches(spot.origin)
             {
                 spots.push(spot);
             }
@@ -320,21 +333,7 @@ impl Spot {
         if floors.get(hit.entity).ok()? || hit.normal.y <= 0. {
             return None;
         }
-        Some(Self {
-            origin: start - Vec3::Y * hit.distance,
-            normal: hit.normal,
-            delay: 0.5,
-            life,
-        })
-    }
-
-    fn contains(&self, p: Vec3) -> bool {
-        let d = p - self.origin;
-        self.delay <= 0. && d.y.abs() < 48. * INCH && d.xz().length_squared() < (60. * INCH).powi(2)
-    }
-
-    fn touches(&self, feet: Vec3) -> bool {
-        self.contains(feet) && (feet - self.origin).dot(self.normal).abs() < 6. * INCH
+        Some(Self::new(start - Vec3::Y * hit.distance, hit.normal, life))
     }
 }
 
@@ -355,29 +354,10 @@ fn slick(
         ),
     >,
 ) {
-    let dt = time.delta_secs();
-    goo.spots.retain_mut(|s| {
-        let initial = s.delay > 0.;
-        if initial {
-            s.delay -= dt;
-        }
-        if s.delay > 0. {
-            return true;
-        }
-        if initial || s.life > 24. && s.life - dt <= 24. {
-            crate::native_fx::emit(
-                &mut commands,
-                "maps/zombie/fx_zmb_goo_splat",
-                Transform::from_translation(s.origin)
-                    .with_rotation(Quat::from_rotation_arc(Vec3::X, s.normal)),
-            );
-        }
-        s.life -= dt;
-        s.life > 0.
-    });
+    goo.spots.advance(time.delta_secs());
     for (pose, player, mut terrain) in &mut players {
         let feet = pose.translation - Vec3::Y * player.height * 0.5;
-        let on_goo = goo.spots.iter().any(|s| s.touches(feet));
+        let on_goo = goo.spots.touches(feet);
         if terrain.goo_contact != on_goo {
             terrain.goo_contact = on_goo;
             if on_goo && player.grounded {
@@ -386,14 +366,14 @@ fn slick(
         }
     }
     for (e, pose, mut z, life, sliding) in &mut zombies {
-        if life.state() != LifeState::ActorAlive || (!sliding && goo.spots.is_empty()) {
+        if life.state() != LifeState::ActorAlive || (!sliding && goo.pools().len() == 0) {
             continue;
         }
         let Some(enemy) = game.content.enemy(&z.definition) else {
             continue;
         };
         let feet = pose.translation - crate::enemies::body_center(enemy, z.crawler());
-        let on = goo.spots.iter().any(|s| s.touches(feet));
+        let on = goo.spots.touches(feet);
         if sliding {
             if !on && z.stunned <= 0. {
                 commands.entity(e).remove::<Sliding>();
@@ -413,7 +393,11 @@ fn slick(
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if let Some(goo) = world.get_resource::<Goo>() {
-        result["sliquifier"] = serde_json::json!({"pools":goo.spots.iter().map(|s|s.origin.to_array()).collect::<Vec<_>>(),
+        result["sliquifier"] = serde_json::json!({"pools":goo.spots.centers().collect::<Vec<_>>(),
+            "wet":goo.pools().map(|p|serde_json::json!({
+                "origin":p.origin.to_array(),"normal":p.normal.to_array(),
+                "radius":p.radius,"age":p.age,"remaining":p.remaining
+            })).collect::<Vec<_>>(),
             "kills":goo.kills,"chained":goo.chained,"marked":goo.marked.len(),
             "best_shot":goo.best_shot,"pending_bursts":goo.bursts.len()});
         result["sliquifier"]["flight"] = fx::flight(world);
@@ -583,6 +567,114 @@ mod tests {
     }
 
     #[test]
+    fn two_shooters_share_exact_floor_impacts_but_walls_still_back_off() {
+        use avian3d::prelude::RigidBody;
+        let mut app = crate::test_support::fixed_physics_app();
+        app.init_resource::<Goo>()
+            .init_resource::<DamageQueue>()
+            .insert_resource(crate::test_support::GAME.clone())
+            .add_message::<ProjectileImpact>();
+        let world = app.world_mut();
+        let [left, right] = [-3., 3.].map(|x| {
+            world
+                .spawn((
+                    crate::test_support::standing_player(1.8, 1.6),
+                    Transform::from_xyz(x, 0.9, 0.),
+                ))
+                .id()
+        });
+        let floor = world
+            .spawn((
+                RigidBody::Static,
+                Collider::cuboid(9., 1., 4.),
+                Transform::from_xyz(0., -0.5, 0.),
+            ))
+            .id();
+        // A raised chip just to the side of the point must not steal a hit.
+        world.spawn((
+            RigidBody::Static,
+            Collider::cuboid(0.04, 0.08, 0.2),
+            Transform::from_xyz(0.13, 0.04, 0.),
+        ));
+        let wall = world
+            .spawn((
+                RigidBody::Static,
+                Collider::cuboid(0.2, 2., 1.),
+                Transform::from_xyz(2.6, 1., 0.),
+            ))
+            .id();
+        let ramp_normal = Vec3::new(-0.6, 0.8, 0.);
+        let ramp = world
+            .spawn((
+                RigidBody::Static,
+                Collider::cuboid(2., 0.5, 2.),
+                Transform::from_translation(Vec3::X * 6. - ramp_normal * 0.25)
+                    .with_rotation(Quat::from_rotation_arc(Vec3::Y, ramp_normal)),
+            ))
+            .id();
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        for (owner, weapon, target, point, normal) in [
+            (left, "weapon.slipgun_zm", floor, Vec3::Y * INCH, Vec3::Y),
+            (
+                right,
+                "weapon.slipgun_upgraded_zm",
+                floor,
+                Vec3::Y * INCH,
+                Vec3::Y,
+            ),
+            (
+                left,
+                "weapon.slip_bolt_zm",
+                wall,
+                Vec3::new(2.5 - INCH, 1., 0.),
+                Vec3::NEG_X,
+            ),
+            (
+                right,
+                "weapon.slip_bolt_upgraded_zm",
+                ramp,
+                Vec3::new(6., 0.04, 0.),
+                ramp_normal,
+            ),
+        ] {
+            world.write_message(ProjectileImpact {
+                owner,
+                weapon: WeaponId(weapon.into()),
+                point,
+                direction: Dir3::NEG_Y,
+                normal,
+                target: Some((target, HitRegion::None)),
+            });
+        }
+        world.run_system_once(impact).unwrap();
+        let wet = world.resource::<Goo>().pools().collect::<Vec<_>>();
+        assert_eq!(wet.len(), 3);
+        assert!(wet[0].origin.abs_diff_eq(Vec3::ZERO, 1e-5));
+        assert_eq!(wet[0].remaining, 36.);
+        assert!((2.31..2.34).contains(&wet[1].origin.x));
+        assert_eq!(wet[1].remaining, 24.);
+        assert!(wet[2].origin.abs_diff_eq(Vec3::X * 6., 1e-5));
+        assert!(wet[2].normal.abs_diff_eq(ramp_normal, 1e-5));
+        // Players sample the same advancing edge, independent of who fired.
+        world.get_mut::<Transform>(left).unwrap().translation.x = 0.;
+        world.get_mut::<Transform>(right).unwrap().translation.x = 0.8;
+        let contact = |w: &World, e| w.get::<TerrainMotion>(e).unwrap().goo_contact;
+        for (dt, expected) in [
+            (0.015625, [true, false]),
+            (0.2, [true, true]),
+            (36., [false, false]),
+        ] {
+            world
+                .resource_mut::<Time<Fixed>>()
+                .advance_by(std::time::Duration::from_secs_f32(dt));
+            world.run_system_once(slick).unwrap();
+            assert_eq!([contact(world, left), contact(world, right)], expected);
+        }
+    }
+
+    #[test]
     fn goo_slide_sweeps_the_hull_recovers_and_rearms_only_after_exit() {
         use crate::origins::{
             AnimationDefinition, AnimationRootMotion, ContentId, EnemyAnimation,
@@ -675,15 +767,10 @@ mod tests {
         world
             .resource_mut::<Time<Fixed>>()
             .advance_by(std::time::Duration::from_secs_f32(1. / 64.));
-        world.resource_mut::<Goo>().spots.push(Spot {
-            origin: Vec3::ZERO,
-            normal: Vec3::Y,
-            delay: 0.5,
-            life: 24.,
-        });
-        for _ in 0..31 {
-            world.run_system_once(slick).unwrap();
-        }
+        world
+            .resource_mut::<Goo>()
+            .spots
+            .push(Spot::new(Vec3::ZERO, Vec3::Y, 24.));
         assert!(world.get::<Sliding>(actor).is_none());
         assert_eq!(
             world.get::<Zombie>(actor).unwrap().action,
@@ -763,12 +850,9 @@ mod tests {
 
     #[test]
     fn goo_contact_follows_the_floor_plane_instead_of_the_body_center() {
-        let pool = Spot {
-            origin: Vec3::ZERO,
-            normal: Vec3::new(-0.6, 0.8, 0.),
-            delay: 0.,
-            life: 1.,
-        };
+        let mut pool = Pools::default();
+        pool.push(Spot::new(Vec3::ZERO, Vec3::new(-0.6, 0.8, 0.), 24.));
+        pool.advance(1.);
         assert!(pool.touches(Vec3::new(1., 0.75, 0.)));
         assert!(!pool.touches(Vec3::X));
         assert!(!pool.touches(Vec3::Y));

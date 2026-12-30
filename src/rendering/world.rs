@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::Arc,
 };
@@ -513,6 +513,7 @@ impl LoadedWorld {
             .map(|probe| super::material::image(server, &probe.reflection_image))
             .collect();
         let mut bound = HashMap::new();
+        let mut pipelines = HashSet::new();
         let mut refraction = Vec::new();
         let mut missing = BTreeMap::new();
         let mut images = HashMap::new();
@@ -541,6 +542,11 @@ impl LoadedWorld {
                     }
                 }
                 let stride = material.auxiliary_stride();
+                pipelines.insert(material.pipeline_key(
+                    state,
+                    source.bsp_pass(),
+                    self.geometry.vertex_stride,
+                ));
                 let handle = materials.add(material);
                 if let Some(slot) = resolved {
                     refraction.push((handle.id(), slot));
@@ -623,6 +629,7 @@ impl LoadedWorld {
         let root = commands
             .spawn((
                 NativeWorldRoot { images },
+                WorldPipelines(pipelines.into_iter().collect()),
                 Transform::IDENTITY,
                 Visibility::Hidden,
                 Name::new("Origins original world"),
@@ -825,10 +832,40 @@ impl LoadedWorld {
     }
 }
 
+fn surface_primary(
+    source: &crate::native_fx::lighting::Source,
+    key: u64,
+    eye: Vec3,
+    bsp_scene: Option<&NativeWorldScene>,
+) -> [Vec4; 4] {
+    // Bits 44..52 select the authored primary light. BSP and model shaders
+    // share this layout, but model shaders already evaluate their own sun.
+    let index = ((key >> 44) & 255) as usize;
+    if index != 0 && index == source.sun_index as usize
+        && let Some(scene) = bsp_scene
+    {
+        // A negative radius denotes the direction towards the sun, in the
+        // same Z-up basis as the material normal. No eye translation applies.
+        return [
+            scene.sun_position.with_w(-1.),
+            scene.sun_diffuse,
+            Vec4::ZERO,
+            Vec4::ZERO,
+        ];
+    }
+    source.primary.get(index).map_or([Vec4::ZERO; 4], |light| {
+        super::native_light::primary_rows(index, light, eye)
+    })
+}
+
 pub(crate) fn object_constants(
     lights: Option<Res<crate::native_fx::lighting::Source>>,
     camera: Query<
-        (&GlobalTransform, &bevy::camera::visibility::VisibleEntities),
+        (
+            &GlobalTransform,
+            &bevy::camera::visibility::VisibleEntities,
+            Option<&NativeWorldScene>,
+        ),
         With<super::GameCamera>,
     >,
     mut surfaces: Query<(
@@ -842,9 +879,10 @@ pub(crate) fn object_constants(
     )>,
     mut commands: Commands,
 ) {
-    let Ok((camera, visible)) = camera.single() else {
+    let Ok((camera, visible, scene)) = camera.single() else {
         return;
     };
+    let scene = scene.filter(|_| crate::rendering::RenderFeature::BspSun.enabled());
     let inverse_frame = source_frame().inverse();
     let eye = inverse_frame.transform_point3(camera.translation());
     let to_eye = Mat4::from_translation(-eye) * inverse_frame;
@@ -864,19 +902,12 @@ pub(crate) fn object_constants(
             continue;
         };
         let matrix = to_eye * transform.to_matrix();
-        let primary = primary
-            .and_then(|source| {
-                // Bits 44..52 identify the authored primary in both static draw
-                // keys. Water already binds its own native projected light.
-                let key = bsp
-                    .map(|s| s.sort_key)
-                    .or_else(|| placement.map(|s| s.sort_key.0))?;
-                let index = ((key >> 44) & 255) as usize;
-                source.primary.get(index).map(|light| (index, light))
-            })
-            .map_or([Vec4::ZERO; 4], |(index, light)| {
-                super::native_light::primary_rows(index, light, eye)
-            });
+        // Water binds its own projected light.
+        let primary = match (primary, bsp, placement) {
+            (Some(source), Some(surface), _) => surface_primary(source, surface.sort_key, eye, scene),
+            (Some(source), _, Some(model)) => surface_primary(source, model.sort_key.0, eye, None),
+            _ => [Vec4::ZERO; 4],
+        };
         let constants = NativeWorldObject {
             world_rows: std::array::from_fn(|i| matrix.row(i)),
             reflection_lighting_sh0: lighting.0[0],
@@ -894,6 +925,36 @@ pub(crate) fn object_constants(
         } else {
             commands.entity(entity).insert(constants);
         }
+    }
+}
+
+#[test]
+fn bsp_sun_is_directional_and_only_applies_to_its_authored_surfaces() {
+    let source = crate::native_fx::lighting::Source {
+        primary: Vec::new(),
+        sun: Vec3::ONE,
+        sun_index: 1,
+    };
+    let sun = SunLightDefinition::from_world_sun(Vec3::new(-30., 90., 0.), Vec4::ONE);
+    let mut scene = NativeWorldScene {
+        sun_position: sun.dir.extend(0.),
+        sun_diffuse: Vec4::new(14., 12., 8., 1.),
+        ..default()
+    };
+    let key = (1_u64 << 44) | 0x9000_02;
+    let rows = surface_primary(&source, key, Vec3::ZERO, Some(&scene));
+    assert!(rows[0].abs_diff_eq(Vec4::new(0., 0.8660254, 0.5, -1.), 1e-5));
+    assert_eq!(rows[1], scene.sun_diffuse);
+    assert_eq!(surface_primary(&source, key, Vec3::splat(400.), Some(&scene)), rows);
+    scene.sun_diffuse *= 0.4;
+    assert_eq!(surface_primary(&source, key, Vec3::ZERO, Some(&scene))[1], scene.sun_diffuse);
+    // No model, inactive primary, or unrelated light may take the BSP sun path.
+    assert_eq!(surface_primary(&source, key, Vec3::ZERO, None), [Vec4::ZERO; 4]);
+    for other in [0, 2, 255] {
+        assert_eq!(
+            surface_primary(&source, other << 44, Vec3::ZERO, Some(&scene)),
+            [Vec4::ZERO; 4]
+        );
     }
 }
 

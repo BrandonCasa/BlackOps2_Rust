@@ -799,6 +799,28 @@ impl NativeWorldMaterial {
         }
     }
 
+    fn map_shader(&self) -> Option<Handle<Shader>> {
+        match self {
+            Self::Map(material) => Some(material.shader.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn pipeline_key(
+        &self,
+        state: NativeWorldState,
+        pass: NativeWorldPass,
+        vertex_stride: u64,
+    ) -> NativePipelineKey {
+        NativePipelineKey {
+            map_shader: self.map_shader(),
+            family: self.family(),
+            state,
+            hybrid: super::hybrid::enabled() && pass != NativeWorldPass::Translucent,
+            vertex_stride,
+        }
+    }
+
     fn family(&self) -> NativeWorldFamily {
         match self {
             Self::Map(material) => NativeWorldFamily::Map(material.layout),
@@ -1328,6 +1350,7 @@ impl Plugin for NativeWorldPlugin {
                 ExtractComponentPlugin::<NativeWorldScene>::default(),
                 ExtractComponentPlugin::<NativeWorldObject>::default(),
                 ExtractComponentPlugin::<NativeWorldSurface>::default(),
+                ExtractComponentPlugin::<WorldPipelines>::default(),
                 UniformComponentPlugin::<NativeWorldScene>::default(),
                 RenderAssetPlugin::<PreparedNativeMaterial, GpuImage>::default(),
                 RenderAssetPlugin::<PreparedNativeGeometry>::default(),
@@ -1369,7 +1392,7 @@ impl Plugin for NativeWorldPlugin {
             .add_systems(
                 Render,
                 (
-                    queue_native_world.in_set(RenderSystems::Queue),
+                    (warm_world_pipelines, queue_native_world).in_set(RenderSystems::Queue),
                     prepare_object_uniforms.in_set(RenderSystems::PrepareResources),
                     prepare_uniform_groups.in_set(RenderSystems::PrepareBindGroups),
                     sort_binned_render_phase::<Opaque3d>.in_set(RenderSystems::PhaseSort),
@@ -1424,18 +1447,72 @@ impl NativePipeline {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct NativePipelineKey {
     map_shader: Option<Handle<Shader>>,
-    depth_filtering: bool,
     hybrid: bool,
-    samples: u32,
     state: NativeWorldState,
     family: NativeWorldFamily,
     vertex_stride: u64,
 }
 
-impl SpecializedRenderPipeline for NativePipeline {
-    type Key = NativePipelineKey;
+impl NativePipelineKey {
+    fn for_view(self, msaa: &Msaa, depth: &ExtractedEffectView) -> (Self, u32, bool) {
+        let filtering = self.family.samples_depth() && depth.filtering;
+        (self, msaa.samples(), filtering)
+    }
+}
 
-    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+/// Prepare materials beyond the initial visibility set while images stream in.
+#[derive(Component, Clone, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[extract_component_filter(ChangedForRender<Self>)]
+pub(super) struct WorldPipelines(pub std::sync::Arc<[NativePipelineKey]>);
+
+#[derive(Component)]
+pub(super) struct QueuedWorldPipelines(Vec<CachedRenderPipelineId>);
+
+impl QueuedWorldPipelines {
+    pub(super) fn settled(&self, cache: &PipelineCache) -> bool {
+        use bevy::shader::ShaderCacheError;
+        // Bevy logs terminal errors and never retries them. A broken material
+        // outside the current view must not hold the loading screen forever.
+        self.0.iter().all(|&id| {
+            matches!(
+                cache.get_render_pipeline_state(id),
+                CachedPipelineState::Ok(_)
+                    | CachedPipelineState::Err(
+                        ShaderCacheError::ProcessShaderError(_)
+                            | ShaderCacheError::CreateShaderModule(_)
+                    )
+            )
+        })
+    }
+}
+
+fn warm_world_pipelines(
+    mut commands: Commands,
+    worlds: Query<(Entity, &WorldPipelines), Without<QueuedWorldPipelines>>,
+    views: Query<(&Msaa, &ExtractedEffectView), With<NativeWorldScene>>,
+    cache: Res<PipelineCache>,
+    pipeline: Res<NativePipeline>,
+    mut variants: ResMut<SpecializedRenderPipelines<NativePipeline>>,
+) {
+    for (entity, keys) in &worlds {
+        let Some((msaa, depth)) = views.iter().next() else {
+            return;
+        };
+        let ids = keys
+            .0
+            .iter()
+            .cloned()
+            .map(|key| variants.specialize(&cache, &pipeline, key.for_view(msaa, depth)))
+            .collect();
+        commands.entity(entity).insert(QueuedWorldPipelines(ids));
+    }
+}
+
+impl SpecializedRenderPipeline for NativePipeline {
+    type Key = (NativePipelineKey, u32, bool);
+
+    fn specialize(&self, (key, samples, depth_filtering): Self::Key) -> RenderPipelineDescriptor {
         use NativeWorldFamily::*;
         let buffers = key.family.vertex_buffers(key.vertex_stride);
         let (shader, vertex) = match key.family {
@@ -1545,7 +1622,7 @@ impl SpecializedRenderPipeline for NativePipeline {
             key.family.material_layout().clone(),
         ];
         if key.family.samples_depth() {
-            layout.push(effect_scene_layout(key.depth_filtering));
+            layout.push(effect_scene_layout(depth_filtering));
         }
         RenderPipelineDescriptor {
             label: Some("T6 lightmapped world".into()),
@@ -1567,7 +1644,7 @@ impl SpecializedRenderPipeline for NativePipeline {
                 key.hybrid,
                 key.state.depth_write,
             )),
-            ..key.state.raster_pipeline(key.samples)
+            ..key.state.raster_pipeline(samples)
         }
     }
 }
@@ -1604,10 +1681,7 @@ impl RenderAsset for PreparedNativeMaterial {
         ) else {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
-        let map_shader = match &source {
-            NativeWorldMaterial::Map(material) => Some(material.shader.clone()),
-            _ => None,
-        };
+        let map_shader = source.map_shader();
         let hit_texture = if super::hybrid::enabled() {
             super::hybrid::materials::HitTexture::world(&source)
         } else {
@@ -1847,22 +1921,17 @@ pub(crate) fn queue_native_world(
             let Some(material) = materials.get(surface.material) else {
                 continue;
             };
-            let depth_filtering = if material.family.samples_depth() {
-                let Some(view) = effect_view else {
-                    continue;
-                };
-                view.filtering
-            } else {
-                false
-            };
             let key = NativePipelineKey {
                 map_shader: material.map_shader.clone(),
-                depth_filtering,
                 hybrid: super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent,
-                samples: msaa.samples(),
                 state: surface.state,
                 family: material.family,
                 vertex_stride: geometry.vertex_stride,
+            };
+            let key = match effect_view {
+                Some(depth) => key.for_view(msaa, depth),
+                None if key.family.samples_depth() => continue,
+                None => (key, msaa.samples(), false),
             };
             let pipeline = variants.specialize(&cache, &pipeline, key);
             if let Some(motion) = motion.as_deref_mut() {

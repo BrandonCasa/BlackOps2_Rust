@@ -12,6 +12,32 @@ macro_rules! shader_entry {
     }};
 }
 
+// These passes have no imports or shader definitions. During a BRP render
+// comparison we can iterate just their source without relinking the game.
+// Keep embedded shaders as the default, including in dev-tools builds.
+macro_rules! standalone_pass {
+    ($app:expr, $file:literal) => {{
+        #[cfg(feature = "dev-tools")]
+        let local = std::env::var_os("ORIGINS_QA_SHADER_SOURCE").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+            && (std::env::var_os("ORIGINS_VALIDATOR_REPORT").is_some()
+                || std::env::var_os("ORIGINS_MP_BRP_PORT").is_some());
+        #[cfg(not(feature = "dev-tools"))]
+        let local = false;
+        if local {
+            let path = concat!("src/rendering/", $file);
+            let source = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("Failed to open the requested QA shader {path}: {e}"));
+            info!("Using working-tree QA shader {path}");
+            $app.world_mut()
+                .resource_mut::<Assets<Shader>>()
+                .add(Shader::from_wesl(source, concat!("rendering/", $file)))
+        } else {
+            shader_entry!($app, $file)
+        }
+    }};
+}
+
 // A broken export must reach the caller even from an IO task.
 macro_rules! require_export {
     ($valid:expr, $($message:tt)+) => {
@@ -21,6 +47,9 @@ macro_rules! require_export {
     };
 }
 
+mod contact;
+mod test_switch;
+pub(crate) use test_switch::RenderFeature;
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
@@ -28,6 +57,7 @@ pub(crate) mod geometry;
 pub(crate) use dlss::{GraphicsSupport, reset_history};
 pub(crate) mod fog;
 pub(crate) mod frame;
+mod gel;
 #[cfg(feature = "renzora")]
 mod history;
 pub(crate) mod hybrid;
@@ -192,6 +222,7 @@ impl Plugin for WorldRenderingPlugin {
         .add_systems(
             PostUpdate,
             (source_camera_constants, world::object_constants)
+                .chain()
                 .after(culling::filter_visibility)
                 .after(bevy::camera::CameraUpdateSystems)
                 .after(bevy::camera::visibility::VisibilitySystems::UpdateFrusta)
