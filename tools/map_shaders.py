@@ -595,8 +595,16 @@ def translate(family, records, technique, model, cache_dir):
         for record in records.values():
             key.update(hashlib.sha256(record["path"].read_bytes()).digest())
         entry = cache_dir / (key.hexdigest() + ".json")
-        if entry.is_file():
-            body, program, assembly = json.loads(entry.read_bytes())
+        try:
+            cached = entry.read_bytes()
+        except FileNotFoundError:
+            pass
+        except PermissionError:
+            # Windows can briefly lock a cache entry during publication.
+            # Translate from the original bytecode without replacing that entry.
+            cache_dir = None
+        else:
+            body, program, assembly = json.loads(cached)
             for stage, text in assembly.items():
                 records[stage]["asm"].write_text(text)
             return body, program
@@ -612,7 +620,7 @@ def translate(family, records, technique, model, cache_dir):
             temporary.write(json.dumps([body, program, assembly]).encode())
         try:
             Path(temporary.name).rename(entry)
-        except FileExistsError:  # Another worker won the race on Windows.
+        except (FileExistsError, PermissionError):  # Another worker may have the entry open.
             Path(temporary.name).unlink()
     return body, program
 
