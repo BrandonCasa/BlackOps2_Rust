@@ -31,7 +31,7 @@ use bevy::{
         uniform::{ComponentUniforms, DynamicUniformIndex, UniformComponentPlugin},
         view::{ExtractedView, RenderVisibleEntities, ViewTarget},
     },
-    shader::load_shader_library,
+    shader::{ShaderDefVal, load_shader_library},
 };
 
 /// float_z stores zNear / viewDepth.
@@ -177,6 +177,26 @@ pub enum NativeEffectProgram {
 }
 
 impl NativeEffectProgram {
+    // Attached sprites use the muzzle's world-space depth, including under
+    // DLSS. The opaque pass already reserves the closest 1/64 of reverse Z
+    // for the weapon. Offsetting a billboard towards the eye can move it all
+    // the way to Z=1, in front of both the gun and a wall beside the barrel.
+    fn draw_depth(self, viewmodel: bool, authored: CompareFunction) -> (CompareFunction, bool) {
+        if !viewmodel {
+            return (authored, false);
+        }
+        let eye_offset = matches!(
+            self,
+            Self::Additive
+                | Self::EyeFeather
+                | Self::EyeAdditive
+                | Self::EyeLocalAdditive
+                | Self::EyeLocalFeather
+                | Self::EyeFogFeather
+        );
+        (CompareFunction::GreaterEqual, eye_offset)
+    }
+
     pub(crate) fn distortion(self) -> bool {
         matches!(
             self,
@@ -589,6 +609,7 @@ impl EffectPipeline {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct EffectPipelineKey {
     program: NativeEffectProgram,
+    suppress_eye_offset: bool,
     source_shader: Option<Handle<Shader>>,
     samples: u32,
     depth_filtering: bool,
@@ -719,6 +740,10 @@ impl SpecializedRenderPipeline for EffectPipeline {
             vertex: VertexState {
                 shader: shader.clone(),
                 entry_point: Some(vertex_entry.to_owned().into()),
+                shader_defs: vec![ShaderDefVal::Bool(
+                    "MUZZLE_DEPTH".into(),
+                    key.suppress_eye_offset,
+                )],
                 buffers: vec![vertex_layout],
                 ..default()
             },
@@ -1084,12 +1109,13 @@ fn queue_effects(
             continue;
         };
         let depth_ready = images.get(effect_view.float_z).is_some();
+        let muzzle_effects = super::RenderFeature::MuzzleEffects.enabled();
         let cloud_filter = cloud_view.map(|view| filtering(&view.sampler));
         for (&entity, &main_entity) in visible.iter_visible() {
             let Ok(mut draw) = draws.get_mut(entity) else {
                 continue;
             };
-            if draw.index_count == 0 {
+            if draw.index_count == 0 || (draw.viewmodel && !muzzle_effects) {
                 continue;
             }
             let Some(material) = materials.get(draw.material) else {
@@ -1137,14 +1163,16 @@ fn queue_effects(
                 "native effect draw must reference complete triangles inside its index buffer"
             );
             let mut state = material.state;
-            if draw.viewmodel {
-                state.depth_compare = CompareFunction::Always;
-            }
+            let (compare, suppress_eye_offset) = material
+                .program
+                .draw_depth(draw.viewmodel, state.depth_compare);
+            state.depth_compare = compare;
             let pipeline = variants.specialize(
                 &cache,
                 &pipeline,
                 EffectPipelineKey {
                     program: material.program,
+                    suppress_eye_offset,
                     source_shader: material.source_shader.clone(),
                     samples: msaa.samples(),
                     depth_filtering: if cloud_outdoor {
@@ -1181,6 +1209,47 @@ fn queue_effects(
     if !vertices.is_empty() {
         vertices.reserve(vertices.len().next_power_of_two(), &device);
         vertices.write_buffer(&device, &queue);
+    }
+}
+
+#[test]
+fn muzzle_sprites_respect_gun_and_world_depth_without_changing_world_effects() {
+    use NativeEffectProgram::*;
+    for program in [
+        Additive,
+        EyeFeather,
+        EyeAdditive,
+        EyeLocalAdditive,
+        EyeLocalFeather,
+        EyeFogFeather,
+    ] {
+        assert_eq!(
+            program.draw_depth(true, CompareFunction::Always),
+            (CompareFunction::GreaterEqual, true)
+        );
+        assert_eq!(
+            program.draw_depth(false, CompareFunction::Always),
+            (CompareFunction::Always, false)
+        );
+        assert_eq!(
+            program.draw_depth(false, CompareFunction::GreaterEqual),
+            (CompareFunction::GreaterEqual, false)
+        );
+    }
+    for program in [
+        SimpleAdditive,
+        SimpleFeather,
+        CloudAdditive,
+        Source {
+            index: 1,
+            distortion: false,
+            superflare: false,
+        },
+    ] {
+        assert_eq!(
+            program.draw_depth(true, CompareFunction::Always),
+            (CompareFunction::GreaterEqual, false)
+        );
     }
 }
 

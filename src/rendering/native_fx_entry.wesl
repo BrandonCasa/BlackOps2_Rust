@@ -118,7 +118,7 @@ fn additive_vertex(input: AdditiveInput, feather: bool, local_normal: bool, eye_
         dot(world, rows[2]), dot(world, rows[3]));
     let offset_w = max(clip.w - material.additive_parms[3].x, clip.z);
     let xy_scale = max(offset_w / clip.w, 0.5);
-    if eye_offset && clip.z < clip.w {
+    if eye_offset && allow_eye_offset() && clip.z < clip.w {
         clip = vec4<f32>(clip.xy * xy_scale, clip.z, offset_w);
     }
     let original_depth = clip.w;
@@ -171,6 +171,13 @@ struct OutdoorVaryings {
     @location(1) uv_depth: vec3<f32>,
     @location(2) outdoor: vec3<f32>,
 }
+// Keep the real emitter depth for attached first-person sprites. The same
+// material used for a world light retains its authored displacement.
+fn allow_eye_offset() -> bool {
+    @if(MUZZLE_DEPTH) { return false; }
+    @else { return true; }
+}
+
 fn simple_vertex(input: VertexInput, eye_offset: bool, feather: bool) -> AdditiveVaryings {
     let local = vec4<f32>(input.position.xyz, 1.0);
     let world = vec4<f32>(dot(local, transform.world_rows[0]),
@@ -179,7 +186,7 @@ fn simple_vertex(input: VertexInput, eye_offset: bool, feather: bool) -> Additiv
     let rows = frame.scene.view_projection_rows;
     var clip = vec4<f32>(dot(world, rows[0]), dot(world, rows[1]),
         dot(world, rows[2]), dot(world, rows[3]));
-    if eye_offset && clip.z < clip.w {
+    if eye_offset && allow_eye_offset() && clip.z < clip.w {
         let offset_w = max(clip.w - material.additive_parms[3].x, clip.z);
         let xy_scale = max(offset_w / clip.w, 0.5);
         clip = vec4<f32>(clip.xy * xy_scale, clip.z, offset_w);

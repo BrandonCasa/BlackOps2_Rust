@@ -341,6 +341,9 @@ struct ElementSchedule {
 #[derive(Component, Default)]
 struct Emitter {
     name: String,
+    // Runner effects already have a world transform. Inherit only the
+    // camera particle's depth policy, never the viewmodel's scale twice.
+    camera_effect: bool,
     elapsed_ms: f64,
     retire_at_ms: Option<f64>,
     schedules: Vec<ElementSchedule>,
@@ -710,6 +713,7 @@ fn spawn(
     };
     let eye = cameras.iter().next().map(GlobalTransform::translation);
     for (entity, mut emitter, local, parented, stopped, source, viewmodel) in &mut emitters {
+        let camera_effect = viewmodel || emitter.camera_effect;
         if stopped {
             if !has_particles(entity) {
                 commands.entity(entity).despawn();
@@ -867,6 +871,7 @@ fn spawn(
                             .and_modify(move |mut emitter| {
                                 emitter.elapsed_ms = age;
                                 emitter.start_ms = Some(start_ms);
+                                emitter.camera_effect = camera_effect;
                             });
                     } else {
                         panic!("Source runner has no effect: {}", emitter.name);
@@ -1029,7 +1034,7 @@ fn spawn(
                                     Vec3::ONE,
                                 ),
                                 NativeEffectDraw {
-                                    viewmodel: viewmodel && e.follows_emitter(),
+                                    viewmodel: camera_effect && e.follows_emitter(),
                                     geometry: EffectSource::Mesh(cloud_geometry.0.clone()),
                                     material: handle,
                                     first_index,
@@ -1108,7 +1113,7 @@ fn spawn(
                                 commands.entity(particle_entity).insert((
                                     bounds,
                                     NativeEffectDraw {
-                                        viewmodel: viewmodel && e.follows_emitter(),
+                                        viewmodel: camera_effect && e.follows_emitter(),
                                         geometry,
                                         material: handle,
                                         first_index: 0,
@@ -1143,6 +1148,14 @@ fn spawn(
                 commands.entity(particle_entity).insert(particle);
                 if let Some(child) = &e.effect_attached {
                     let attached = emit_child(&mut commands, child, pose, entity);
+                    if camera_effect && e.follows_emitter() {
+                        commands
+                            .entity(attached)
+                            .entry::<Emitter>()
+                            .and_modify(|mut emitter| {
+                                emitter.camera_effect = true;
+                            });
+                    }
                     commands
                         .entity(attached)
                         .insert(AttachedSource::Particle(particle_entity));

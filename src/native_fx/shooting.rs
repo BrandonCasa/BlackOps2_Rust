@@ -273,6 +273,51 @@ impl ViewmodelSockets<'_, '_> {
 #[derive(Component)]
 pub(super) struct ViewmodelFx;
 
+#[cfg(feature = "dev-tools")]
+#[derive(Component)]
+struct FlashOrigin(Vec3);
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
+    use serde_json::json;
+    let mut flashes = Vec::new();
+    for (emitter, origin, parent, local, pose) in world
+        .query::<(
+            &Emitter,
+            &FlashOrigin,
+            &ChildOf,
+            &Transform,
+            &GlobalTransform,
+        )>()
+        .iter(world)
+    {
+        let tag = parent.parent();
+        let Some(socket) = world.get::<GlobalTransform>(tag) else {
+            continue;
+        };
+        flashes.push(json!({
+            "effect": emitter.name,
+            "socket": world.get::<Name>(tag).map(Name::as_str),
+            "tag": socket.translation().to_array(),
+            "socket_offset": socket.transform_point(local.translation).to_array(),
+            "origin": origin.0.to_array(),
+            "live": pose.translation().to_array(),
+        }));
+    }
+    let tracers: Vec<_> = world
+        .query::<&Tracer>()
+        .iter(world)
+        .map(|tracer| json!({"origin":tracer.start.to_array(), "hit":tracer.end.to_array()}))
+        .collect();
+    let sprites = world
+        .query::<&NativeEffectDraw>()
+        .iter(world)
+        .filter(|draw| draw.viewmodel && draw.index_count > 0)
+        .count();
+    json!({"flashes":flashes, "tracers":tracers, "attached_draws":sprites,
+           "enabled":crate::rendering::RenderFeature::MuzzleEffects.enabled()})
+}
+
 #[derive(Component)]
 struct StaffGlow {
     socket: Entity,
@@ -282,22 +327,22 @@ struct StaffGlow {
 
 #[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
-pub(super) struct TracerDefinition {
-    kind: String,
+pub(crate) struct TracerDefinition {
+    pub(crate) kind: String,
     material: String,
-    draw_interval: u8,
-    speed: f32,
-    beam_length: f32,
-    beam_width: f32,
+    pub(crate) draw_interval: u8,
+    pub(crate) speed: f32,
+    pub(crate) beam_length: f32,
+    pub(crate) beam_width: f32,
     screw_radius: f32,
     screw_distance: f32,
-    fade_time: f32,
-    fade_scale: f32,
+    pub(crate) fade_time: f32,
+    pub(crate) fade_scale: f32,
     tex_repeat_rate: f32,
     colors: [[f32; 4]; 5],
 }
 
-pub(super) fn origins_tracers() -> BTreeMap<String, TracerDefinition> {
+pub(crate) fn origins_tracers() -> BTreeMap<String, TracerDefinition> {
     serde_json::from_str(include_str!("../../gameplay/origins/tracers.json"))
         .expect("original weapon TracerDef records")
 }
@@ -376,6 +421,13 @@ fn bind_sockets(
     }
 }
 
+fn socket_local(offset: [f32; 3], scale: f32) -> Transform {
+    let frame = crate::rendering::world::source_frame().inverse();
+    Transform::from_matrix(
+        frame * Mat4::from_translation(native(offset)) * Mat4::from_scale(Vec3::splat(scale)),
+    )
+}
+
 pub(crate) fn viewmodel_fx(
     commands: &mut Commands,
     effect: &str,
@@ -383,10 +435,7 @@ pub(crate) fn viewmodel_fx(
     offset: [f32; 3],
     scale: f32,
 ) -> Entity {
-    let local = crate::rendering::world::source_frame().inverse()
-        * Mat4::from_translation(native(offset))
-        * Mat4::from_scale(Vec3::splat(scale));
-    let emitter = super::attach(commands, effect, tag, Transform::from_matrix(local));
+    let emitter = super::attach(commands, effect, tag, socket_local(offset, scale));
     commands.entity(emitter).insert(ViewmodelFx);
     emitter
 }
@@ -436,11 +485,41 @@ fn socket_pose(
     if matrix.determinant() == 0. {
         return None;
     }
-    // Exported tags already include the axis and unit conversion.
-    let mut pose =
-        Transform::from_matrix(matrix * crate::rendering::world::source_frame().inverse());
-    pose.translation += pose.rotation * native(offset);
-    Some(pose)
+    // Use exactly the transform inherited by the flash, including tag scale.
+    Some(Transform::from_matrix(
+        matrix * socket_local(offset, 1.).to_matrix(),
+    ))
+}
+
+#[test]
+fn scaled_socket_keeps_the_flash_and_tracer_together() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    let weapon = Transform::from_xyz(1., 2., 3.)
+        .with_rotation(Quat::from_rotation_y(0.6))
+        .with_scale(Vec3::splat(1.25));
+    let root = world.spawn(weapon).id();
+    let tag = Transform::from_matrix(crate::rendering::world::source_frame());
+    let socket = world.spawn((tag, ChildOf(root))).id();
+    let offset = [4., 2., -1.];
+    let sprite = world
+        .spawn((socket_local(offset, 1.), ChildOf(socket)))
+        .id();
+    let (flash, tracer) = world
+        .run_system_once(move |poses: TransformHelper| {
+            let flash = poses
+                .compute_global_transform(sprite)
+                .unwrap()
+                .translation();
+            let tracer = socket_pose(Some(socket), &poses, offset)
+                .unwrap()
+                .translation;
+            (flash, tracer)
+        })
+        .unwrap();
+    assert!(flash.abs_diff_eq(weapon.transform_point(native(offset)), 1e-5));
+    assert!(flash.abs_diff_eq(tracer, 1e-5));
 }
 
 fn shots(
@@ -486,8 +565,13 @@ fn shots(
                 sockets.flash
             }
         });
-        if let (Some(effect), Some(tag)) = (muzzle, flash) {
-            viewmodel_fx(&mut commands, effect, tag, effects.flash_offset, 1.);
+        let flash_pose = socket_pose(flash, &poses, effects.flash_offset);
+        if let (Some(effect), Some(tag), Some(_pose)) = (muzzle, flash, flash_pose) {
+            let _emitter = viewmodel_fx(&mut commands, effect, tag, effects.flash_offset, 1.);
+            #[cfg(feature = "dev-tools")]
+            commands
+                .entity(_emitter)
+                .insert(FlashOrigin(_pose.translation));
         }
         if let (Some(effect), Some(sockets)) = (shell, sockets)
             && let Some(mut pose) = socket_pose(sockets.brass, &poses, effects.shell_offset)
@@ -501,7 +585,7 @@ fn shots(
         if let Some(trail) = shot.trail
             && let Ok(mut emitter) = trails.get_mut(trail)
             && let Some(start) = &mut emitter.previous
-            && let Some(socket) = socket_pose(flash, &poses, effects.flash_offset)
+            && let Some(socket) = flash_pose
         {
             start.translation = socket.translation;
             if let Some(muzzle) =
@@ -526,8 +610,12 @@ fn shots(
         if *count != 0 {
             continue;
         }
-        let start = socket_pose(flash, &poses, effects.flash_offset)
-            .map_or(shot.origin, |pose| pose.translation);
+        let start = match (flash_pose, flash) {
+            (Some(pose), _) => pose.translation,
+            // A temporarily hidden or degenerate tag cannot start a reliable beam.
+            (None, Some(_)) => continue,
+            (None, None) => shot.origin,
+        };
         if start.distance(end) <= 5. * 0.0254 || (end - start).dot(end - shot.origin) <= 0. {
             continue;
         }
