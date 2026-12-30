@@ -135,6 +135,99 @@ fn command(id: u64, op: &str) -> Value {
 }
 
 #[test]
+fn batch_receipts_require_the_owned_process_and_a_complete_bounded_span() {
+    let mut world = session();
+    let input = |id| json!({"session":1,"id":id,"action":{"op":"input","ticks":1}});
+    remote_input_batch(In(Some(json!([input(2), input(3)]))), &mut world).unwrap();
+    let pid = std::process::id();
+    let query = |id: u64, count: u64| json!({"process_id":pid,"session":1,"id":id,"count":count});
+    let rows = remote_receipt(In(Some(query(2, 2))), &mut world).unwrap();
+    assert_eq!(rows[0]["request"]["id"], 2);
+    assert_eq!(rows[1]["request"]["id"], 3);
+    let single = remote_receipt(In(Some(json!({"session":1, "id":3}))), &mut world).unwrap();
+    assert_eq!(single, rows[1]);
+    let mut stale = query(2, 2);
+    stale["process_id"] = json!(pid.wrapping_add(1));
+    for invalid in [
+        stale,
+        query(1, 2),
+        query(2, 3),
+        query(2, 0),
+        query(2, 65),
+        query(u64::MAX, 2),
+    ] {
+        assert!(remote_receipt(In(Some(invalid)), &mut world).is_err());
+    }
+}
+
+#[test]
+fn weapon_probe_preserves_every_input_boundary_in_one_accelerated_frame() {
+    use crate::{
+        life::{PlayerLethalPolicy, Vitality},
+        movement::SprintState,
+        test_support::{armed_game, standing_player},
+        weapons::WeaponInventory,
+    };
+    let mut app = App::new();
+    state::install_weapon_trace(&mut app);
+    let world = app.world_mut();
+    let mut controller = Controller::new(0, default(), 50, 1);
+    controller.session = Some(1);
+    world.insert_resource(controller);
+    world.insert_resource(SessionId(1));
+    world.insert_resource(State::new(GameState::Playing));
+    world.insert_resource(armed_game());
+    world.init_resource::<Session>();
+    world.init_resource::<crate::input::Actions>();
+    world.init_resource::<crate::input::GameInput>();
+    world.spawn((
+        standing_player(1.8, 1.6),
+        Transform::from_xyz(1., 0.9, 3.),
+        SprintState::new(4.),
+        Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
+        WeaponInventory::default(),
+    ));
+    let grant: Request = serde_json::from_value(json!({
+        "session":1, "id":1, "action":{"op":"loadout", "active":"weapon.m14_zm"}
+    }))
+    .unwrap();
+    actions::execute(world, &grant).unwrap();
+    let inputs = json!([
+        {"session":1, "id":2, "action":{"op":"input", "ticks":1, "held":["fire"]}},
+        {"session":1, "id":3, "action":{"op":"input", "ticks":3}},
+        {"session":1, "id":4, "action":{"op":"input", "ticks":1, "held":["fire"]}},
+    ]);
+    remote_input_batch(In(Some(inputs)), world).unwrap();
+    for shots in [1, 1, 1, 1, 2] {
+        tick_input(world);
+        world.resource_mut::<Session>().shots = shots;
+        world.run_schedule(FixedLast);
+    }
+    assert_eq!(
+        world.resource::<Controller>().receipts[&(1, 2)].phase,
+        Phase::Accepted
+    );
+    finish_frame(world);
+    let c = world.resource::<Controller>();
+    for (id, tick, shots) in [(2, 1, 1), (3, 4, 1), (4, 5, 2)] {
+        let r = &c.receipts[&(1, id)];
+        assert_eq!(r.executed_tick, Some(5));
+        assert_eq!(r.after["tick"], tick);
+        assert_eq!(r.after["firing"]["weapon"], "weapon.m14_zm");
+        assert_eq!(r.after["firing"]["shots"], shots);
+        assert_eq!(r.after["player"]["max_health"], 100);
+        assert_eq!(r.after["player"]["feet"], json!([1., 0., 3.]));
+        assert_eq!(r.after["player"]["crouched"], false);
+        assert_eq!(r.after["player"]["prone"], false);
+        assert_eq!(r.after["player"]["goo_contact"], false);
+        assert_eq!(r.after["player"]["muddy"], false);
+        assert_eq!(r.after["player"]["slick"], false);
+        assert_eq!(r.after["player"]["terrain_scale"], json!(1.0));
+        assert_eq!(r.after["player"]["platform"], json!(null));
+    }
+}
+
+#[test]
 fn accelerated_time_limit_is_released_for_transitions_and_interrupted_runs() {
     let mut world = session();
     let fixed = Time::<Fixed>::from_hz(60.);

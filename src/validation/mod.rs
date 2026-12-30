@@ -1,8 +1,10 @@
 mod actions;
 mod capture;
 pub(crate) mod cinematic;
+mod devices;
 mod probe;
 mod protocol;
+mod range;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -43,6 +45,7 @@ pub(crate) struct Controller {
     session: Option<u64>,
     heartbeat: Instant,
     paused: bool,
+    inspect_frame: bool,
     aborted: bool,
     failure: Option<String>,
     controls: VecDeque<Request>,
@@ -70,6 +73,7 @@ impl Controller {
             session: None,
             heartbeat: Instant::now(),
             paused: false,
+            inspect_frame: false,
             aborted: false,
             failure: None,
             controls: default(),
@@ -89,6 +93,15 @@ impl Controller {
     }
     pub(crate) fn owns_input(&self) -> bool {
         self.session.is_some()
+    }
+    /// Single-step comparisons need the rendered frame without the controls
+    /// panel or its full-screen dimmer. Keep the menu on failure or handoff.
+    pub(crate) fn inspecting_frame(&self) -> bool {
+        self.inspect_frame
+            && self.owns_input()
+            && self.paused
+            && !self.aborted
+            && self.failure.is_none()
     }
     fn runner_expired(&mut self, state: GameState, now: Instant) -> bool {
         // A new session invalidates the old runner heartbeat. BRP cannot service
@@ -281,12 +294,19 @@ fn input_time_limit(
     }
 }
 
-fn install_controller(app: &mut App, controller: Controller) {
+fn install_controller(app: &mut App, mut controller: Controller) {
+    controller.inspect_frame = std::env::var_os("ORIGINS_VALIDATOR_INSPECT_FRAME").is_some();
     let background = std::env::var_os("ORIGINS_VALIDATOR_BACKGROUND").is_some();
     let windowed = background || std::env::var_os("ORIGINS_VALIDATOR_WINDOWED").is_some();
     if windowed {
         configure_window(app.world_mut(), !background);
         app.insert_resource(crate::audio::SilentOutput);
+    }
+    if std::env::var_os("ORIGINS_VALIDATOR_WEAPONS").is_some() {
+        state::install_weapon_trace(app);
+    }
+    if std::env::var_os("ORIGINS_VALIDATOR_DEVICES").is_some() {
+        devices::install(app);
     }
     app.insert_resource(controller)
         .add_systems(
@@ -359,6 +379,7 @@ pub(crate) fn initialize(world: &mut World, session: &mut Session) {
         receipt.resulting_session = Some(id);
     }
     info!("Validator session {previous:?} -> {id}, seed {}", c.seed);
+    range::initialize(world);
 }
 
 fn error(message: impl Into<String>) -> BrpError {
@@ -377,12 +398,28 @@ fn remote_receipt(In(params): In<Option<Value>>, world: &mut World) -> BrpResult
         .as_u64()
         .ok_or_else(|| error("Missing session"))?;
     let id = params["id"].as_u64().ok_or_else(|| error("Missing id"))?;
-    let receipt = world
-        .resource::<Controller>()
-        .receipts
-        .get(&(session, id))
-        .ok_or_else(|| error("Unknown command"))?;
-    Ok(serde_json::to_value(receipt).unwrap())
+    let controller = world.resource::<Controller>();
+    let lookup = |n| {
+        controller
+            .receipts
+            .get(&(session, n))
+            .ok_or_else(|| error("Unknown command"))
+    };
+    if let Some(count) = params.get("count") {
+        if params["process_id"].as_u64() != Some(u64::from(std::process::id())) {
+            return Err(error("Stale receipt process"));
+        }
+        let count = count
+            .as_u64()
+            .filter(|n| (1..=64).contains(n))
+            .ok_or_else(|| error("Expected 1 to 64 receipts"))?;
+        let last = id
+            .checked_add(count - 1)
+            .ok_or_else(|| error("Invalid receipt range"))?;
+        let rows = (id..=last).map(lookup).collect::<Result<Vec<_>, _>>()?;
+        return Ok(json!(rows));
+    }
+    Ok(json!(lookup(id)?))
 }
 
 fn remote_heartbeat(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
@@ -511,6 +548,7 @@ fn validate_request(world: &World, request: &Request) -> Result<(), String> {
                 | Command::Speed { .. }
                 | Command::StartAt { .. }
                 | Command::Loadout { .. }
+                | Command::Range { .. }
                 | Command::Assist { .. }
                 | Command::Teleport { .. }
                 | Command::SpawnChoice { .. }
@@ -577,6 +615,7 @@ fn control(world: &mut World) {
                     && !matches!(
                         request.action,
                         Command::Loadout { .. }
+                            | Command::Range { .. }
                             | Command::Teleport { .. }
                             | Command::SpawnChoice { .. }
                             | Command::RobotChoice { .. }
@@ -867,6 +906,7 @@ pub(crate) fn fail(world: &mut World, reason: String) {
         c.clear_pending(None, Phase::Failed, Some(&reason));
     }
     let snapshot = state::snapshot(world);
+    range::close(world);
     let path = world
         .resource::<Controller>()
         .report

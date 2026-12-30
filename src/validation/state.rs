@@ -4,7 +4,7 @@ use avian3d::prelude::SimpleCollider;
 use bevy::prelude::*;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 #[derive(Default, Serialize)]
 pub(super) struct Evidence {
@@ -56,7 +56,21 @@ pub(super) fn observe(
     }
     for hit in hits.read().filter(|h| players.contains(h.impact.attacker)) {
         controller.evidence.hits += 1;
-        controller.evidence.push(session,tick,"hit",json!({"attacker":hit.impact.attacker.to_bits(),"target":hit.impact.target.to_bits(),"source":hit.impact.source.id(),"before":hit.before,"lethal":hit.lethal}));
+        use crate::damage::ImpactSource;
+        let delivery = match &hit.impact.source {
+            ImpactSource::Weapon(_) => "weapon",
+            ImpactSource::Projectile(_) => "projectile",
+            ImpactSource::Status(_) => "status",
+            _ => "other",
+        };
+        controller.evidence.push(session, tick, "hit", json!({
+            "attacker":hit.impact.attacker.to_bits(), "target":hit.impact.target.to_bits(),
+            "source":hit.impact.source.id(), "delivery":delivery, "category":hit.impact.category,
+            "before":hit.before, "lethal":hit.lethal, "region":hit.impact.region,
+            "amount":hit.impact.amount, "base_amount":hit.base_amount,
+            "aimed_bullet":hit.aimed_bullet, "insta_kill":hit.insta_kill,
+            "point":hit.impact.point.map(|p|p.to_array()),
+        }));
     }
     for death in deaths
         .read()
@@ -149,6 +163,123 @@ fn ragdolls(world: &mut World) -> Value {
     Value::Array(rows)
 }
 
+// Several input boundaries can pass within one render frame. Sample the
+// weapon after the final fixed tick of each command, without acknowledging
+// anything until PostUpdate physics has completed.
+pub(super) fn install_weapon_trace(app: &mut App) {
+    app.init_resource::<WeaponTrace>()
+        .add_systems(FixedLast, sample_input.run_if(in_state(GameState::Playing)))
+        .add_systems(First, sample_audio.before(super::control))
+        .add_systems(Last, sample_audio);
+}
+
+#[derive(Resource, Default)]
+struct WeaponTrace {
+    previous: HashSet<Entity>,
+    peaks: BTreeMap<String, f32>,
+}
+
+pub(super) fn reset_weapon_trace(world: &mut World) {
+    if !world.contains_resource::<WeaponTrace>() {
+        return;
+    }
+    let previous = world
+        .query_filtered::<Entity, With<crate::audio::PlayingSound>>()
+        .iter(world)
+        .collect();
+    world.insert_resource(WeaponTrace {
+        previous,
+        ..default()
+    });
+}
+
+fn sample_audio(
+    mut trace: ResMut<WeaponTrace>,
+    player: Query<Entity, With<Player>>,
+    voices: Query<(
+        Entity,
+        &crate::audio::PlayingSound,
+        &crate::audio::SemanticPlayback,
+    )>,
+) {
+    let Ok(owner) = player.single() else { return };
+    for (id, sound, playback) in &voices {
+        if playback.accepted
+            && !trace.previous.contains(&id)
+            && matches!(sound.source, crate::audio::SoundSource::Entity { entity, .. } if entity == owner)
+        {
+            let peak = playback.rendered_peak();
+            if peak > trace.peaks.get(&sound.alias).copied().unwrap_or(0.) {
+                trace.peaks.insert(sound.alias.clone(), peak);
+            }
+        }
+    }
+}
+
+fn sample_input(
+    mut controller: ResMut<Controller>,
+    player: Query<(
+        &crate::weapons::WeaponInventory,
+        &Player,
+        &Transform,
+        &Vitality,
+        &crate::movement::SprintState,
+        &crate::environment::TerrainMotion,
+        Option<&crate::movement::platforms::PlatformSupport>,
+    )>,
+    game: Option<Res<crate::assets::GameDefinition>>,
+    session: Res<crate::gameplay::Session>,
+) {
+    let Some((request, 0)) = controller.active.as_ref() else {
+        return;
+    };
+    let key = (request.session, request.id);
+    let (Some(game), Ok((inventory, player, pose, life, sprint, terrain, support))) =
+        (game, player.single())
+    else {
+        return;
+    };
+    let Some(mut firing) = firing_state(&game, inventory) else {
+        return;
+    };
+    firing["shots"] = json!(session.shots);
+    let tick = controller.tick;
+    if let Some(receipt) = controller.receipts.get_mut(&key) {
+        let feet = pose.translation - Vec3::Y * (player.height * 0.5);
+        receipt.after = json!({
+            "tick": tick, "weapon": firing["weapon"], "firing": firing,
+            "player": {
+                "health": life.current(), "max_health": life.maximum(),
+                "feet": feet.to_array(), "grounded": player.grounded,
+                "crouched": player.crouched, "prone": player.prone,
+                "velocity": player.velocity.to_array(), "sprinting": sprint.sprinting,
+                "goo_contact": terrain.goo_contact && player.grounded,
+                "platform": support.and_then(|s| s.entity).map(Entity::to_bits),
+                "muddy": terrain.muddy, "slick": terrain.slick,
+                "terrain_scale": terrain.scale,
+                "sprint_remaining": sprint.remaining,
+            }
+        });
+    }
+}
+
+fn shot_aliases<'a>(game: &'a crate::assets::GameDefinition, id: &str) -> Vec<&'a str> {
+    match id {
+        "weapon.jetgun_zm" | "weapon.jetgun_upgraded_zm" => {
+            vec!["wpn_jetgun_fire_plr_start", "wpn_jetgun_fire_plr_loop"]
+        }
+        "weapon.slowgun_zm" | "weapon.slowgun_upgraded_zm" => vec![
+            "wpn_paralyzer_fire_start_plr",
+            "wpn_paralyzer_fire_loop_plr",
+        ],
+        _ => ["shot", "last_shot", "start_fire"]
+            .into_iter()
+            .filter_map(|name| game.audio.bindings.get(&format!("{id}.{name}")))
+            .map(String::as_str)
+            .collect(),
+    }
+}
+
 fn firing_state(
     game: &crate::assets::GameDefinition,
     inventory: &crate::weapons::WeaponInventory,
@@ -162,6 +293,8 @@ fn firing_state(
         interval += rechamber;
     }
     Some(json!({
+        "weapon": weapon.id.0,
+        "ads_enabled": weapon.mechanics.ads_enabled && weapon.dual_weapon.is_none(),
         "interval": interval,
         "rechamber_seconds": rechamber,
         "rechambering": inventory.signal == crate::weapons::WeaponSignal::Rechamber,
@@ -195,7 +328,8 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             "feet": feet.to_array(), "eye": (feet + Vec3::Y * p.eye_height).to_array(),
             "height": p.height, "crouched": p.crouched, "prone": p.prone,
             "yaw": p.yaw, "pitch": p.pitch, "grounded": p.grounded, "velocity": p.velocity.to_array(),
-            "health": h.current(), "life": format!("{:?}", h.state()),
+            "goo_contact": p.grounded && world.get::<crate::environment::TerrainMotion>(entity).is_some_and(|t| t.goo_contact),
+            "health": h.current(), "max_health": h.maximum(), "life": format!("{:?}", h.state()),
             "platform": support.and_then(|s| s.entity).map(Entity::to_bits),
             "shovel": digger.is_some_and(|d| d.shovel), "inventory": owned,
             "perks":world.get::<crate::perks::PerkInventory>(entity).map(|v| &v.owned),
@@ -203,11 +337,11 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         });
         (Some(player), firing)
     }).unwrap_or_default();
-    let enemies:Vec<_>=world.query::<(Entity,&crate::enemies::Zombie,&Transform,&Vitality,Option<&crate::rounds::SpawnZone>,Option<&crate::generators::GeneratorDefender>,Option<&crate::hit_regions::Hitboxes>,Option<&InheritedVisibility>)>().iter(world).map(|(e,z,t,h,zone,defender,boxes,visibility)| {
+    let enemies:Vec<_>=world.query::<(Entity,&crate::enemies::Zombie,&Transform,&Vitality,Option<&crate::rounds::SpawnZone>,Option<&crate::generators::GeneratorDefender>,Option<&crate::hit_regions::Hitboxes>,Option<&InheritedVisibility>,Has<crate::hit_regions::SkeletalReady>)>().iter(world).map(|(e,z,t,h,zone,defender,boxes,visibility,ready)| {
         let head_offset=boxes.and_then(|boxes|boxes.volumes.iter().find(|v|v.region.head())).map(|v|v.center);
         let head=head_offset.map(|p|t.transform_point(p).to_array());
         let aim=t.transform_point(boxes.and_then(aim_point).unwrap_or(Vec3::ZERO));
-        json!({"entity":e.to_bits(),"position":t.translation.to_array(),"aim":aim.to_array(),"head":head,"head_offset":head_offset.map(|p|p.to_array()),"definition":z.definition.0,"generator":defender.map(|d|&d.generator.0),"health":h.current(),"life":format!("{:?}",h.state()),"visible":visibility.is_some_and(|v|v.get()),"emerged":z.completed_emerging(),"action":format!("{:?}",z.action),"velocity":z.velocity.to_array(),"route":z.route_state(),"zone":zone.map(|z|z.0.0.clone())})
+        json!({"entity":e.to_bits(),"position":t.translation.to_array(),"aim":aim.to_array(),"head":head,"head_offset":head_offset.map(|p|p.to_array()),"definition":z.definition.0,"generator":defender.map(|d|&d.generator.0),"health":h.current(),"life":format!("{:?}",h.state()),"visible":visibility.is_some_and(|v|v.get()),"emerged":z.completed_emerging(),"action":format!("{:?}",z.action),"velocity":z.velocity.to_array(),"route":z.route_state(),"zone":zone.map(|z|z.0.0.clone()),"skeletal_ready":ready && head.is_some() && boxes.and_then(aim_point).is_some()})
     }).collect();
     let mut targets:Vec<_>=world.query::<(Entity,&crate::environment::digging::DigTarget,&Transform)>().iter(world).map(|(e,target,t)|json!({"entity":e.to_bits(),"target":target,"position":t.translation.to_array()})).collect();
     targets.extend(world.query::<(Entity, &crate::generators::rewards::Reward, &Transform)>().iter(world)
@@ -322,8 +456,28 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     let focus = world.resource::<crate::interactions::InteractionFocus>();
     let mut result = json!({"session":world.resource::<crate::session::SessionId>().0,"seed":c.seed,"game_state":format!("{:?}",world.resource::<State<GameState>>().get()),"ready":matches!(world.resource::<State<GameState>>().get(),GameState::Playing|GameState::Paused)&&player.is_some(),"control":{"owned":c.owns_input(),"paused":c.paused,"aborted":c.aborted,"failure":c.failure,"tick":c.tick,"simulation_seconds":c.simulation_seconds,"label":c.label,"queued":c.queue.len(),"active":c.active.as_ref().map(|(r,n)|json!({"id":r.id,"remaining":n})),"god":c.god},"player":player,"round":{"number":session.round,"pending":session.pending,"points":session.points},"interaction":{"target":focus.target.map(Entity::to_bits),"accepted":focus.accepted,"prompt":focus.prompt,"rejection":focus.rejection.map(|r|format!("{r:?}"))},"enemies":enemies,"targets":targets,"evidence":c.evidence});
     result["process_id"] = json!(std::process::id());
+    result["receipt_batches"] = json!(true);
     if let Some(mut firing) = firing {
         firing["shots"] = json!(session.shots);
+        if let Some(trace) = world.get_resource::<WeaponTrace>()
+            && let Some(game) = world.get_resource::<crate::assets::GameDefinition>()
+            && let Some(weapon) = firing["weapon"]
+                .as_str()
+                .and_then(|id| game.content.weapon_named(id))
+        {
+            let mut aliases = shot_aliases(game, &weapon.id.0);
+            let left = weapon
+                .dual_weapon
+                .as_ref()
+                .map(|id| shot_aliases(game, &id.0))
+                .unwrap_or_default();
+            aliases.extend(&left);
+            aliases.sort_unstable();
+            aliases.dedup();
+            firing["shot_aliases"] = json!(aliases);
+            firing["left_shot_aliases"] = json!(left);
+            firing["peaks"] = json!(trace.peaks);
+        }
         firing["voices"] =
             json!(world
             .query::<(&crate::audio::PlayingSound, &crate::audio::SemanticPlayback)>()
@@ -340,6 +494,16 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         result["camera"] = json!({"position":camera.translation.to_array(), "forward":camera.forward().to_array()});
     }
     result["ragdolls"] = ragdolls(world);
+    result["loaded_blades"] = crate::presentation::ballistic_knife::inspect(world);
+    if world.resource::<super::Controller>().inspecting_frame() {
+        result["muzzle"] = crate::native_fx::shooting::inspect(world);
+    }
+    if result["firing"]["weapon"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("weapon.staff_"))
+    {
+        result["staff_effects"] = crate::native_fx::combat::inspect(world);
+    }
 
     if let Some(spawning) = world.get_resource::<crate::rounds::RoundEvidence>() {
         result["spawning"] = json!({"attempts":spawning.attempts,"failed":spawning.failed_admissions,
@@ -551,6 +715,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         result["tank"] = json!({"entity":tank.entity.map(Entity::to_bits),"phase":format!("{:?}",tank.phase),"station":tank.station,"trips":tank.trips,"timer":tank.timer,"position":pose.map(|p|p.translation.to_array()),"rotation":pose.map(|p|p.rotation.to_array()),"model_scale":model_scale});
     }
     crate::maps::inspect(world, &mut result);
+    super::devices::inspect(world, &mut result);
     result["renderer"] = crate::rendering::hybrid::inspect();
     result
 }

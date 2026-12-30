@@ -64,6 +64,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                 .query_filtered::<&mut WeaponInventory, With<Player>>()
                 .single_mut(world)
                 .map_err(|e| e.to_string())? = inventory;
+            super::state::reset_weapon_trace(world);
             Ok(true)
         }
         Command::Start => {
@@ -109,6 +110,13 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                 return Err("Speed requires a playing validator session between inputs".into());
             }
             super::set_speed(world, Some(*value));
+            Ok(true)
+        }
+        Command::RenderFeature { feature, enabled } => {
+            if state != GameState::Paused || !world.resource::<Controller>().paused {
+                return Err("Rendering comparisons require a paused validator session".into());
+            }
+            feature.set(*enabled);
             Ok(true)
         }
         Command::Pause => {
@@ -203,6 +211,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             Ok(true)
         }
         Command::Abort => {
+            super::range::close(world);
             pause(world);
             super::set_speed(world, None);
             if state == GameState::Paused {
@@ -222,6 +231,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             if c.failure.is_some() || c.aborted || c.active.is_some() || !c.queue.is_empty() {
                 return Err("Finish requires a healthy run with no queued input".into());
             }
+            super::range::close(world);
             pause(world);
             super::set_speed(world, None);
             super::cancel_opportunities(world);
@@ -291,6 +301,17 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             }
             Ok(true)
         }
+        Command::Range { targets, close } => {
+            require_playing(state)?;
+            let after = super::range::stage(world, request.session, targets, *close)?;
+            let mut controller = world.resource_mut::<Controller>();
+            let receipt = controller
+                .receipts
+                .get_mut(&key)
+                .ok_or("Missing range receipt")?;
+            receipt.after = after;
+            Ok(true)
+        }
         Command::Teleport { feet } => {
             require_playing(state)?;
             world
@@ -355,6 +376,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             Ok(false)
         }
         Command::Quit => {
+            super::range::close(world);
             world.write_message(AppExit::Success);
             Ok(true)
         }

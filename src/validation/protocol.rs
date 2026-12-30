@@ -41,6 +41,10 @@ pub(super) enum Command {
         value: u32,
     },
     Pause,
+    RenderFeature {
+        feature: crate::rendering::RenderFeature,
+        enabled: bool,
+    },
     Resume,
     Step,
     Cancel {
@@ -59,6 +63,11 @@ pub(super) enum Command {
     },
     Teleport {
         feet: [f32; 3],
+    },
+    Range {
+        targets: Vec<[f32; 3]>,
+        #[serde(default)]
+        close: bool,
     },
     SpawnChoice {
         candidate: usize,
@@ -144,6 +153,15 @@ impl Command {
             }
             Self::Teleport { feet } if !feet.iter().all(|n| n.is_finite()) => {
                 return Err("Teleport coordinates must be finite".into());
+            }
+            Self::Range { targets, close }
+                if targets.len() > 2
+                    || (*close && !targets.is_empty())
+                    || !targets.iter().flatten().all(|n| n.is_finite()) =>
+            {
+                return Err(
+                    "Expected at most two finite target positions or an empty close".into(),
+                );
             }
             Self::Capture { name }
                 if name.is_empty()

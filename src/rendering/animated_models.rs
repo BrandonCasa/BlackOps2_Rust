@@ -735,6 +735,31 @@ pub(super) struct AnimatedDraws {
     >,
 }
 
+/// Native camera-pass surfaces currently bound to this instance. Mesh3d alone
+/// is only the source geometry and does not establish a native draw binding.
+#[cfg(feature = "dev-tools")]
+pub(crate) fn surface_counts(world: &World, instance: Entity) -> (usize, usize) {
+    let Some(draws) = world.get::<AnimatedDraws>(instance) else {
+        return (0, 0);
+    };
+    let mut count = 0;
+    let mut visible = 0;
+    for &entity in &draws.surfaces {
+        if world
+            .get::<super::native_model::NativeModelSurface>(entity)
+            .is_some()
+        {
+            count += 1;
+            visible += usize::from(
+                world
+                    .get::<InheritedVisibility>(entity)
+                    .is_some_and(|v| v.get()),
+            );
+        }
+    }
+    (count, visible)
+}
+
 // Retry hidden rigs if reflection data arrived after their bone binding.
 // World models still wait for culling and LOD selection.
 type PendingDraws = (

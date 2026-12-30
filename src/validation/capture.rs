@@ -14,6 +14,11 @@ pub(super) fn request(world: &mut World, key: CommandKey, name: &str) -> Result<
     if path.exists() {
         return Err("Capture path already exists".into());
     }
+    if std::env::var_os("ORIGINS_VALIDATOR_CAPTURE_DEPTH").is_some()
+        && world.resource::<Controller>().inspecting_frame()
+    {
+        capture_depth(world, &path)?;
+    }
     world.spawn(Screenshot::primary_window()).observe(
         move |event: On<ScreenshotCaptured>, mut controller: ResMut<Controller>| {
             let tick = controller.tick;
@@ -34,6 +39,43 @@ pub(super) fn request(world: &mut World, key: CommandKey, name: &str) -> Result<
                     receipt.phase = Phase::Failed;
                     receipt.error = Some(format!("Capture {}: {err}", path.display()));
                 }
+            }
+        },
+    );
+    Ok(())
+}
+
+/// Optional diagnostic for a frozen pose. Hardware rows can be padded to 256
+/// bytes. Publish only the active R32Float texels, retaining reversed Z.
+fn capture_depth(world: &mut World, path: &Path) -> Result<(), String> {
+    use bevy::render::gpu_readback::{Readback, ReadbackComplete};
+    use std::io::Write;
+    let view = world
+        .query::<&crate::rendering::native_effect::NativeEffectView>()
+        .single(world)
+        .map_err(|_| "Missing resolved gameplay depth")?;
+    let size = view.render_target_size.truncate().truncate().as_uvec2();
+    let path = path.with_extension("depth.f32");
+    let image = view.float_z.clone();
+    world.spawn(Readback::texture(image)).observe(
+        move |event: On<ReadbackComplete>, mut commands: Commands| {
+            commands.entity(event.entity).despawn();
+            let save = || -> std::io::Result<()> {
+                let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+                let stride = event.data.len() / size.y as usize;
+                if stride < size.x as usize * 4 || stride * size.y as usize != event.data.len() {
+                    return Err(std::io::Error::other(
+                        "Unexpected depth readback dimensions",
+                    ));
+                }
+                for line in event.data.chunks_exact(stride) {
+                    file.write_all(&line[..size.x as usize * 4])?;
+                }
+                file.persist_noclobber(&path)?;
+                Ok(())
+            };
+            if let Err(err) = save() {
+                warn!("Depth capture {}: {err}", path.display());
             }
         },
     );

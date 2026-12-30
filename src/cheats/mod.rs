@@ -2,6 +2,8 @@ mod menu;
 pub(crate) mod physics;
 mod tools;
 pub(crate) use tools::SandboxSpawn;
+#[cfg(feature = "dev-tools")]
+pub(crate) use tools::spawn_range_target;
 mod visuals;
 
 use crate::{GameState, gameplay::GameStep, player::Player};

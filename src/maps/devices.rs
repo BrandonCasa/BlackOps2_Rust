@@ -97,7 +97,7 @@ pub(super) struct Resonated {
 }
 
 #[derive(Message)]
-pub(super) struct Launched {
+pub(crate) struct Launched {
     pub device: Entity,
     pub actor: Entity,
     pub velocity: Vec3,

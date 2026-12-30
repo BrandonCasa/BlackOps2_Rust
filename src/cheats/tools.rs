@@ -471,6 +471,23 @@ fn operate(
     }
 }
 
+#[cfg(feature = "dev-tools")]
+pub(crate) fn spawn_range_target(
+    world: &mut World,
+    feet: Vec3,
+    yaw: f32,
+) -> Result<Entity, &'static str> {
+    spawn(
+        world,
+        &Spawn::Enemy {
+            id: "enemy.zombie".into(),
+            label: "Range target".into(),
+        },
+        feet,
+        yaw,
+    )
+}
+
 fn spawn(
     world: &mut World,
     selection: &Spawn,

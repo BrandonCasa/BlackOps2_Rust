@@ -185,6 +185,7 @@ impl Plugin for PresentationPlugin {
             PostUpdate,
             (
                 hide_attachment_joints,
+                ballistic_knife::hide_empty_joints,
                 camera_pose.in_set(CameraPose),
                 follow_sockets.after(camera_pose),
             )
@@ -1273,6 +1274,7 @@ fn animate(
             let weapons = &definition.content.weapons;
             inventory
                 .melee_definition(weapons)
+                .or_else(|| ballistic_knife::held_melee(weapon))
                 .or_else(|| weapons.iter().find(|w| w.id.0 == "weapon.knife_zm"))
         } else {
             None

@@ -287,6 +287,7 @@ fn close(
 }
 fn rebuild(
     mut commands: Commands,
+    #[cfg(feature = "dev-tools")] validator: Option<Res<crate::validation::Controller>>,
     menu: Res<ControlMenu>,
     font: Res<MenuFont>,
     map: Res<crate::maps::MapId>,
@@ -301,7 +302,11 @@ fn rebuild(
         With<crate::rendering::GameCamera>,
     >,
 ) {
-    if cheats.is_some_and(|c| c.menu_open) {
+    #[cfg(feature = "dev-tools")]
+    let inspecting = validator.is_some_and(|v| v.inspecting_frame());
+    #[cfg(not(feature = "dev-tools"))]
+    let inspecting = false;
+    if inspecting || cheats.is_some_and(|c| c.menu_open) {
         for root in &roots {
             commands.entity(root).despawn();
         }

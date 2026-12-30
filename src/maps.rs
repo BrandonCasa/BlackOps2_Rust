@@ -1,5 +1,7 @@
 mod assembly;
 mod devices;
+#[cfg(feature = "dev-tools")]
+pub(crate) use devices::Launched as DeviceLaunch;
 mod interaction;
 mod motion;
 pub(crate) use motion::Motion;
