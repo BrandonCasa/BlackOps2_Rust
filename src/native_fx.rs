@@ -164,6 +164,25 @@ struct Element {
     cloud_density: Option<Range>,
 }
 impl Element {
+    // The fluorescent tubes start at the negative end of their local Y axis.
+    // A centered quad already extends one half-length in either direction.
+    fn tube_starts_at_end(&self) -> bool {
+        let offset = self.origin[1];
+        self.kind == 4
+            && self.flags & 2 != 0
+            && offset.base < 0.
+            && offset.amplitude == 0.
+            && self
+                .visual_samples
+                .first()
+                .is_some_and(|sample| sample.base.size[1] == -offset.base)
+            && self.velocity_samples.first().is_some_and(|sample| {
+                let velocity = &sample.local.velocity;
+                let [x, y, z] = velocity.base;
+                x == 0. && y > 0. && z == 0. && velocity.amplitude == [0.; 3]
+            })
+    }
+
     // A short one-shot can begin and end between samples. Show its first
     // sample once, without replaying old map particles or loop backlogs.
     fn sample_age(&self, age: f32, life: f32, delta: f32) -> Option<f32> {
@@ -191,9 +210,11 @@ impl Element {
         seed: u64,
     ) {
         let random = |offset| channel(catalog, seed, offset);
-        let mut position = native(std::array::from_fn(|axis| {
-            self.origin[axis].sample(random(axis as i32))
-        }));
+        let mut origin = std::array::from_fn(|axis| self.origin[axis].sample(random(axis as i32)));
+        if self.tube_starts_at_end() {
+            origin[1] = 0.;
+        }
+        let mut position = native(origin);
         match self.flags & 0x30 {
             0 => {}
             0x10 => {
@@ -525,6 +546,16 @@ pub(crate) fn emit(
     commands
         .spawn(emitter_bundle(name.into(), transform, None))
         .id()
+}
+
+pub(crate) fn wunderfizz_locator(commands: &mut Commands, origin: Vec3) -> Entity {
+    // The lightning's height offsets run along the emitter's local +X.
+    emit(
+        commands,
+        "maps/zombie_tomb/fx_tomb_dieselmagic_identify",
+        Transform::from_translation(origin)
+            .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+    )
 }
 
 pub(crate) fn whos_who(commands: &mut Commands, position: Vec3, appearing: bool) {
@@ -1766,6 +1797,65 @@ fn object_constants(
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+
+    #[test]
+    fn fluorescent_lines_span_both_sides_of_the_fixture() {
+        let catalog = &*crate::test_support::FX;
+        let mut tube = catalog.effects["maps/zombie_tomb/fx_tomb_marker"].elements[0].clone();
+        tube.flags = 2;
+        tube.velocity_samples[0].local.velocity = VectorRange {
+            base: [0., 0.0005, 0.],
+            amplitude: [0.; 3],
+        };
+        for (length, depth, height) in [(55., 0., 0.), (30., 2., 2.5)] {
+            tube.origin = [depth, -length, height].map(|base| Range {
+                base,
+                amplitude: 0.,
+            });
+            tube.visual_samples[0].base.size = [3., length];
+            for yaw in [45., 225.] {
+                let parent = Transform::from_rotation(map::rotation([0., yaw, 0.]));
+                let mut pose = parent;
+                tube.apply_offsets(&mut pose, &parent, false, catalog, 0);
+                let velocity =
+                    parent.rotation * native(tube.velocity_samples[0].local.velocity.base);
+                let facing = geometry::line_rotation(velocity, Vec3::Z).unwrap();
+                for end in [-length, length] {
+                    let tip = pose.translation + facing * Vec3::Y * (end * 0.0254);
+                    let target = parent.rotation * native([depth, end, height]);
+                    assert!(tip.distance(target) < 1e-5);
+                }
+            }
+        }
+        tube.origin[1].base = -12.;
+        assert!(!tube.tube_starts_at_end());
+        assert!(
+            catalog
+                .effects
+                .values()
+                .flat_map(|fx| &fx.elements)
+                .all(|e| !e.tube_starts_at_end())
+        );
+    }
+
+    #[test]
+    fn wunderfizz_location_lightning_starts_above_the_machine() {
+        let mut world = World::new();
+        let origin = Vec3::new(67.564, 3.0988, -1.940306);
+        let id = wunderfizz_locator(&mut world.commands(), origin);
+        world.flush();
+        let parent = *world.get::<Transform>(id).unwrap();
+        let catalog = &*crate::test_support::FX;
+        let effect = &catalog.effects[&world.get::<Emitter>(id).unwrap().name];
+        for i in [1, 3, 6, 7] {
+            let mut pose = parent;
+            let bolt = &effect.elements[i];
+            bolt.apply_offsets(&mut pose, &parent, false, catalog, 0);
+            let offset = pose.translation - origin;
+            assert!(offset.xz().length() < 0.001);
+            assert!(offset.y >= bolt.origin[0].base * 0.0254 - 0.001);
+        }
+    }
 
     #[test]
     fn every_authored_atlas_stays_inside_its_texture() {

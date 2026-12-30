@@ -499,11 +499,7 @@ fn machine_presentation(
         if active {
             visual.location_clock -= dt;
             if visual.location_clock <= 0. {
-                crate::native_fx::emit(
-                    &mut commands,
-                    "maps/zombie_tomb/fx_tomb_dieselmagic_identify",
-                    Transform::from_translation(pose.translation),
-                );
+                crate::native_fx::wunderfizz_locator(&mut commands, pose.translation);
                 visual.location_clock += 3. + session.fraction();
             }
         }
