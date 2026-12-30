@@ -31,6 +31,10 @@ use std::path::PathBuf;
 pub struct MenuPlugin;
 pub struct MatchUiPlugin;
 
+/// Match overlays that yield to the pause menu and scoreboard.
+#[derive(Component)]
+pub(super) struct HudLayer;
+
 #[derive(Resource, Default)]
 pub struct InputBlocked(pub bool);
 

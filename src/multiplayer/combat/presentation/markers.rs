@@ -6,7 +6,7 @@ use crate::{
         LevelReady,
         arsenal::catalog,
         combat::{equipment::hostile, players::feet},
-        menu::InputBlocked,
+        menu::{HudLayer, InputBlocked},
         rules::{MatchRules, Phase},
     },
     player::Player,
@@ -59,6 +59,7 @@ pub(super) fn install(app: &mut App) {
 fn setup(mut commands: Commands, server: Res<AssetServer>, face: Res<MenuFont>) {
     commands
         .spawn((
+            HudLayer,
             Node {
                 position_type: PositionType::Absolute,
                 width: percent(100),

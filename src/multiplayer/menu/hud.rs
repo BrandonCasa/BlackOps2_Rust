@@ -4,7 +4,7 @@ mod radar;
 mod scoreboard;
 
 use super::{
-    Menu, Page,
+    HudLayer, Menu, Page,
     lobby::clock,
     view::{DARK, ORANGE, PALE, canvas, frame, icon, label, short, sprite},
 };
@@ -44,21 +44,18 @@ fn caption_shade() -> BackgroundGradient {
     ]))
 }
 
-#[derive(Component)]
-struct HudLayer;
-
 fn overlay_visibility(
     blocked: Res<super::InputBlocked>,
-    mut layers: Query<(Ref<HudLayer>, &mut Visibility)>,
+    board: Query<(), With<scoreboard::Scoreboard>>,
+    mut layers: Query<&mut Visibility, With<HudLayer>>,
 ) {
-    for (layer, mut visibility) in &mut layers {
-        if blocked.is_changed() || layer.is_added() {
-            *visibility = if blocked.0 {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            };
-        }
+    let visibility = if blocked.0 || !board.is_empty() {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut layer in &mut layers {
+        layer.set_if_neq(visibility);
     }
 }
 
@@ -77,7 +74,7 @@ enum Readout {
 }
 
 #[test]
-fn opening_the_match_menu_hides_both_hud_layers_until_resume() {
+fn the_hud_returns_only_after_both_the_scoreboard_and_menu_close() {
     let mut app = App::new();
     app.init_resource::<super::InputBlocked>()
         .add_systems(Update, overlay_visibility);
@@ -86,13 +83,20 @@ fn opening_the_match_menu_hides_both_hud_layers_until_resume() {
             .spawn((HudLayer, Visibility::Inherited))
             .id()
     });
-    for (blocked, expected) in [(true, Visibility::Hidden), (false, Visibility::Inherited)] {
-        app.world_mut().resource_mut::<super::InputBlocked>().0 = blocked;
+    let check = |app: &mut App, expected| {
         app.update();
         for entity in layers {
             assert_eq!(app.world().get::<Visibility>(entity), Some(&expected));
         }
-    }
+    };
+    check(&mut app, Visibility::Inherited);
+    let board = app.world_mut().spawn(scoreboard::Scoreboard).id();
+    check(&mut app, Visibility::Hidden);
+    app.world_mut().resource_mut::<super::InputBlocked>().0 = true;
+    app.world_mut().despawn(board);
+    check(&mut app, Visibility::Hidden);
+    app.world_mut().resource_mut::<super::InputBlocked>().0 = false;
+    check(&mut app, Visibility::Inherited);
 }
 
 #[test]
@@ -218,7 +222,7 @@ pub(super) fn install(app: &mut App) {
             Update,
             (
                 (setup, radar::setup).run_if(any_with_component::<LocalPlayer>.and_then(run_once)),
-                overlay_visibility,
+                overlay_visibility.after(scoreboard::update),
             )
                 .chain(),
         )
