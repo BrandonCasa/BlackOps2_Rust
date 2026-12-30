@@ -64,6 +64,87 @@ fn empty_charged_staff_observes_dry_fire_cooldown_and_returns_to_idle() {
 }
 
 #[test]
+fn a_fresh_press_releases_the_existing_staff_charge_once() {
+    let weapons = definitions();
+    let staff = weapon("weapon.staff_fire_upgraded_zm");
+    let dt = 1. / 60.;
+    let hold = WeaponIntent {
+        held: true,
+        ..default()
+    };
+    let press = WeaponIntent {
+        pressed: true,
+        ..hold
+    };
+    for (ticks, level, cost) in [(29, 1, 1), (30, 2, 3), (59, 2, 3), (60, 3, 6)] {
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(staff).unwrap();
+        for tick in 0..ticks {
+            assert!(
+                inventory
+                    .tick(dt, if tick == 0 { press } else { hold }, weapons)
+                    .is_empty()
+            );
+        }
+        assert_eq!(inventory.charge_level, level);
+        let released = inventory.tick(dt, press, weapons);
+        assert!(matches!(released.as_slice(), [WeaponEmission::Shot(id)]
+            if weapon(&id.0).staff_tier() == Some(level)));
+        assert_eq!(inventory.charge_level, 0);
+        assert_eq!(inventory.active().unwrap().magazine, staff.magazine - cost);
+        // No second shot or charge builds up during the 0.75 s refire delay.
+        for _ in 1..45 {
+            assert!(inventory.tick(dt, hold, weapons).is_empty());
+            assert_eq!(inventory.charge_level, 0);
+        }
+        assert!(inventory.tick(dt, hold, weapons).is_empty());
+        assert_eq!(inventory.charge_level, 1);
+        assert!(matches!(inventory.tick(dt, default(), weapons).as_slice(),
+            [WeaponEmission::Shot(id)] if id == &staff.id));
+        assert_eq!(
+            inventory.active().unwrap().magazine,
+            staff.magazine - cost - 1
+        );
+    }
+}
+
+#[test]
+fn selecting_a_weapon_retargets_a_staff_mode_change_without_restarting_the_drop() {
+    let weapons = definitions();
+    let staff = weapon("weapon.staff_air_upgraded_zm");
+    let rifle = weapon("weapon.ak74u_zm");
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(staff).unwrap();
+    let slot = inventory.grant(rifle).unwrap();
+    assert!(inventory.toggle_staff_mode(weapons));
+    let mut uninterrupted = inventory.clone();
+    uninterrupted.tick(staff.mechanics.unequip_seconds, default(), weapons);
+    assert_eq!(
+        uninterrupted.active().unwrap().definition.0,
+        "weapon.staff_revive_zm"
+    );
+
+    for select in [
+        WeaponIntent {
+            slot: Some(slot),
+            ..default()
+        },
+        WeaponIntent {
+            cycle: true,
+            ..default()
+        },
+    ] {
+        let mut selected = inventory.clone();
+        selected.tick(0.2, default(), weapons);
+        selected.tick(0.1, select, weapons);
+        assert_eq!(selected.sequence, inventory.sequence);
+        selected.tick(staff.mechanics.unequip_seconds - 0.3, default(), weapons);
+        assert_eq!(selected.active_slot(), slot);
+        assert!(matches!(selected.action, WeaponAction::Equipping { .. }));
+    }
+}
+
+#[test]
 fn shell_close_keeps_only_the_latest_switch_or_melee() {
     let weapons = definitions();
     let gun = weapon("weapon.870mcs_zm");

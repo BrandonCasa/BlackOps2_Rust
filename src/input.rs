@@ -248,7 +248,7 @@ pub(crate) fn collect(
     pads: gamepad::Gamepads,
     mut pad_events: MessageReader<GamepadButtonStateChangedEvent>,
     time: Option<Res<Time<Real>>>,
-    inventories: Query<&crate::weapons::WeaponInventory, With<crate::player::Player>>,
+    mut inventories: Query<&mut crate::weapons::WeaponInventory, With<crate::player::Player>>,
     state: Res<State<GameState>>,
     settings: Res<ControlSettings>,
     mut actions: ResMut<Actions>,
@@ -278,6 +278,13 @@ pub(crate) fn collect(
     }
     let (movement, look) = pads.sample(&mut actions, &mut pad_events, active && !mappings_changed);
     if !active || mappings_changed {
+        // Losing input is not a trigger release. A stored charge would fire
+        // as soon as the next weapon tick saw the cleared controls.
+        if let Ok(mut inventory) = inventories.single_mut()
+            && inventory.charge_level > 0
+        {
+            inventory.cancel_charge();
+        }
         input.clear();
         actions.reset(
             &keys,
@@ -521,6 +528,68 @@ pub(crate) fn update_cursor(window: &Window, mut cursor: Mut<CursorOptions>, pla
     if cursor.visible == grab || cursor.grab_mode != mode {
         cursor.visible = !grab;
         cursor.grab_mode = mode;
+    }
+}
+
+#[test]
+fn resetting_physical_input_cancels_staff_charge_without_discharging_it() {
+    use crate::weapons::{WeaponEmission, WeaponIntent, WeaponInventory};
+    let weapons = crate::test_support::weapons();
+    let staff = crate::test_support::weapon("weapon.staff_water_upgraded_zm");
+    let mut charged = WeaponInventory::default();
+    charged.grant(staff).unwrap();
+    charged.tick(
+        0.5,
+        WeaponIntent {
+            held: true,
+            ..default()
+        },
+        weapons,
+    );
+    assert_eq!(charged.charge_level, 2);
+    for (focused, state, unbind) in [
+        (false, GameState::Playing, false),
+        (true, GameState::Paused, false),
+        (true, GameState::Playing, true),
+        (true, GameState::Playing, false),
+    ] {
+        let mut app = App::new();
+        app.add_plugins(bevy::input::InputPlugin)
+            .insert_resource(State::new(state))
+            .init_resource::<Actions>()
+            .init_resource::<ControlSettings>()
+            .init_resource::<GameInput>()
+            .add_systems(PreUpdate, collect.after(InputSystems));
+        let world = app.world_mut();
+        world.spawn((
+            PrimaryWindow,
+            Window {
+                focused,
+                ..default()
+            },
+        ));
+        let player = world
+            .spawn((
+                crate::test_support::standing_player(1.8, 1.6),
+                charged.clone(),
+            ))
+            .id();
+        if unbind {
+            world
+                .resource_mut::<ControlSettings>()
+                .rebind(Action::Fire, None)
+                .unwrap();
+        }
+        world.run_schedule(PreUpdate);
+        let mut inventory = world.get_mut::<WeaponInventory>(player).unwrap();
+        let released = inventory.tick(1. / 60., default(), weapons);
+        if focused && state == GameState::Playing && !unbind {
+            assert!(matches!(released.as_slice(), [WeaponEmission::Shot(_)]));
+        } else {
+            assert!(released.is_empty());
+            assert_eq!(inventory.active().unwrap().magazine, staff.magazine);
+        }
+        assert_eq!(inventory.charge_level, 0);
     }
 }
 

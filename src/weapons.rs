@@ -1072,7 +1072,10 @@ impl WeaponInventory {
     ) -> Option<WeaponEmission> {
         const COSTS: [u32; 3] = [1, 3, 6];
         let magazine = self.active()?.magazine;
-        if intent.held || intent.pressed {
+        // A fresh press while charging means the previous trigger was
+        // released between ticks. Fire its charge before starting another.
+        let released_between_ticks = intent.pressed && self.charge_level > 0;
+        if !released_between_ticks && (intent.held || intent.pressed) {
             if magazine == 0 {
                 if !intent.pressed {
                     return None;

@@ -225,9 +225,9 @@ impl WeaponInventory {
                 duration,
                 target,
             } => {
-                // Retarget the in-progress drop without restarting its timer.
-                // A missing target means a staff mode change, handled separately.
-                let target = target.map(|slot| intent.slot.unwrap_or(slot));
+                // A slot selection can also retarget a staff mode change
+                // (no target) without restarting the lowering animation.
+                let target = intent.slot.or(target);
                 if remaining > dt + MARKER_EPSILON {
                     self.action = WeaponAction::Unequipping {
                         remaining: remaining - dt,
