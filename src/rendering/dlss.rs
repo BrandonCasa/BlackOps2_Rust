@@ -78,9 +78,10 @@ pub(super) fn configure(
     }
     let hybrid = super::hybrid::enabled();
     let perf_quality_mode = match graphics.dlss {
-        DlssMode::Default if hybrid => DlssPerfQualityMode::Quality,
-        DlssMode::Default | DlssMode::UltraPerformance => DlssPerfQualityMode::UltraPerformance,
-        DlssMode::Quality => DlssPerfQualityMode::Quality,
+        // Keep the same input density when switching between raster and
+        // hybrid. Fine sights and cutouts disappear at one third scale.
+        DlssMode::Default | DlssMode::Quality => DlssPerfQualityMode::Quality,
+        DlssMode::UltraPerformance => DlssPerfQualityMode::UltraPerformance,
         DlssMode::Dlaa => DlssPerfQualityMode::Dlaa,
         DlssMode::Balanced => DlssPerfQualityMode::Balanced,
         DlssMode::Performance => DlssPerfQualityMode::Performance,

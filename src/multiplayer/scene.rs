@@ -245,7 +245,7 @@ pub(crate) struct BaseGear(pub Handle<StandardMaterial>);
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 #[bind_group_data(GearSurface)]
 pub(crate) struct NativePass {
-    surface: GearSurface,
+    pub(super) surface: GearSurface,
     #[uniform(100)]
     reticle: [Vec4; 3],
     #[uniform(100)]
@@ -277,12 +277,14 @@ pub(crate) enum GearSurface {
     Solid,
     Masked,
     Glass,
+    Lens,
+    ScreenGlow,
     Reticle,
     Scanner,
 }
 
 impl GearSurface {
-    fn select(name: &str, alpha: AlphaMode) -> Self {
+    pub(super) fn select(name: &str, alpha: AlphaMode) -> Self {
         // The scanner's exported noise map is opaque. Its native pass adds
         // light over the scene. The rangefinder uses a true alpha mask.
         if name.ends_with("_optic_mms_display") {
@@ -293,6 +295,8 @@ impl GearSurface {
             Self::Solid
         } else if name.contains("_reticle") && !name.ends_with("_rangefinder_reticle") {
             Self::Reticle
+        } else if name.contains("_attach_optic_") && name.ends_with("_lens") {
+            Self::Lens
         } else {
             Self::Glass
         }
@@ -445,7 +449,32 @@ fn specialize_gear(descriptor: &mut RenderPipelineDescriptor, surface: GearSurfa
         // Scheduling equipment in the forward blend pass suppresses Bevy's
         // mask flag. Restore its cutoff for cutouts and empty emblem plates.
         GearSurface::Masked => fragment.shader_defs.push("MAY_DISCARD".into()),
-        GearSurface::Glass => color.blend = Some(BlendState::ALPHA_BLENDING),
+        GearSurface::Glass | GearSurface::Lens => {
+            color.blend = Some(BlendState::ALPHA_BLENDING);
+            if surface == GearSurface::Lens {
+                fragment.shader_defs.push("OPTIC_LENS".into());
+            }
+        }
+        GearSurface::ScreenGlow => {
+            use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation};
+            color.blend = Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::OneMinusDst,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+            });
+            if let Some(depth) = &mut descriptor.depth_stencil {
+                // Match the native offset1 state on reversed depth.
+                depth.bias.constant = 256;
+                depth.bias.slope_scale = 1.;
+            }
+        }
         GearSurface::Reticle | GearSurface::Scanner => {
             color.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
             let mask = if surface == GearSurface::Reticle {
@@ -495,12 +524,14 @@ pub(super) fn equipment_culling(
     use bevy::render::render_resource::Face;
 
     // Preserve the glTF loader's inversion for single-sided materials. For
-    // double-sided exports restore only confirmed opaque passes, including
-    // the optic housing caps crossing the ACOG sight line in MP-only installs.
-    if (native_back || name.contains("_attach_optic_"))
-        && GearSurface::select(name, base.alpha_mode) == GearSurface::Solid
-        && base.cull_mode.is_none()
-    {
+    // double-sided exports use the lit pass, including the optic housing
+    // caps crossing the ACOG sight line in MP-only installs.
+    let cull = match GearSurface::select(name, base.alpha_mode) {
+        GearSurface::Solid => native_back || name.contains("_attach_optic_"),
+        GearSurface::Lens => native_back,
+        _ => false,
+    };
+    if cull && base.cull_mode.is_none() {
         base.double_sided = false;
         base.cull_mode = Some(if mirrored { Face::Front } else { Face::Back });
     }
@@ -547,7 +578,7 @@ fn bind_equipment(
         let mirrored = material.cull_mode.is_none() && mirrored_mesh(&transforms, entity);
         let handle = cache.entry((source.id(), mirrored)).or_insert_with(|| {
             let name = names.get(entity).map_or("", |n| n.0.as_str());
-            let surface = GearSurface::select(name, material.alpha_mode);
+            let mut surface = GearSurface::select(name, material.alpha_mode);
             let (reticle, reticle_noise) = if surface == GearSurface::Reticle {
                 let noise = "multiplayer/arsenal/images/mtl_t6_attach_optic_reticle_noise.dds";
                 let noise = root.0.join(noise).is_file().then(|| {
@@ -572,11 +603,16 @@ fn bind_equipment(
                 ([Vec4::ZERO; 3], None)
             };
             let mut base = material.clone();
-            let weapon = if surface == GearSurface::Solid {
+            let weapon = if matches!(surface, GearSurface::Solid | GearSurface::Lens) {
                 maps.weapon(&server, &root.0, name, &mut base)
             } else {
                 default()
             };
+            if surface == GearSurface::Lens && weapon.lens.is_none() {
+                surface = GearSurface::Glass;
+            } else if surface == GearSurface::Solid && weapon.screen_glow {
+                surface = GearSurface::ScreenGlow;
+            }
             equipment_culling(&mut base, name, weapon.cull_back, mirrored);
             gear.add(ExtendedMaterial {
                 base,
@@ -633,7 +669,7 @@ fn solid_wall_occludes_world_equipment_but_not_the_first_person_rig() {
 }
 
 #[test]
-fn only_opaque_hardware_and_confirmed_native_materials_restore_culling() {
+fn only_opaque_hardware_and_confirmed_native_passes_restore_culling() {
     use bevy::render::render_resource::Face;
     let source = StandardMaterial {
         cull_mode: None,
@@ -666,6 +702,12 @@ fn only_opaque_hardware_and_confirmed_native_materials_restore_culling() {
             "mc/mtl_t6_attach_optic_acog_lens",
             AlphaMode::Blend,
             true,
+            true,
+        ),
+        (
+            "mc/mtl_t6_attach_optic_holo_lens",
+            AlphaMode::Blend,
+            false,
             false,
         ),
         (
@@ -740,10 +782,14 @@ fn optic_glass_and_rgb_reticles_specialize_independently_of_solid_housings() {
     for name in ["mc/mtl_clan_tag", "mc/mtl_player_icon"] {
         assert_eq!(GearSurface::select(name, AlphaMode::Mask(0.5)), Masked);
     }
+    assert_eq!(
+        GearSurface::select("mc/mtl_t6_wpn_sniper_ballista_lens", AlphaMode::Blend),
+        Glass
+    );
     for (name, alpha, expected) in [
         ("reflex", AlphaMode::Opaque, Solid),
         ("scope_inside", AlphaMode::Opaque, Solid),
-        ("reflex_lens", AlphaMode::Blend, Glass),
+        ("reflex_lens", AlphaMode::Blend, Lens),
         ("acog_shade", AlphaMode::Blend, Glass),
         ("acog_crosshair", AlphaMode::Blend, Glass),
         ("rangefinder_reticle", AlphaMode::Blend, Glass),
@@ -763,16 +809,34 @@ fn optic_glass_and_rgb_reticles_specialize_independently_of_solid_housings() {
 fn forward_equipment_writes_native_depth_and_particles_keep_their_blend() {
     use GearSurface::*;
     use bevy::render::render_resource::{
-        ColorTargetState, ColorWrites, CompareFunction, DepthStencilState, FragmentState,
-        TextureFormat,
+        BlendComponent, BlendFactor, BlendOperation, ColorTargetState, ColorWrites,
+        CompareFunction, DepthStencilState, FragmentState, TextureFormat,
     };
 
     let blend = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+    let screen = BlendState {
+        color: BlendComponent {
+            src_factor: BlendFactor::OneMinusDst,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::Zero,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        },
+    };
     for (surface, expected, mask) in [
         (None, Some(blend), None),
         (Some(Solid), None, None),
         (Some(Masked), None, Some("MAY_DISCARD")),
         (Some(Glass), Some(BlendState::ALPHA_BLENDING), None),
+        (Some(ScreenGlow), Some(screen), None),
+        (
+            Some(Lens),
+            Some(BlendState::ALPHA_BLENDING),
+            Some("OPTIC_LENS"),
+        ),
         (Some(Reticle), Some(blend), Some("OPTIC_RETICLE")),
         (Some(Scanner), Some(blend), Some("OPTIC_SCANNER")),
     ] {
@@ -817,5 +881,9 @@ fn forward_equipment_writes_native_depth_and_particles_keep_their_blend() {
         assert_eq!(depth.format, crate::rendering::frame::NATIVE_DEPTH_FORMAT);
         assert_eq!(depth.depth_write_enabled, Some(solid));
         assert_eq!(depth.depth_compare, Some(CompareFunction::GreaterEqual));
+        if surface == Some(ScreenGlow) {
+            assert_eq!(depth.bias.constant, 256);
+            assert_eq!(depth.bias.slope_scale, 1.);
+        }
     }
 }

@@ -1,7 +1,7 @@
 use super::models::Library;
 use crate::multiplayer::{
     AssetRoot,
-    scene::{BaseGear, Gear, equipment_culling, mirrored_mesh, specialize_equipment},
+    scene::{BaseGear, Gear, GearSurface, equipment_culling, mirrored_mesh, specialize_equipment},
 };
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_asset},
@@ -124,15 +124,23 @@ struct Surface {
     region: String,
     #[serde(default, rename = "stateBits")]
     passes: Vec<SurfacePass>,
+    #[serde(default, rename = "stateBitsEntry")]
+    pass_indices: Vec<i32>,
     textures: Vec<Slot>,
     #[serde(default)]
     constants: Vec<Constant>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct SurfacePass {
-    #[serde(default, rename = "cullFace")]
+    #[serde(rename = "cullFace")]
     cull: String,
+    src_blend_rgb: String,
+    dst_blend_rgb: String,
+    blend_op_rgb: String,
+    depth_write: Option<bool>,
+    polygon_offset: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -159,6 +167,8 @@ pub(in crate::multiplayer) struct Maps {
     pub(in crate::multiplayer) normal: Option<Handle<Image>>,
     pub(in crate::multiplayer) detail: Option<Handle<Image>>,
     pub(in crate::multiplayer) cull_back: bool,
+    pub(in crate::multiplayer) lens: Option<Vec3>,
+    pub(in crate::multiplayer) screen_glow: bool,
     unlit: bool,
     constants: Vec<Constant>,
 }
@@ -183,7 +193,8 @@ impl MapCache {
         name: &str,
         base: &mut StandardMaterial,
     ) -> Maps {
-        if !weapon_surface(name) || base.alpha_mode != AlphaMode::Opaque {
+        let lens = GearSurface::select(name, base.alpha_mode) == GearSurface::Lens;
+        if !weapon_surface(name) || (!lens && base.alpha_mode != AlphaMode::Opaque) {
             return Maps::default();
         }
         let mut maps = base
@@ -192,6 +203,11 @@ impl MapCache {
             .and_then(Handle::path)
             .map(|path| Surface::companions(self, server, root, name, path.path()))
             .unwrap_or_default();
+        // Never remove the exported glass opacity or normal map unless all
+        // four native lens slots and the matching technique are present.
+        if lens != maps.lens.is_some() {
+            return Maps::default();
+        }
         maps.apply(base);
         maps
     }
@@ -199,6 +215,9 @@ impl MapCache {
 
 impl Maps {
     fn apply(&mut self, base: &mut StandardMaterial) {
+        if self.lens.is_some() {
+            base.base_color = base.base_color.with_alpha(1.);
+        }
         if let Some(color) = &self.color {
             // Sample the encoded image with the material's anisotropic
             // sampler. Both shaders square it only after filtering.
@@ -219,6 +238,9 @@ impl Maps {
     }
 
     pub(in crate::multiplayer) fn detail_and_emission(&self) -> Vec4 {
+        if let Some(controls) = self.lens {
+            return controls.extend(-1.);
+        }
         let mut values = Vec4::new(0., 0., 0., -1.);
         for c in &self.constants {
             if self.detail.is_some() && c.name.as_deref() == Some("detailScale") {
@@ -312,6 +334,24 @@ impl Maps {
 }
 
 impl Surface {
+    fn lens_controls(&self) -> Option<Vec3> {
+        if self.technique != "mc_sw4_3d_optic_lens_4w47028j" || self.region != "litTrans" {
+            return None;
+        }
+        let scalar = |key| {
+            self.constants
+                .iter()
+                .find(|c| c.name_hash == Some(key))
+                .map(|c| c.literal[0])
+        };
+        // Reflection_Amount, Specular_Amount, Specular_Decay_Threshold.
+        Some(Vec3::new(
+            scalar(211931156)?,
+            scalar(1307013020)?,
+            scalar(994574754)?,
+        ))
+    }
+
     fn matches(&self, color: &str) -> bool {
         self.textures.iter().any(|slot| {
             (matches!(slot.name.as_deref(), Some("colorMap" | "SparkleMap"))
@@ -322,19 +362,48 @@ impl Surface {
 
     fn maps(self, mut load: impl FnMut(&str) -> Option<Handle<Image>>) -> Maps {
         let unlit = self.technique == "mc_sw4_3d_viewmodel_unlit_j299w86e";
+        let lens = self.lens_controls();
         let native_color = self.technique.starts_with("mc_lit_sm_") || unlit;
+        let pass = |entry: usize| {
+            self.pass_indices
+                .get(entry)
+                .and_then(|&i| self.passes.get(usize::try_from(i).ok()?))
+        };
+        // The tritium mark has an opaque texture, but the emissive pass
+        // screens its RGB over the metal underneath (black adds nothing).
+        let screen_glow = unlit
+            && self.region == "emissiveTrans"
+            && pass(3).is_some_and(|p| {
+                p.src_blend_rgb == "invdestcolor"
+                    && p.dst_blend_rgb == "one"
+                    && p.blend_op_rgb == "add"
+                    && p.depth_write == Some(false)
+                    && p.polygon_offset == "offset1"
+            });
+        // The active lit pass is entry 4. Inactive passes can specify
+        // backface culling even on a two-sided holographic sight.
+        let cull_back = if lens.is_some() || screen_glow {
+            pass(if screen_glow { 3 } else { 4 }).is_some_and(|p| p.cull == "back")
+        } else {
+            self.region == "litOpaque"
+                && !self.passes.is_empty()
+                && self.passes.iter().all(|pass| pass.cull == "back")
+        };
         let mut maps = Maps {
             constants: self.constants,
-            cull_back: self.region == "litOpaque"
-                && !self.passes.is_empty()
-                && self.passes.iter().all(|pass| pass.cull == "back"),
+            cull_back,
             unlit,
             ..default()
         };
         for slot in self.textures {
             let target = match slot.name.as_deref() {
                 Some("colorMap") if native_color => &mut maps.color,
-                _ if unlit && slot.name_hash == Some(3053961470) => &mut maps.color,
+                _ if (unlit || lens.is_some()) && slot.name_hash == Some(3053961470) => {
+                    &mut maps.color
+                }
+                _ if lens.is_some() && slot.name_hash == Some(2940931118) => &mut maps.specular,
+                // Lenses have a separate gloss image in place of surface detail.
+                _ if lens.is_some() && slot.name_hash == Some(3548237271) => &mut maps.detail,
                 Some("SpecularAndGloss" | "specularMap") => &mut maps.specular,
                 Some("occlusionMap") => &mut maps.occlusion,
                 Some("normalMap") => &mut maps.normal,
@@ -344,6 +413,14 @@ impl Surface {
             };
             *target = load(&slot.image);
         }
+        if maps.normal.is_some()
+            && maps.color.is_some()
+            && maps.specular.is_some()
+            && maps.detail.is_some()
+        {
+            maps.lens = lens;
+        }
+        maps.screen_glow = screen_glow && maps.detail_and_emission().w >= 0.;
         maps
     }
 
@@ -478,6 +555,7 @@ pub(super) struct ChannelCounts {
     occlusion: usize,
     detail: usize,
     unlit: usize,
+    lenses: usize,
     finish_layers: usize,
     finish_specular: usize,
     finish_normal: usize,
@@ -530,7 +608,11 @@ impl ChannelCounts {
             self.slopes += count(ext.weapon_normal.as_ref());
             self.specular_gloss += count(ext.weapon_specular.as_ref());
             self.occlusion += count(ext.weapon_occlusion.as_ref());
-            self.detail += count(ext.weapon_detail.as_ref());
+            if ext.surface == GearSurface::Lens {
+                self.lenses += count(ext.weapon_detail.as_ref());
+            } else {
+                self.detail += count(ext.weapon_detail.as_ref());
+            }
             self.unlit += color * usize::from(ext.detail_and_emission.w >= 0.);
         } else {
             self.pending += 1;
@@ -662,6 +744,80 @@ fn customize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tritium_reads_active_emissive_state_and_requires_a_complete_glow() {
+        let surface = |active| {
+            serde_json::from_value::<Surface>(serde_json::json!({
+                "techniqueSet":"mc_sw4_3d_viewmodel_unlit_j299w86e",
+                "cameraRegion":"emissiveTrans",
+                "stateBitsEntry":[-1,-1,-1,active],
+                "stateBits":[{"cullFace":"none"},
+                    {"cullFace":"back","srcBlendRgb":"invdestcolor","dstBlendRgb":"one",
+                     "blendOpRgb":"add","depthWrite":false,"polygonOffset":"offset1"}],
+                "textures":[{"nameHash":3053961470u32,"image":"tritium"}],
+                "constants":[{"nameHash":2875883048u32,"literal":[1,0,0,1]}]
+            }))
+            .unwrap()
+        };
+        let load = |_: &str| Some(Handle::default());
+        let glow = surface(1).maps(load);
+        assert!(glow.screen_glow && glow.cull_back);
+        assert_eq!(glow.detail_and_emission().w, 1.);
+        assert!(!surface(0).maps(load).screen_glow);
+        assert!(!surface(1).maps(|_| None).screen_glow);
+        let mut solid = surface(1);
+        solid.passes[1].depth_write = Some(true);
+        assert!(!solid.maps(load).screen_glow);
+        let mut missing = surface(1);
+        missing.constants.clear();
+        assert!(!missing.maps(load).screen_glow);
+    }
+
+    #[test]
+    fn optical_glass_needs_complete_slots_and_uses_the_active_lit_pass() {
+        let surface = |lit: i32| {
+            serde_json::from_value::<Surface>(serde_json::json!({
+                "techniqueSet":"mc_sw4_3d_optic_lens_4w47028j",
+                "cameraRegion":"litTrans",
+                "stateBitsEntry":[-1,-1,0,-1,lit],
+                "stateBits":[{"cullFace":"none"},{"cullFace":"back"}],
+                "textures":[
+                    {"nameHash":3053961470u32,"image":"glass"},
+                    {"nameHash":2485960688u32,"image":"slopes"},
+                    {"nameHash":2940931118u32,"image":"specular"},
+                    {"nameHash":3548237271u32,"image":"gloss"}
+                ],
+                "constants":[
+                    {"nameHash":211931156,"literal":[3,0,0,1]},
+                    {"nameHash":994574754,"literal":[0.2,0,0,1]},
+                    {"nameHash":1307013020,"literal":[0.5,0,0,1]}
+                ]
+            }))
+            .unwrap()
+        };
+        for lit in [0, 1] {
+            let mut maps = surface(lit).maps(|_| Some(Handle::default()));
+            assert_eq!(maps.cull_back, lit == 1);
+            assert_eq!(maps.lens, Some(Vec3::new(3., 0.5, 0.2)));
+            let mut base = StandardMaterial {
+                alpha_mode: AlphaMode::Blend,
+                base_color: Color::srgba(1., 1., 1., 0.2),
+                ..default()
+            };
+            maps.apply(&mut base);
+            assert_eq!(base.base_color.alpha(), 1.);
+            assert_eq!(base.alpha_mode, AlphaMode::Blend);
+            assert_eq!(maps.detail_and_emission(), Vec4::new(3., 0.5, 0.2, -1.));
+        }
+        for missing in ["glass", "slopes", "specular", "gloss"] {
+            let maps = surface(1).maps(|slot| (slot != missing).then(Handle::default));
+            assert_eq!(maps.lens, None);
+        }
+        let mut sniper = surface(1);
+        sniper.technique = "mc_sw4_3d_viewmodel_transparent_z9z0z75f".into();
+        assert!(sniper.lens_controls().is_none());
+    }
 
     #[test]
     fn pattern_scale_preserves_center_and_only_paint_uses_an_offset() {

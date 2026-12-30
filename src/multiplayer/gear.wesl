@@ -79,7 +79,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let surface = pbr_input_from_standard_material(in, front);
         out.color = vec4<f32>(surface.material.base_color.rgb * 0.035, 0.0);
     }
-    @if(!OPTIC_RETICLE && !OPTIC_SCANNER) {
+    @if(OPTIC_LENS) {
+        // See native_optic_fragment. A head-on lens transmits the scene.
+        // Only grazing rays pick up the reflected probe and sun highlight.
+        var surface = pbr_input_from_standard_material(in, front);
+        let lens = gear.detail_and_emission.xyz;
+        let color = surface.material.base_color;
+        let facing = dot(normalize(surface.world_normal), surface.V);
+        let decay = smoothstep(0., max(lens.z, 1e-6), 1. - facing);
+        @if(VERTEX_TANGENTS) {
+            surface.N = weapon_normal(in.uv, surface.world_normal, in.world_tangent,
+                normal_map, detail_map, normal_sampler, vec3f(0.));
+        }
+        let spec = textureSampleBias(specular_map, specular_sampler, in.uv, view.mip_bias).rgb;
+        let gloss = textureSampleBias(detail_map, specular_sampler, in.uv, view.mip_bias).r;
+        surface.material.base_color = vec4f(color.rgb * color.rgb, sqrt(color.a));
+        surface.material.metallic = 0.;
+        surface.material.reflectance = spec / .4;
+        out.color = shade(surface, gloss, lens.xy * (decay / max(color.a, 1. / 255.)));
+        if color.a <= 0. { discard; }
+    }
+    @if(!OPTIC_RETICLE && !OPTIC_SCANNER && !OPTIC_LENS) {
         var surface = pbr_input_from_standard_material(in, front);
         var gloss = -1.;
         @if(VERTEX_UVS_A) {
