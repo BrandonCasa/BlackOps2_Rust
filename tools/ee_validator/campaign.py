@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 
+from client import GAMEPLAY_SPEEDS
+
 
 REPO = Path(__file__).resolve().parents[2]
 VISITS = (
@@ -58,7 +60,7 @@ def main():
     parser.add_argument("--exe", type=Path, default=REPO / "target/debug/origins.exe")
     parser.add_argument("--assets", type=Path, default=REPO / "target/assets")
     parser.add_argument("--port", type=int, default=15702)
-    parser.add_argument("--speed", type=int, choices=range(1, 11), default=5)
+    parser.add_argument("--speed", type=int, choices=GAMEPLAY_SPEEDS, default=5, metavar="1..50")
     display = parser.add_mutually_exclusive_group()
     display.add_argument("--windowed", action="store_true")
     display.add_argument("--background", action="store_true")

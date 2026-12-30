@@ -1,5 +1,125 @@
 use super::*;
 
+#[test]
+fn accelerated_runs_keep_fixed_tick_size_and_restore_launch_speed() {
+    for value in [0, 51, u32::MAX] {
+        assert!(Command::Speed { value }.validate().is_err());
+    }
+    let mut world = World::new();
+    world.insert_resource(Controller::new(0, default(), 20, 6));
+    world.init_resource::<Time<Virtual>>();
+    world.init_resource::<avian3d::prelude::SubstepCount>();
+    let fixed = Time::<Fixed>::from_hz(60.);
+    let step = fixed.timestep();
+    world.insert_resource(fixed);
+    for (request, expected) in [(Some(50), 50), (Some(1), 1), (None, 20)] {
+        Command::Speed { value: expected }.validate().unwrap();
+        set_speed(&mut world, request);
+        assert_eq!(
+            world.resource::<Time<Virtual>>().relative_speed_f64(),
+            f64::from(expected)
+        );
+        assert_eq!(world.resource::<Time<Fixed>>().timestep(), step);
+        assert_eq!(
+            world.resource::<avian3d::prelude::SubstepCount>().0,
+            6 * expected
+        );
+    }
+}
+
+#[cfg(not(feature = "renzora"))]
+#[test]
+fn accelerated_frames_respect_input_boundaries_and_size_the_solver_to_elapsed_time() {
+    use avian3d::prelude::{
+        PhysicsSchedulePlugin, SolverSchedulePlugin, SubstepCount, SubstepSchedule,
+    };
+    use bevy::time::{TimePlugin, TimeSystems, TimeUpdateStrategy};
+
+    #[derive(Resource, Default)]
+    struct Solves(u32);
+
+    for speed in [20, 50] {
+        let mut app = App::new();
+        let mut controller = Controller::new(0, default(), speed, 6);
+        controller.session = Some(1);
+        let mut fixed = Time::<Fixed>::from_hz(60.);
+        let step = fixed.timestep();
+        let overstep = step - Duration::from_nanos(1);
+        let frame_time = Duration::from_millis(40);
+        fixed.accumulate_overstep(overstep);
+        app.add_plugins((
+            TimePlugin,
+            PhysicsSchedulePlugin::new(PostUpdate),
+            SolverSchedulePlugin,
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(frame_time))
+        .insert_resource(fixed)
+        .insert_resource(Time::<Virtual>::from_max_delta(step * 3))
+        .insert_resource(controller)
+        .insert_resource(SessionId(1))
+        .insert_resource(State::new(GameState::Playing))
+        .init_resource::<NextState<GameState>>()
+        .init_resource::<crate::session::SessionClock>()
+        .init_resource::<crate::input::Actions>()
+        .init_resource::<crate::input::GameInput>()
+        .init_resource::<Solves>()
+        .add_systems(
+            First,
+            (control, input_time_limit).chain().before(TimeSystems),
+        )
+        .add_systems(FixedPreUpdate, tick_input)
+        .add_systems(Last, finish_frame)
+        .add_systems(SubstepSchedule, |mut solves: ResMut<Solves>| solves.0 += 1);
+        crate::enemies::ragdoll::install_client_clock(&mut app);
+        set_speed(app.world_mut(), None);
+        app.update(); // The real clock starts at delta zero.
+        assert_eq!(app.world().resource::<SubstepCount>().0, 6);
+        let batch = json!([
+            {"session":1,"id":1,"action":{"op":"input","ticks":2 * speed}},
+            {"session":1,"id":2,"action":{"op":"input","ticks":speed + 3}},
+            {"session":1,"id":3,"action":{"op":"input","ticks":speed}},
+            {"session":1,"id":4,"action":{"op":"input","ticks":3}},
+            {"session":1,"id":5,"action":{"op":"input","ticks":speed,
+                "arrival_point":[1,0,0],"arrival_radius":0.1}},
+        ]);
+        remote_input_batch(In(Some(batch)), app.world_mut()).unwrap();
+        let frame = |app: &mut App, ticks: u32| {
+            let before = app.world().resource::<Controller>().tick;
+            app.world_mut().resource_mut::<Solves>().0 = 0;
+            app.update();
+            let world = app.world();
+            assert_eq!(
+                world.resource::<Controller>().tick - before,
+                u64::from(ticks)
+            );
+            assert_eq!(world.resource::<Time<Fixed>>().overstep(), overstep);
+            assert_eq!(world.resource::<Time<Virtual>>().max_delta(), step * ticks);
+            assert_eq!(world.resource::<Solves>().0, 6 * ticks);
+        };
+        frame(&mut app, speed);
+        frame(&mut app, speed);
+        let c = app.world().resource::<Controller>();
+        assert_eq!(
+            c.receipts[&(1, 1)].executed_tick,
+            Some(u64::from(2 * speed))
+        );
+        assert_eq!(c.queue.front().unwrap().id, 2);
+        frame(&mut app, speed);
+        frame(&mut app, 3); // A long command behind a short tail must wait.
+        frame(&mut app, speed);
+        frame(&mut app, 3); // Short command.
+        frame(&mut app, 3); // Arrival can end early.
+        let c = app.world().resource::<Controller>();
+        assert_eq!(c.active.as_ref().unwrap().1, speed - 3);
+
+        // A partially elapsed tick still gets all its native solver steps.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(1)));
+        app.update();
+        let groups = if speed == 20 { 2 } else { 3 };
+        assert_eq!(app.world().resource::<SubstepCount>().0, 6 * groups);
+    }
+}
+
 fn session() -> World {
     let mut world = World::new();
     world.insert_resource(State::new(GameState::Playing));
@@ -12,6 +132,49 @@ fn session() -> World {
 
 fn command(id: u64, op: &str) -> Value {
     json!({"session":1, "id":id, "action":{"op":op}})
+}
+
+#[test]
+fn accelerated_time_limit_is_released_for_transitions_and_interrupted_runs() {
+    let mut world = session();
+    let fixed = Time::<Fixed>::from_hz(60.);
+    let full_frame = fixed.timestep() * 50;
+    world.insert_resource(fixed);
+    world.init_resource::<NextState<GameState>>();
+    world.init_resource::<Time<Virtual>>();
+    world.init_resource::<avian3d::prelude::SubstepCount>();
+    let baseline = world.resource::<Time<Virtual>>().max_delta();
+    let mut input = command(1, "input");
+    input["action"]["ticks"] = json!(50);
+    remote_command(In(Some(input)), &mut world).unwrap();
+    let limit = |world: &mut World| {
+        world.run_system_cached(input_time_limit).unwrap();
+        world.resource::<Time<Virtual>>().max_delta()
+    };
+    set_speed(&mut world, Some(19));
+    assert_eq!(limit(&mut world), baseline);
+    set_speed(&mut world, Some(50));
+    for state in [
+        GameState::StartingSession,
+        GameState::Paused,
+        GameState::Ending,
+    ] {
+        assert_eq!(limit(&mut world), full_frame);
+        world.insert_resource(State::new(state));
+        assert_eq!(limit(&mut world), baseline);
+        world.insert_resource(State::new(GameState::Playing));
+    }
+    world
+        .resource_mut::<NextState<GameState>>()
+        .set(GameState::Ending);
+    assert_eq!(limit(&mut world), baseline);
+    world.resource_mut::<NextState<GameState>>().reset();
+    world.resource_mut::<Controller>().step = Some((1, 2));
+    assert_eq!(limit(&mut world), baseline);
+    world.resource_mut::<Controller>().step = None;
+    assert_eq!(limit(&mut world), full_frame);
+    world.resource_mut::<Controller>().failure = Some("interrupted".into());
+    assert_eq!(limit(&mut world), baseline);
 }
 
 #[test]

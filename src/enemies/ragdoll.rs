@@ -82,6 +82,15 @@ pub(super) fn client_scene(state: Res<State<GameState>>) -> bool {
     )
 }
 
+pub(crate) fn install_client_clock(app: &mut App) {
+    app.init_resource::<ClientPhysicsClock>()
+        .add_systems(
+            OnEnter(GameState::StartingSession),
+            |mut clock: ResMut<ClientPhysicsClock>| *clock = default(),
+        )
+        .add_systems(PostUpdate, client_clock.in_set(PhysicsSystems::First));
+}
+
 fn client_clock(
     source: Res<crate::session::SessionClock>,
     time: Res<Time<Virtual>>,
@@ -130,12 +139,19 @@ fn client_clock(
     };
     #[cfg(not(feature = "renzora"))]
     let base = *configured.get_or_insert(count.0);
-    // Validator speed may change between input batches. Its configured
-    // solver count is independent of transient ragdoll substep adjustments.
-    #[cfg(all(feature = "dev-tools", not(feature = "renzora")))]
-    let base = controller.as_ref().map_or(base, |c| c.substeps);
     let delta = clock.delta;
-    let steps = if moving.is_empty() || delta.is_zero() {
+    let has_moving_limbs = !moving.is_empty();
+    // A capped frame or a single step may advance far less than the requested
+    // speed. Keep a native group per started tick, up to the configured count.
+    #[cfg(all(feature = "dev-tools", not(feature = "renzora")))]
+    let base = controller.as_ref().map_or(base, |c| {
+        if has_moving_limbs {
+            return c.substeps;
+        }
+        let ticks = delta.as_nanos().div_ceil(fixed.timestep().as_nanos());
+        (ticks.max(1) * u128::from(c.base_substeps)).min(u128::from(c.substeps)) as u32
+    });
+    let steps = if !has_moving_limbs || delta.is_zero() {
         base
     } else {
         let rate = 60. * base as f64 / time.relative_speed_f64().max(1.);
@@ -368,14 +384,9 @@ pub(super) fn plugin(app: &mut App) {
     app.add_observer(collision::exclude_actor::<Zombie>)
         .add_observer(collision::exclude_actor::<crate::player::Player>);
     joint_messages(app);
-    app.init_resource::<ClientPhysicsClock>()
-        .add_systems(
-            OnEnter(GameState::StartingSession),
-            |mut clock: ResMut<ClientPhysicsClock>| *clock = default(),
-        )
-        .add_message::<RagdollExplosion>()
+    install_client_clock(app);
+    app.add_message::<RagdollExplosion>()
         .add_message::<RagdollBullet>()
-        .add_systems(PostUpdate, client_clock.in_set(PhysicsSystems::First))
         .add_systems(
             PostUpdate,
             begin

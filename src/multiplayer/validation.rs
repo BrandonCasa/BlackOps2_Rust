@@ -45,6 +45,11 @@ pub(super) fn install(app: &mut App) {
     let port = address
         .parse()
         .expect("ORIGINS_MP_BRP_PORT must be a port number");
+    // Accelerate free play only. Paused BRP steps advance FixedMain manually
+    // and must still execute exactly the requested number of ticks.
+    app.world_mut()
+        .resource_mut::<Time<Virtual>>()
+        .set_relative_speed_f64(f64::from(crate::validation::launch_speed()));
     app.insert_resource(Driver {
         pause_after_start: env::var_os("ORIGINS_MP_PAUSE").is_some(),
         ..default()
@@ -124,6 +129,7 @@ fn snapshot(world: &mut World) -> Value {
         "ready": (config.is_none() && menu.is_some()) || world.contains_resource::<LevelReady>() && driver.tick > 0 && !driver.pause_after_start,
         "tick": driver.tick, "frame": driver.frames, "launch": driver.launch,
         "paused": world.resource::<Time<Virtual>>().is_paused(),
+        "speed": world.resource::<Time<Virtual>>().relative_speed_f64(),
         "map": config.map(|cfg| &cfg.map),
         "menu": menu,
         "rules": world.get_resource::<MatchRules>(),

@@ -136,8 +136,11 @@ impl Command {
                     return Err("Arrival entity requires a world point and radius".into());
                 }
             }
-            Self::Speed { value } if !(1..=10).contains(value) => {
-                return Err("Validator speed must be from 1 to 10".into());
+            Self::Speed { value } if !(1..=super::MAX_SPEED).contains(value) => {
+                return Err(format!(
+                    "Validator speed must be from 1 to {}",
+                    super::MAX_SPEED
+                ));
             }
             Self::Teleport { feet } if !feet.iter().all(|n| n.is_finite()) => {
                 return Err("Teleport coordinates must be finite".into());

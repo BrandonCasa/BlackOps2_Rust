@@ -20,13 +20,25 @@ use std::{
 };
 
 type CommandKey = (u64, u64); // Session and request ID.
+pub(crate) const MAX_SPEED: u32 = 50;
+
+pub(crate) fn launch_speed() -> u32 {
+    match std::env::var("ORIGINS_VALIDATOR_SPEED") {
+        Ok(value) => value
+            .parse::<u32>()
+            .ok()
+            .filter(|value| (1..=MAX_SPEED).contains(value))
+            .unwrap_or_else(|| panic!("Validator speed must be an integer from 1 to {MAX_SPEED}")),
+        Err(_) => 1,
+    }
+}
 
 #[derive(Resource)]
 pub(crate) struct Controller {
     seed: u64,
     report: PathBuf,
     launch_speed: u32,
-    base_substeps: u32,
+    pub(crate) base_substeps: u32,
     pub(crate) substeps: u32,
     session: Option<u64>,
     heartbeat: Instant,
@@ -157,16 +169,7 @@ pub(crate) fn install(app: &mut App) {
     let port = std::env::var("ORIGINS_VALIDATOR_PORT")
         .map(|s| s.parse().expect("Validator port must be a u16"))
         .unwrap_or(15702);
-    let speed = std::env::var("ORIGINS_VALIDATOR_SPEED")
-        .map(|s| {
-            s.parse::<u32>()
-                .expect("Validator speed must be an integer from 1 to 10")
-        })
-        .unwrap_or(1);
-    assert!(
-        (1..=10).contains(&speed),
-        "Validator speed must be from 1 to 10"
-    );
+    let speed = launch_speed();
     let base = app.world().resource::<avian3d::prelude::SubstepCount>().0;
     install_controller(app, Controller::new(seed, report, speed, base));
     set_speed(app.world_mut(), None);
@@ -238,6 +241,46 @@ fn set_speed(world: &mut World, requested: Option<u32>) {
     world.resource_mut::<avian3d::prelude::SubstepCount>().0 = count;
 }
 
+fn input_time_limit(
+    controller: Res<Controller>,
+    state: Res<State<GameState>>,
+    next: Res<NextState<GameState>>,
+    fixed: Res<Time<Fixed>>,
+    mut time: ResMut<Time<Virtual>>,
+    mut previous: Local<Option<Duration>>,
+) {
+    // Bevy clamps after scaling. Only widen the frame when a single input
+    // covers every extra tick, even if the previous frame left an overstep.
+    let speed = time.relative_speed_f64() as u32;
+    let input = match &controller.active {
+        Some((request, remaining)) => Some((&request.action, Some(*remaining))),
+        None => controller.queue.front().map(|r| (&r.action, None)),
+    };
+    if (20..=MAX_SPEED).contains(&speed)
+        && **state == GameState::Playing
+        && matches!(*next, NextState::Unchanged)
+        && controller.owns_input()
+        && !controller.paused
+        && !controller.stepping()
+        && !controller.aborted
+        && controller.failure.is_none()
+        && let Some((
+            Command::Input {
+                ticks,
+                arrival_radius: None,
+                ..
+            },
+            remaining,
+        )) = input
+        && remaining.unwrap_or(*ticks) >= speed
+    {
+        previous.get_or_insert(time.max_delta());
+        time.set_max_delta(fixed.timestep() * speed);
+    } else if let Some(limit) = previous.take() {
+        time.set_max_delta(limit);
+    }
+}
+
 fn install_controller(app: &mut App, controller: Controller) {
     let background = std::env::var_os("ORIGINS_VALIDATOR_BACKGROUND").is_some();
     let windowed = background || std::env::var_os("ORIGINS_VALIDATOR_WINDOWED").is_some();
@@ -246,7 +289,12 @@ fn install_controller(app: &mut App, controller: Controller) {
         app.insert_resource(crate::audio::SilentOutput);
     }
     app.insert_resource(controller)
-        .add_systems(First, control.before(bevy::time::TimeSystems))
+        .add_systems(
+            First,
+            (control, input_time_limit)
+                .chain()
+                .before(bevy::time::TimeSystems),
+        )
         .add_systems(First, step_time.after(bevy::time::TimeSystems))
         .add_systems(
             PreUpdate,
