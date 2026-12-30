@@ -8,6 +8,7 @@ pub(crate) enum RenderFeature {
     ContactShadows,
     EmissiveLights,
     MuzzleEffects,
+    FilmBloom,
     BspSun,
     #[cfg(feature = "dev-tools")]
     BallisticBlade,
@@ -27,12 +28,14 @@ impl RenderFeature {
         static CONTACT: OnceLock<AtomicBool> = OnceLock::new();
         static EMISSIVE: OnceLock<AtomicBool> = OnceLock::new();
         static MUZZLE: OnceLock<AtomicBool> = OnceLock::new();
+        static BLOOM: AtomicBool = AtomicBool::new(true);
         static SUN: OnceLock<AtomicBool> = OnceLock::new();
         static BLADE: AtomicBool = AtomicBool::new(true);
         let (flag, name) = match self {
             Self::ContactShadows => (&CONTACT, "ORIGINS_CONTACT_SHADOWS"),
             Self::EmissiveLights => (&EMISSIVE, "ORIGINS_EMISSIVE_LIGHTS"),
             Self::MuzzleEffects => (&MUZZLE, "ORIGINS_MUZZLE_EFFECTS"),
+            Self::FilmBloom => return &BLOOM,
             Self::BspSun => (&SUN, "ORIGINS_BSP_SUN"),
             Self::BallisticBlade => return &BLADE,
         };

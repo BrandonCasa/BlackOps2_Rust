@@ -103,6 +103,7 @@ pub(crate) fn inspect() -> serde_json::Value {
     let mut data = serde_json::to_value(&*TRACES.lock().unwrap()).unwrap();
     data["mode"] = serde_json::json!(active_mode());
     data["contact_shadows"] = super::contact::inspect();
+    data["film_bloom"] = super::native_film::inspect_bloom();
     data["gel"] = super::gel::diagnostics::inspect();
     data
 }

@@ -15,20 +15,25 @@ macro_rules! shader_entry {
 // These passes have no imports or shader definitions. During a BRP render
 // comparison we can iterate just their source without relinking the game.
 // Keep embedded shaders as the default, including in dev-tools builds.
+fn qa_shader_source(file: &str) -> Option<String> {
+    #[cfg(feature = "dev-tools")]
+    if std::env::var_os("ORIGINS_QA_SHADER_SOURCE").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && (std::env::var_os("ORIGINS_VALIDATOR_REPORT").is_some()
+            || std::env::var_os("ORIGINS_MP_BRP_PORT").is_some())
+    {
+        let path = format!("src/rendering/{file}");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("Failed to open the requested QA shader {path}: {e}"));
+        info!("Using working-tree QA shader {path}");
+        return Some(source);
+    }
+    let _ = file;
+    None
+}
+
 macro_rules! standalone_pass {
     ($app:expr, $file:literal) => {{
-        #[cfg(feature = "dev-tools")]
-        let local = std::env::var_os("ORIGINS_QA_SHADER_SOURCE").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-            && (std::env::var_os("ORIGINS_VALIDATOR_REPORT").is_some()
-                || std::env::var_os("ORIGINS_MP_BRP_PORT").is_some());
-        #[cfg(not(feature = "dev-tools"))]
-        let local = false;
-        if local {
-            let path = concat!("src/rendering/", $file);
-            let source = std::fs::read_to_string(path)
-                .unwrap_or_else(|e| panic!("Failed to open the requested QA shader {path}: {e}"));
-            info!("Using working-tree QA shader {path}");
+        if let Some(source) = crate::rendering::qa_shader_source($file) {
             $app.world_mut()
                 .resource_mut::<Assets<Shader>>()
                 .add(Shader::from_wesl(source, concat!("rendering/", $file)))

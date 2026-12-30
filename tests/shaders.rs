@@ -155,6 +155,7 @@ fn ray_queries_and_hud() {
     for dir in [
         "src/rendering/hybrid",
         "src/rendering/hybrid/emission",
+        "src/rendering/native_film",
         "src/hud",
     ] {
         for entry in fs::read_dir(dir).unwrap() {

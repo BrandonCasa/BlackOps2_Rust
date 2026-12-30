@@ -1,3 +1,4 @@
+mod convolution;
 use bevy::{
     core_pipeline::FullscreenShader,
     prelude::*,
@@ -11,6 +12,8 @@ use bevy::{
         texture::GpuImage,
     },
 };
+#[cfg(feature = "dev-tools")]
+pub(crate) use convolution::inspect as inspect_bloom;
 
 fn source_vector(name: &str, line: &str) -> Result<Vec4, String> {
     let text = line
@@ -153,7 +156,7 @@ impl NativeFilmControls {
             rgb_low: self.rgb_low,
             y_high: self.y_high,
             y_low: self.y_low,
-            step: Vec4::new(1.0 / extent.x as f32, 1.0 / extent.y as f32, 0.0, 0.0),
+            grid: convolution::grid(extent),
         }
     }
 }
@@ -234,7 +237,7 @@ struct BloomConstants {
     rgb_low: Vec4,
     y_high: Vec4,
     y_low: Vec4,
-    step: Vec4,
+    grid: UVec4,
 }
 #[derive(Clone, Copy, PartialEq, ShaderType)]
 struct FilmConstants {
@@ -250,35 +253,11 @@ struct FilmConstants {
     color_matrix: [Vec4; 3],
 }
 
-/// Bloom starts at quarter resolution relative to a 720p reference. During
-/// a panel resize even a valid view can yield an empty mip or exceed the GPU
-/// texture limit. Clamp the top level while preserving the halving ratio.
-fn bloom_extents(scene: UVec2, max_width: u32) -> [UVec2; 3] {
-    assert!(scene.x > 0 && scene.y > 0);
-    let width = ((scene.x as f32 / scene.y as f32) * 180.0) as u32;
-    let high = UVec2::new(width.clamp(4, max_width), 180);
-    [high, high / 2, high / 4]
-}
-
-#[test]
-fn resizing_editor_panels_keeps_bloom_mips_within_device_limits() {
-    assert_eq!(
-        bloom_extents(UVec2::new(1920, 1080), 8192),
-        [
-            UVec2::new(320, 180),
-            UVec2::new(160, 90),
-            UVec2::new(80, 45)
-        ]
-    );
-    assert_eq!(bloom_extents(UVec2::new(32, 2160), 8192)[2].x, 1);
-    assert_eq!(bloom_extents(UVec2::new(3840, 32), 8192)[0].x, 8192);
-}
-
 pub(crate) struct NativeFilmPlugin;
 impl Plugin for NativeFilmPlugin {
     fn build(&self, app: &mut App) {
         let shaders = FilmShaders {
-            bloom: shader_entry!(app, "native_film_bloom.wesl"),
+            bloom: standalone_pass!(app, "native_film_bloom.wesl"),
             lut: shader_entry!(app, "native_film_lut.wesl"),
             apply: shader_entry!(app, "native_film_apply.wesl"),
         };
@@ -313,11 +292,11 @@ fn initialize_pipeline(
 #[derive(Resource)]
 pub(crate) struct NativeFilmPipeline {
     single_layout: BindGroupLayout,
-    combine_layout: BindGroupLayout,
+    convolution: convolution::Pipeline,
     lut_layout: BindGroupLayout,
     apply_layout: BindGroupLayout,
     sampler: Sampler,
-    pipelines: [CachedRenderPipelineId; 7],
+    pipelines: [CachedRenderPipelineId; 3],
 }
 impl NativeFilmPipeline {
     fn new(
@@ -327,22 +306,18 @@ impl NativeFilmPipeline {
         shaders: &FilmShaders,
     ) -> Self {
         let single = BindGroupLayoutDescriptor::new(
-            "native bloom image and controls",
-            &BindGroupLayoutEntries::sequential(
+            "native highlight extraction",
+            &BindGroupLayoutEntries::with_indices(
                 ShaderStages::FRAGMENT,
                 (
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                    sampler(SamplerBindingType::Filtering),
-                    uniform_buffer::<BloomConstants>(false),
+                    (
+                        0,
+                        texture_2d(TextureSampleType::Float { filterable: false }),
+                    ),
+                    (2, uniform_buffer::<BloomConstants>(false)),
                 ),
             ),
         );
-        let mut combined = single.entries.to_vec();
-        combined.push(
-            texture_2d(TextureSampleType::Float { filterable: true })
-                .build(3, ShaderStages::FRAGMENT),
-        );
-        let combine = BindGroupLayoutDescriptor::new("native bloom high and low", &combined);
         let lut = BindGroupLayoutDescriptor::new(
             "native authored LUT and film controls",
             &BindGroupLayoutEntries::sequential(
@@ -368,21 +343,12 @@ impl NativeFilmPipeline {
                 ),
             ),
         );
-        let entries = [
-            "downsample",
-            "convolution",
-            "blur_y",
-            "blur_x",
-            "combine",
-            "generate",
-            "apply",
-        ];
+        let entries = ["downsample", "generate", "apply"];
         let pipelines = std::array::from_fn(|i| {
             let (layout, shader, format) = match i {
-                4 => (&combine, &shaders.bloom, TextureFormat::Rgba16Float),
-                5 => (&lut, &shaders.lut, TextureFormat::Rgb10a2Unorm),
-                6 => (&apply, &shaders.apply, TextureFormat::Rgba8Unorm),
-                _ => (&single, &shaders.bloom, TextureFormat::Rgba16Float),
+                0 => (&single, &shaders.bloom, TextureFormat::Rgba16Float),
+                1 => (&lut, &shaders.lut, TextureFormat::Rgb10a2Unorm),
+                _ => (&apply, &shaders.apply, TextureFormat::Rgba8Unorm),
             };
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some(format!("native film {}", entries[i]).into()),
@@ -403,7 +369,7 @@ impl NativeFilmPipeline {
         });
         Self {
             single_layout: cache.get_bind_group_layout(&single),
-            combine_layout: cache.get_bind_group_layout(&combine),
+            convolution: convolution::Pipeline::new(device),
             lut_layout: cache.get_bind_group_layout(&lut),
             apply_layout: cache.get_bind_group_layout(&apply),
             pipelines,
@@ -443,9 +409,9 @@ pub(crate) struct NativeFilmView {
     input: TextureViewId,
     authored: TextureViewId,
     settings: NativeFilmSettings,
-    bloom: [TextureView; 5],
+    bloom: convolution::Bloom,
     lut: TextureView,
-    passes: [BindGroup; 7],
+    extract: BindGroup,
     controls: UniformBuffer<BloomConstants>,
     film: UniformBuffer<FilmConstants>,
     effects: UniformBuffer<NativeFilmEffects>,
@@ -471,53 +437,30 @@ impl NativeFilmView {
             ..
         } = assets;
         validate_inputs(scene_extent, authored, settings)?;
-        let sizes = bloom_extents(scene_extent, device.limits().max_texture_dimension_2d);
-        let bloom = std::array::from_fn(|i| {
-            let size = sizes[match i {
-                0 => 0,
-                1 | 2 => 1,
-                _ => 2,
-            }];
-            texture(
-                device,
-                size,
-                TextureFormat::Rgba16Float,
-                "native bloom pyramid",
-            )
-        });
         let lut = texture(
             device,
             UVec2::new(1024, 32),
             TextureFormat::Rgb10a2Unorm,
             "native generated film LUT",
         );
-        let upload = |extent| {
-            let mut buffer = UniformBuffer::from(settings.controls.bloom_constants(extent));
-            buffer.write_buffer(device, queue);
-            buffer
-        };
-        let controls = upload(scene_extent);
-        // Convolution and blur only read the step for their fixed pyramid level.
-        let [high, mid, low] = sizes.map(upload);
-        let pass_controls = [&controls, &high, &low, &low, &controls, &mid, &mid];
-        let sources = [
-            input, &bloom[0], &bloom[1], &bloom[4], &bloom[1], &bloom[2], &bloom[1],
-        ];
-        let passes = std::array::from_fn(|i| {
-            bloom_group(
-                device,
-                pipeline,
-                sources[i],
-                pass_controls[i],
-                (i == 4).then_some(&bloom[3]),
-            )
-        });
+        let mut controls = UniformBuffer::from(settings.controls.bloom_constants(scene_extent));
+        controls.write_buffer(device, queue);
+        let bloom = convolution::Bloom::new(device, &pipeline.convolution, &controls);
+        let extract = bloom_group(device, pipeline, input, &controls);
         let mut film = UniformBuffer::from(settings.lut_constants());
         film.write_buffer(device, queue);
         let lut_group = lut_group(device, pipeline, authored, &film);
         let mut effects = UniformBuffer::from(assets.effects);
         effects.write_buffer(device, queue);
-        let apply_group = apply_group(device, pipeline, input, &bloom[2], &lut, &effects, overlay);
+        let apply_group = apply_group(
+            device,
+            pipeline,
+            input,
+            &bloom.output,
+            &lut,
+            &effects,
+            overlay,
+        );
         Ok(Self {
             scene_extent,
             input: input.id(),
@@ -525,7 +468,7 @@ impl NativeFilmView {
             settings,
             bloom,
             lut,
-            passes,
+            extract,
             controls,
             film,
             effects,
@@ -558,8 +501,7 @@ impl NativeFilmView {
             validate_inputs(scene_extent, authored, settings)?;
         }
         if scene_extent != self.scene_extent
-            && bloom_extents(scene_extent, device.limits().max_texture_dimension_2d)[0].x
-                != self.bloom[0].texture().width()
+            && convolution::grid(scene_extent) != self.controls.get().grid
         {
             *self = Self::new(device, queue, pipeline, input, scene_extent, assets)?;
             return Ok(());
@@ -588,7 +530,7 @@ impl NativeFilmView {
             self.effects.write_buffer(device, queue);
         }
         if input.id() != self.input {
-            self.passes[0] = bloom_group(device, pipeline, input, &self.controls, None);
+            self.extract = bloom_group(device, pipeline, input, &self.controls);
         }
         if input.id() != self.input || overlay.map(TextureView::id) != self.overlay {
             self.overlay = overlay.map(TextureView::id);
@@ -596,7 +538,7 @@ impl NativeFilmView {
                 device,
                 pipeline,
                 input,
-                &self.bloom[2],
+                &self.bloom.output,
                 &self.lut,
                 &self.effects,
                 overlay,
@@ -616,46 +558,41 @@ impl NativeFilmView {
         cache: &PipelineCache,
         destination: &TextureView,
     ) -> bool {
-        let [
-            Some(down),
-            Some(convolution),
-            Some(blur_y),
-            Some(blur_x),
-            Some(combine),
-            Some(generate),
-            Some(apply),
-        ] = pipeline.pipelines.map(|id| cache.get_render_pipeline(id))
+        let [Some(down), Some(generate), Some(apply)] =
+            pipeline.pipelines.map(|id| cache.get_render_pipeline(id))
         else {
             return false;
         };
-        let programs = [down, convolution, blur_y, blur_x, combine, generate, apply];
         if self.lut_dirty {
             draw(
                 context,
                 &self.lut,
-                programs[5],
-                &self.lut_group,
+                Some((generate, &self.lut_group)),
                 "native film LUT generation",
             );
             self.lut_dirty = false;
         }
-        // The native mip 4 downsample is overwritten before its first read.
-        let targets = [0, 1, 4, 3, 2, 1, 2];
-        let programs_by_pass = [0, 1, 2, 3, 4, 2, 3];
-        for i in 0..7 {
+        if super::RenderFeature::FilmBloom.enabled() {
             draw(
                 context,
-                &self.bloom[targets[i]],
-                programs[programs_by_pass[i]],
-                &self.passes[i],
-                "native source bloom",
+                &self.bloom.highlights,
+                Some((down, &self.extract)),
+                "linear lens highlights",
+            );
+            self.bloom.render(context, &pipeline.convolution);
+        } else {
+            // Freeze-frame BRP comparisons must keep color grading intact.
+            draw(
+                context,
+                &self.bloom.output,
+                None,
+                "clear disabled lens scatter",
             );
         }
         draw(
             context,
             destination,
-            programs[6],
-            &self.apply_group,
+            Some((apply, &self.apply_group)),
             "native bloom shoulder and film",
         );
         true
@@ -737,25 +674,11 @@ fn bloom_group(
     pipeline: &NativeFilmPipeline,
     source: &TextureView,
     controls: &UniformBuffer<BloomConstants>,
-    low: Option<&TextureView>,
 ) -> BindGroup {
-    let mut entries =
-        BindGroupEntries::sequential((source, &pipeline.sampler, controls.binding().unwrap()))
-            .to_vec();
-    if let Some(low) = low {
-        entries.push(BindGroupEntry {
-            binding: 3,
-            resource: BindingResource::TextureView(low),
-        });
-    }
     device.create_bind_group(
-        "native bloom inputs",
-        if low.is_some() {
-            &pipeline.combine_layout
-        } else {
-            &pipeline.single_layout
-        },
-        &entries,
+        "native highlight inputs",
+        &pipeline.single_layout,
+        &BindGroupEntries::with_indices(((0, source), (2, controls.binding().unwrap()))),
     )
 }
 fn lut_group(
@@ -796,8 +719,7 @@ fn apply_group(
 fn draw(
     context: &mut RenderContext,
     destination: &TextureView,
-    pipeline: &RenderPipeline,
-    inputs: &BindGroup,
+    program: Option<(&RenderPipeline, &BindGroup)>,
     label: &'static str,
 ) {
     let attachments = [Some(RenderPassColorAttachment {
@@ -819,7 +741,9 @@ fn draw(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, inputs, &[]);
-    pass.draw(0..3, 0..1);
+    if let Some((pipeline, inputs)) = program {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, inputs, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }
