@@ -667,6 +667,9 @@ pub struct EquipmentEvidence {
     primed: u32,
     pub duds: u32,
     pub last: Option<serde_json::Value>,
+    // Later impact and obstruction events can overwrite "last" in the same tick.
+    #[cfg(feature = "dev-tools")]
+    pub last_detonation: Option<serde_json::Value>,
 }
 impl EquipmentEvidence {
     fn record(&mut self, event: impl FnOnce() -> serde_json::Value) {
@@ -1691,7 +1694,13 @@ pub(crate) fn flight(
             player_damage: None,
             source: None,
         });
-        evidence.record(|| serde_json::json!({"event":"detonate","position":center.to_array(),"flight_seconds":grenade.elapsed}));
+        #[cfg(feature = "dev-tools")]
+        {
+            let event = serde_json::json!({"event":"detonate","position":center.to_array(),
+                "weapon":grenade.definition.0,"flight_seconds":grenade.elapsed,"entity":entity.to_bits()});
+            evidence.last_detonation = Some(event.clone());
+            evidence.last = Some(event);
+        }
         commands.entity(entity).despawn();
     }
 }

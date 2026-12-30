@@ -645,20 +645,17 @@ def _lantern(run):
     # Track the real model while cooking a frag. The Buried frag primes for
     # 0.55 s, then has 3.5 s on the fuse and a 0.12 s release delay.
     _gear(run, "lsat_upgraded")
-    attempts, supplied = 0, 4
+    throws = []
     for attempt in range(36):
         state = run.wait(lambda s: "flight" in _quest(s)["lantern"], seconds=5)
         lamp = _quest(state)["lantern"]["flight"]
         if lamp["remaining"] is None:
-            if attempts >= 10:
+            if len(throws) >= 10:
                 break
-            # Four starting frags, then two per round. A Maxis teleport
-            # can dodge even a well-timed shot. Earn the next pair by
-            # finishing the wave instead of throwing with empty pockets.
-            if attempts == supplied:
+            # Rounds can advance during the approach. Use the live inventory.
+            if not state["lethal"]["count"]:
                 _gather_wave(run, None)
-                supplied += 2
-                state = run.state()
+                state = run.wait(lambda s: s["lethal"]["count"] > 0, seconds=5)
                 lamp = _quest(state)["lantern"]["flight"]
             future = _offset(lamp["position"], lamp["velocity"], 4.65)
             x, y, z = future
@@ -671,10 +668,20 @@ def _lantern(run):
                 run.client.input(65, label="Track the lantern until it clears the roof")
                 continue
             lamp_id = run.find(lambda s: s["prompt"] == "pick up the lantern")["entity"]
-            attempts += 1
+            before = run.wait(lambda s: not s["lethal"]["busy"], seconds=3)
+            run.check(before["lethal"]["weapon"] == "weapon.frag_grenade_zm",
+                      f"Expected frags for the lantern, got {before['lethal']}")
             run.client.send([dict(op="input", ticks=ticks, held=buttons, aim_entity=lamp_id)
                              for ticks, buttons in ((220, ["lethal"]), (45, []))],
                             label="Cook a frag and lead the floating lantern")
+            after = run.state()
+            blast = after["last_detonation"]
+            run.check(blast and blast != before["last_detonation"]
+                      and blast["weapon"] == before["lethal"]["weapon"],
+                      f"No new frag detonation. Stock {before['lethal']} -> {after['lethal']}")
+            throws.append(dict(blast=blast, eye=before["player"]["eye"],
+                               start=_quest(before)["lantern"]["flight"]["position"],
+                               end=_quest(after)["lantern"]["flight"]["position"]))
         lamp = _quest(run.state())["lantern"]["flight"]
         if lamp["remaining"] is None:
             continue
@@ -694,8 +701,8 @@ def _lantern(run):
                         raise
                     continue
                 run.check(_quest(after)["stage"] == "fuel", "Failed to take the lantern")
-                return _quest(after)["lantern"]
-    raise ValidationFailure(f"Failed to ground the lantern: {_quest(run.state())['lantern']}")
+                return dict(_quest(after)["lantern"], throws=throws)
+    raise ValidationFailure(f"Failed to ground the lantern: {_quest(run.state())['lantern']}, throws={throws}")
 
 
 def _fuel_maxis(run):

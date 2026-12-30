@@ -342,9 +342,10 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         MapId::Buried => buried::inspect(world, result),
         MapId::Origins => return,
     }
-    if let Ok((inventory, tactical)) = world
+    if let Ok((inventory, lethal, tactical)) = world
         .query_filtered::<(
             &crate::weapons::WeaponInventory,
+            &crate::equipment::GrenadeInventory,
             &crate::equipment::TacticalInventory,
         ), With<crate::player::Player>>()
         .single(world)
@@ -355,9 +356,14 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
                 .melee_definition(&game.content.weapons)
                 .map(|w| &w.id)
         );
-        result["tactical"] = json!(tactical.0.as_ref().map(
-            |t| json!({"weapon":t.definition,"count":t.count,"capacity":t.capacity,"busy":t.busy()})
-        ));
+        let stock = |item: &crate::equipment::GrenadeInventory| json!({"weapon":item.definition,"count":item.count,"capacity":item.capacity,"busy":item.busy()});
+        result["lethal"] = stock(lethal);
+        result["tactical"] = json!(tactical.0.as_ref().map(stock));
+        result["last_detonation"] = json!(
+            world
+                .resource::<crate::equipment::EquipmentEvidence>()
+                .last_detonation
+        );
     }
     exchange::inspect(world, result);
     if let Some(achievements) = world.get_resource::<crate::achievements::Achievements>() {
