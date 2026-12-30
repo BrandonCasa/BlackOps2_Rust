@@ -475,18 +475,38 @@ fn native_targets(descriptor: &mut RenderPipelineDescriptor, solid: bool) {
     }
 }
 
-pub(crate) fn equipment_base(material: &StandardMaterial, name: &str) -> StandardMaterial {
-    let mut base = material.clone();
-    // The glTF marks the whole attachment double-sided. The authored opaque
-    // housing culls the backs of the caps that cross the ACOG sight line.
-    if name.contains("_attach_optic_")
+pub(super) fn mirrored_mesh(
+    transforms: &bevy::transform::helper::TransformHelper,
+    entity: Entity,
+) -> bool {
+    // A left-hand model can already have rewound triangles. Use the actual
+    // hierarchy at bind time, before deferred transform propagation.
+    transforms
+        .compute_global_transform(entity)
+        .is_ok_and(|pose| pose.affine().matrix3.determinant() < 0.)
+}
+
+pub(super) fn equipment_culling(
+    base: &mut StandardMaterial,
+    name: &str,
+    native_back: bool,
+    mirrored: bool,
+) {
+    use bevy::render::render_resource::Face;
+
+    // Preserve the glTF loader's inversion for single-sided materials. For
+    // double-sided exports restore only confirmed opaque passes, including
+    // the optic housing caps crossing the ACOG sight line in MP-only installs.
+    if (native_back || name.contains("_attach_optic_"))
         && GearSurface::select(name, base.alpha_mode) == GearSurface::Solid
+        && base.cull_mode.is_none()
     {
         base.double_sided = false;
-        base.cull_mode = Some(bevy::render::render_resource::Face::Back);
+        base.cull_mode = Some(if mirrored { Face::Front } else { Face::Back });
     }
-    base
 }
+
+type GearCache = std::collections::HashMap<(AssetId<StandardMaterial>, bool), Handle<Gear>>;
 
 fn bind_equipment(
     mut commands: Commands,
@@ -497,7 +517,8 @@ fn bind_equipment(
     base: Res<Assets<StandardMaterial>>,
     mut gear: ResMut<Assets<Gear>>,
     mut maps: ResMut<super::arsenal::MapCache>,
-    mut cache: Local<std::collections::HashMap<AssetId<StandardMaterial>, Handle<Gear>>>,
+    mut cache: Local<GearCache>,
+    transforms: bevy::transform::helper::TransformHelper,
     incoming: Query<(Entity, &MeshMaterial3d<StandardMaterial>)>,
     pending: Query<(Entity, &BaseGear), Without<MeshMaterial3d<Gear>>>,
 ) {
@@ -523,7 +544,8 @@ fn bind_equipment(
         let Some(material) = base.get(source) else {
             continue;
         };
-        let handle = cache.entry(source.id()).or_insert_with(|| {
+        let mirrored = material.cull_mode.is_none() && mirrored_mesh(&transforms, entity);
+        let handle = cache.entry((source.id(), mirrored)).or_insert_with(|| {
             let name = names.get(entity).map_or("", |n| n.0.as_str());
             let surface = GearSurface::select(name, material.alpha_mode);
             let (reticle, reticle_noise) = if surface == GearSurface::Reticle {
@@ -549,12 +571,13 @@ fn bind_equipment(
             } else {
                 ([Vec4::ZERO; 3], None)
             };
-            let mut base = equipment_base(material, name);
+            let mut base = material.clone();
             let weapon = if surface == GearSurface::Solid {
                 maps.weapon(&server, &root.0, name, &mut base)
             } else {
                 default()
             };
+            equipment_culling(&mut base, name, weapon.cull_back, mirrored);
             gear.add(ExtendedMaterial {
                 base,
                 extension: NativePass {
@@ -610,23 +633,86 @@ fn solid_wall_occludes_world_equipment_but_not_the_first_person_rig() {
 }
 
 #[test]
-fn optic_housings_cull_their_inside_faces_without_changing_glass_or_weapons() {
+fn only_opaque_hardware_and_confirmed_native_materials_restore_culling() {
     use bevy::render::render_resource::Face;
-    let mut source = StandardMaterial {
+    let source = StandardMaterial {
         cull_mode: None,
         double_sided: true,
         ..default()
     };
-    for optic in ["acog_camo1", "combo"] {
-        let material = equipment_base(&source, &format!("mc/mtl_t6_attach_optic_{optic}"));
-        assert_eq!(material.cull_mode, Some(Face::Back));
-        assert!(!material.double_sided);
+    for (name, alpha, native, expected) in [
+        (
+            "mc/mtl_t6_attach_optic_acog_camo1",
+            AlphaMode::Opaque,
+            false,
+            true,
+        ),
+        (
+            "mc/mtl_t6_attach_optic_combo",
+            AlphaMode::Opaque,
+            false,
+            true,
+        ),
+        ("mc/mtl_t6_wpn_ar_an94_camo1", AlphaMode::Opaque, true, true),
+        (
+            "mc/mtl_t6_wpn_ar_an94_camo1",
+            AlphaMode::Opaque,
+            false,
+            false,
+        ),
+        ("mc/mtl_c_usa_viewhands", AlphaMode::Opaque, false, false),
+        ("mc/mtl_clan_tag", AlphaMode::Mask(0.5), true, false),
+        (
+            "mc/mtl_t6_attach_optic_acog_lens",
+            AlphaMode::Blend,
+            true,
+            false,
+        ),
+        (
+            "mc/mtl_t6_attach_optic_reflex_reticle",
+            AlphaMode::Blend,
+            true,
+            false,
+        ),
+        (
+            "mc/mtl_t6_attach_optic_mms_display",
+            AlphaMode::Opaque,
+            true,
+            false,
+        ),
+    ] {
+        for (mirrored, face) in [(false, Face::Back), (true, Face::Front)] {
+            let mut material = source.clone();
+            material.alpha_mode = alpha;
+            equipment_culling(&mut material, name, native, mirrored);
+            assert_eq!(material.cull_mode, expected.then_some(face), "{name}");
+            assert_eq!(material.double_sided, !expected, "{name}");
+        }
     }
-    assert_eq!(equipment_base(&source, "mc/mtl_t6_an94").cull_mode, None);
-    source.alpha_mode = AlphaMode::Blend;
-    let lens = equipment_base(&source, "mc/mtl_t6_attach_optic_acog_lens");
-    assert_eq!(lens.cull_mode, None);
-    assert!(lens.double_sided);
+    for face in [Face::Front, Face::Back] {
+        let mut material = StandardMaterial {
+            cull_mode: Some(face),
+            ..default()
+        };
+        equipment_culling(&mut material, "mc/mtl_t6_wpn_pistol", true, true);
+        assert_eq!(material.cull_mode, Some(face));
+    }
+}
+
+#[test]
+fn winding_tracks_odd_reflections_even_before_first_transform_update() {
+    use bevy::{ecs::system::RunSystemOnce, transform::helper::TransformHelper};
+    let mut world = World::new();
+    let mirror = Transform::from_scale(Vec3::new(-1., 1., 1.));
+    let root = world.spawn(mirror).id();
+    let left = world.spawn((Transform::default(), ChildOf(root))).id();
+    let twice = world.spawn((mirror, ChildOf(root))).id();
+    world
+        .run_system_once(move |poses: TransformHelper| {
+            assert!(mirrored_mesh(&poses, left));
+            assert!(!mirrored_mesh(&poses, twice));
+        })
+        .unwrap();
 }
 
 #[test]

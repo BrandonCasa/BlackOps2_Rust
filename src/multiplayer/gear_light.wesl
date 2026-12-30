@@ -5,6 +5,7 @@ import bevy_pbr::render::{
 };
 import package::rendering::native_world::{normal_slope, slope_normal, surface_probe};
 import package::rendering::native_brdf::direct_specular;
+import package::rendering::native_gbuffer::guide_roughness;
 
 struct GearSample {
     position: vec4f,
@@ -22,11 +23,6 @@ struct GearFrame {
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var<storage, read> frame: GearFrame;
 @group(constants::MATERIAL_BIND_GROUP) @binding(111) var environment: texture_cube<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(112) var environment_sampler: sampler;
-
-// Match the native gloss lobe's peak with GGX, as in native_gbuffer.
-fn gloss_roughness(gloss: f32) -> f32 {
-    return sqrt(sqrt(2.0 / (exp2(13.0 * gloss) + 2.0)));
-}
 
 // MP supplies the original T6 BC5 slope bytes even in the glTF-only case.
 // Tiled surface detail adds a scaled slope before normalization.
@@ -66,7 +62,7 @@ fn irradiance(c: array<vec4f, 9>, n: vec3f) -> vec3f {
     return clamp(first + second, vec3f(0.0), vec3f(32.0));
 }
 
-fn shade(surface: PbrInput) -> vec4f {
+fn shade(surface: PbrInput, mapped_gloss: f32, amounts: vec2f) -> vec4f {
     let m = surface.material;
     let sample = frame.samples[sample_index(surface.world_position.xyz, surface.frag_coord.z)];
     // Light grids and cubemaps are Z-up. The skinned forward path is Y-up.
@@ -77,7 +73,8 @@ fn shade(surface: PbrInput) -> vec4f {
     let strength = dot(frame.probe[1], vec4f(n, 1.)) + dot(frame.probe[2], q) + frame.probe[0].w * n.z * n.z;
     let correction = max(ambient, vec3f(.1)) / max(frame.probe[0].rgb * strength, vec3f(.1));
     let roughness = clamp(m.perceptual_roughness, .04, 1.);
-    let gloss = saturate(log2(max(1., 2. / pow(roughness, 4.) - 2.)) / 13.);
+    let fallback = saturate(log2(max(1., 2. / pow(roughness, 4.) - 2.)) / 13.);
+    let gloss = select(fallback, mapped_gloss, mapped_gloss >= 0.);
     let diffuse = m.base_color.rgb * (1. - m.metallic);
     let f0 = mix(.16 * m.reflectance * m.reflectance, m.base_color.rgb, m.metallic);
     let indirect = surface_probe(-v, n, gloss, f0, environment, environment_sampler) * correction;
@@ -85,9 +82,12 @@ fn shade(surface: PbrInput) -> vec4f {
     let sun = sample.direct.rgb * saturate(dot(n, l));
     // weapon_detail_lighting uses red for ambient and direct specular,
     // green for the corrected environment reflection.
-    let direct = direct_specular(n, v, l, roughness, f0) * sun * surface.diffuse_occlusion;
+    // surface_probe chooses the native direct-highlight width separately
+    // from its cubemap footprint. Keep both tied to the unmodified gloss.
+    let width = select(roughness, guide_roughness, mapped_gloss >= 0.);
+    let direct = direct_specular(n, v, l, width, f0) * sun * surface.diffuse_occlusion;
     let color = diffuse * (ambient * surface.diffuse_occlusion + sun)
-        + indirect * surface.specular_occlusion + direct;
+        + indirect * surface.specular_occlusion * amounts.x + direct * amounts.y;
     let encoded = sqrt(max(vec3f(0.), color * frame.parameters.x + m.emissive.rgb));
     return vec4f(encoded, m.base_color.a);
 }

@@ -1,5 +1,5 @@
 import package::rendering::native_gbuffer::material_roughness;
-import package::multiplayer::gear_light::{frame, gloss_roughness, shade, weapon_normal};
+import package::multiplayer::gear_light::{frame, shade, weapon_normal};
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
@@ -81,6 +81,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     }
     @if(!OPTIC_RETICLE && !OPTIC_SCANNER) {
         var surface = pbr_input_from_standard_material(in, front);
+        var gloss = -1.;
         @if(VERTEX_UVS_A) {
             let channels = gear.channels;
             let controls = gear.detail_and_emission;
@@ -105,7 +106,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
                 let spec = textureSampleBias(specular_map, specular_sampler, in.uv, view.mip_bias);
                 surface.material.metallic = 0.;
                 surface.material.reflectance = spec.rgb / .4;
-                surface.material.perceptual_roughness = gloss_roughness(spec.a);
+                gloss = spec.a;
             }
             if channels.w != 0u {
                 let occ = textureSampleBias(occlusion_map, specular_sampler, in.uv, view.mip_bias);
@@ -113,10 +114,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
                 surface.specular_occlusion *= occ.g;
             }
         }
-        surface.material.perceptual_roughness = material_roughness(
-            surface.material.perceptual_roughness, surface.N);
+        if gloss < 0. {
+            surface.material.perceptual_roughness = material_roughness(
+                surface.material.perceptual_roughness, surface.N);
+        }
         surface.material.base_color = alpha_discard(surface.material.flags, surface.material.alpha_cutoff, surface.material.base_color);
-        out.color = shade(surface);
+        out.color = shade(surface, gloss, vec2f(1.));
     }
     return out;
 }

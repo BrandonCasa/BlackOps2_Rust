@@ -1,4 +1,4 @@
-import package::multiplayer::gear_light::{gloss_roughness, shade, weapon_normal};
+import package::multiplayer::gear_light::{frame, shade, weapon_normal};
 import package::rendering::native_gbuffer::material_roughness;
 import package::rendering::native_world::{normal_slope, slope_normal, layered_color, ember_flicker};
 import bevy_pbr::render::{
@@ -15,9 +15,8 @@ struct Finish {
     intensity: vec4<f32>,
     movement_or_tint: vec4<f32>,
     detail_scale: vec4<f32>,
+    lighting: vec2<f32>,
 }
-
-const FINISH_PEAK: f32 = 3.0;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> finish: Finish;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var pattern: texture_2d<f32>;
@@ -37,26 +36,32 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     var surface = pbr_input_from_standard_material(in, front);
     let finish_type = finish.channels.x;
     let paint = finish_type == 0u;
+    let diamond = finish_type == 2u;
     let p = finish.parameters;
     let uv = in.uv * p.xy + select(vec2<f32>(0.0), p.zw, paint);
     let mip = exp2(view.mip_bias);
     let dx = dpdx(uv) * mip;
     let dy = dpdy(uv) * mip;
-    let sample_color = textureSampleGrad(pattern, pattern_sampler, uv, dx, dy);
+    var sample_color = vec4f(0.);
+    if !diamond {
+        sample_color = textureSampleGrad(pattern, pattern_sampler, uv, dx, dy);
+    }
     let base = surface.material.base_color;
     @if(VERTEX_TANGENTS) {
-        if (finish.channels.w & 8u) != 0u {
+        if (finish.channels.w & 8u) != 0u && (!diamond || (finish.channels.w & 2u) == 0u) {
             surface.N = weapon_normal(in.uv, surface.world_normal, in.world_tangent,
                 base_normal, base_detail, pattern_sampler, finish.detail_scale.xyz);
         }
     }
     var color = sample_color.rgb * sample_color.rgb;
     var radiance = vec3<f32>(0.);
+    var gloss = -1.;
+    var amounts = finish.lighting;
     let intensity = finish.intensity;
     let shape = finish.shape;
     let motion = finish.movement_or_tint;
     var weapon_gloss = vec4<f32>(0.5);
-    if finish.channels.y != 0u {
+    if finish.channels.y != 0u && (paint || (!diamond && p.z > 0.)) {
         weapon_gloss = textureSampleBias(weapon_specular, pattern_sampler, in.uv, view.mip_bias);
     }
     if paint {
@@ -78,7 +83,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             // Bevy uses F0 = 0.16 * reflectance^2 for a dielectric.
             surface.material.reflectance = spec / 0.4;
             surface.material.metallic = 0.0;
-            surface.material.perceptual_roughness = gloss_roughness(weapon_gloss.a);
+            gloss = weapon_gloss.a;
         } else {
             let spec = surface.material.reflectance * 0.4;
             let painted_spec = saturate(spec + vec3<f32>(sample_color.a - 0.5));
@@ -87,7 +92,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         }
     } else {
         let metal = finish_type == 1u;
-        let diamond = finish_type == 2u;
         // Match native_camo's separate diffuse and specular lobes. The
         // metal tint belongs entirely to the reflection, never the diffuse.
         surface.material.metallic = 0.0;
@@ -95,8 +99,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         if (finish.channels.w & 1u) != 0u {
             let spec = textureSampleGrad(finish_specular, pattern_sampler, uv, dx, dy);
             let blend = !diamond && finish.channels.y != 0u;
-            let gloss = select(spec.a, mix(spec.a, weapon_gloss.a, saturate(p.z)), blend);
-            surface.material.perceptual_roughness = gloss_roughness(gloss);
+            gloss = select(spec.a, mix(spec.a, weapon_gloss.a, saturate(p.z)), blend);
             surface.material.reflectance = spec.rgb / 0.4;
         }
         @if(VERTEX_TANGENTS) {
@@ -112,18 +115,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             }
         }
     }
-    if finish_type == 2u {
+    if diamond {
         // SparkleMap carries a distribution of facet directions, not
         // diffuse color. Keep glints narrow and dependent on viewing angle.
         let warp = textureSampleGrad(secondary, pattern_sampler, uv, dx, dy).rg - vec2<f32>(0.5);
-        let sparkle = textureSampleGrad(pattern, pattern_sampler, uv * shape.xy + warp,
-            dx * shape.xy, dy * shape.xy).rgb;
+        // SparkleMap is a repeated, nearest-filtered lookup with mipmaps
+        // disabled. Averaging its random directions erases individual facets.
+        let texel = vec2i(fract(uv * shape.xy + warp) * vec2f(textureDimensions(pattern, 0)));
+        let sparkle = textureLoad(pattern, texel, 0).rgb;
         let facet = normalize(sparkle * 2.0 - vec3<f32>(1.0) + vec3<f32>(0., 0., 0.001));
         let alignment = abs(dot(facet, reflect(-surface.V, surface.N)));
         let glint = pow(saturate(alignment), shape.z) * shape.w;
         let spec = surface.material.reflectance * 0.4;
         color = motion.rgb * motion.rgb * intensity.y * spec;
-        radiance = glint * intensity.x * (vec3<f32>(intensity.z) + spec * intensity.w);
+        // SparkleProbeAmount and SparkleSpecAmount scale the two light
+        // sources independently. A dark room cannot emit a full sun glint.
+        amounts += glint * intensity.x * intensity.wz;
     } else if finish_type == 3u {
         let glow = textureSampleGrad(secondary, pattern_sampler, uv, dx, dy).rgb * shape.x;
         radiance = glow * glow;
@@ -145,17 +152,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         radiance = color * (1.2 + 0.4 * sin(globals.time * 1.9));
     }
     surface.material.base_color = vec4<f32>(color, 1.);
-    // These maps specify relative brightness. A full flash reaches white
-    // after native film restores 4x radiance. Zero weight skips Bevy's
-    // physical camera exposure for emission only.
-    surface.material.emissive = vec4<f32>(radiance * (0.25 / FINISH_PEAK), 0.);
-    // Metal includes Gold and the trim on Diamond. Both need the authored
-    // highlight width to keep bright edges distinct from the darker setting.
-    if finish_type != 1u && finish_type != 2u {
+    // The native film input uses the map's HDR scale for emitted light
+    // as well as reflected light (native_scripted_reflection_finish).
+    surface.material.emissive = vec4<f32>(radiance * frame.parameters.x, 0.);
+    if gloss < 0. {
         surface.material.perceptual_roughness = material_roughness(
             surface.material.perceptual_roughness, surface.N);
     }
     var out: FragmentOutput;
-    out.color = shade(surface);
+    out.color = shade(surface, gloss, amounts);
     return out;
 }

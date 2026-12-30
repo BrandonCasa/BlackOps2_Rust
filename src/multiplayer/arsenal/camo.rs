@@ -1,7 +1,7 @@
 use super::models::Library;
 use crate::multiplayer::{
     AssetRoot,
-    scene::{BaseGear, Gear, equipment_base, specialize_equipment},
+    scene::{BaseGear, Gear, equipment_culling, mirrored_mesh, specialize_equipment},
 };
 use bevy::{
     asset::{AssetPath, RenderAssetUsages, embedded_asset},
@@ -120,9 +120,19 @@ fn texture(server: &AssetServer, path: PathBuf) -> Handle<Image> {
 struct Surface {
     #[serde(default, rename = "techniqueSet")]
     technique: String,
+    #[serde(default, rename = "cameraRegion")]
+    region: String,
+    #[serde(default, rename = "stateBits")]
+    passes: Vec<SurfacePass>,
     textures: Vec<Slot>,
     #[serde(default)]
     constants: Vec<Constant>,
+}
+
+#[derive(Deserialize)]
+struct SurfacePass {
+    #[serde(default, rename = "cullFace")]
+    cull: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -148,6 +158,7 @@ pub(in crate::multiplayer) struct Maps {
     pub(in crate::multiplayer) occlusion: Option<Handle<Image>>,
     pub(in crate::multiplayer) normal: Option<Handle<Image>>,
     pub(in crate::multiplayer) detail: Option<Handle<Image>>,
+    pub(in crate::multiplayer) cull_back: bool,
     unlit: bool,
     constants: Vec<Constant>,
 }
@@ -218,6 +229,18 @@ impl Maps {
             }
         }
         values
+    }
+
+    fn lighting(&self) -> Vec2 {
+        let mut amounts = Vec2::ONE;
+        for c in &self.constants {
+            match c.name.as_deref() {
+                Some("ReflectionAmount") => amounts.x = c.literal[0],
+                Some("SpecularAmount") => amounts.y = c.literal[0],
+                _ => {}
+            }
+        }
+        amounts
     }
 
     // Keep the three packed vectors in sync with Finish in camo.wesl. The
@@ -302,6 +325,9 @@ impl Surface {
         let native_color = self.technique.starts_with("mc_lit_sm_") || unlit;
         let mut maps = Maps {
             constants: self.constants,
+            cull_back: self.region == "litOpaque"
+                && !self.passes.is_empty()
+                && self.passes.iter().all(|pass| pass.cull == "back"),
             unlit,
             ..default()
         };
@@ -373,6 +399,8 @@ struct Camouflage {
     movement_or_tint: Vec4,
     #[uniform(100)]
     detail_scale: Vec4,
+    #[uniform(100)]
+    lighting: Vec2,
     #[texture(101)]
     #[sampler(102)]
     pattern: Handle<Image>,
@@ -510,7 +538,7 @@ impl ChannelCounts {
     }
 }
 
-type MaterialCache = HashMap<(AssetId<StandardMaterial>, String), Handle<Coating>>;
+type MaterialCache = HashMap<(AssetId<StandardMaterial>, String, bool), Handle<Coating>>;
 
 pub(super) fn install(app: &mut App) {
     embedded_asset!(app, "camo.wesl");
@@ -536,6 +564,7 @@ fn customize(
     mut materials: ResMut<Assets<Coating>>,
     mut cache: Local<MaterialCache>,
     mut maps: ResMut<MapCache>,
+    transforms: bevy::transform::helper::TransformHelper,
 ) {
     if lighting.is_changed() {
         for (_, material) in materials.iter_mut() {
@@ -558,12 +587,13 @@ fn customize(
         let Some(material) = base.get(source) else {
             continue;
         };
+        let mirrored = material.cull_mode.is_none() && mirrored_mesh(&transforms, child);
         let coated = cache
-            .entry((source.id(), camo.0.clone()))
+            .entry((source.id(), camo.0.clone(), mirrored))
             .or_insert_with(|| {
                 let finish = &library.camos.finishes[binding.finish];
                 let effect = finish.effect(&camo.0);
-                let mut base = equipment_base(material, name);
+                let mut base = material.clone();
                 let weapon = maps.weapon(&server, &root.0, name, &mut base);
                 let coating = finish
                     .material_name()
@@ -577,6 +607,12 @@ fn customize(
                         )
                     })
                     .unwrap_or_default();
+                equipment_culling(
+                    &mut base,
+                    name,
+                    weapon.cull_back || coating.cull_back,
+                    mirrored,
+                );
                 let image =
                     |file: &String| texture(&server, Path::new("multiplayer/arsenal").join(file));
                 let [shape, intensity, movement_or_tint] = coating.controls(effect);
@@ -588,6 +624,7 @@ fn customize(
                     intensity,
                     movement_or_tint,
                     detail_scale: weapon.detail_and_emission(),
+                    lighting: coating.lighting(),
                     channels: UVec4::new(
                         effect as u32,
                         u32::from(weapon.specular.is_some()),
@@ -683,6 +720,25 @@ mod tests {
     }
 
     #[test]
+    fn backface_culling_requires_unanimous_opaque_pass_metadata() {
+        for (region, passes, expected) in [
+            ("litOpaque", vec!["back", "back"], true),
+            ("litOpaque", vec!["back", "none"], false),
+            ("litOpaque", vec!["front"], false),
+            ("litOpaque", vec![], false),
+            ("litTrans", vec!["back"], false),
+        ] {
+            let surface: Surface = serde_json::from_value(serde_json::json!({
+                "cameraRegion": region,
+                "stateBits": passes.iter().map(|cull| serde_json::json!({"cullFace": cull})).collect::<Vec<_>>(),
+                "textures": []
+            }))
+            .unwrap();
+            assert_eq!(surface.maps(|_| None).cull_back, expected);
+        }
+    }
+
+    #[test]
     fn plain_weapon_uses_separate_native_color_slope_gloss_and_occlusion_maps() {
         let surface: Surface = serde_json::from_str(
             r#"{"techniqueSet":"mc_lit_sm_r0c0d0n0s0o0_9561jwz8","textures":[
@@ -752,6 +808,19 @@ mod tests {
         assert_eq!(maps.detail_and_emission().w, 1.5);
         maps.color = None;
         assert_eq!(maps.detail_and_emission().w, -1.);
+    }
+
+    #[test]
+    fn finish_reflection_and_sun_highlight_have_independent_controls() {
+        let surface: Surface = serde_json::from_str(
+            r#"{"textures":[],"constants":[
+                {"name":"ReflectionAmount","literal":[0.5,0,0,1]},
+                {"name":"SpecularAmount","literal":[2,0,0,1]}]}"#,
+        )
+        .unwrap();
+        let maps = surface.maps(|_| None);
+        assert_eq!(maps.lighting(), Vec2::new(0.5, 2.));
+        assert_eq!(Maps::default().lighting(), Vec2::ONE);
     }
 
     #[test]
