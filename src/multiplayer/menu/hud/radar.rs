@@ -14,8 +14,9 @@ use crate::{
 };
 use bevy::prelude::*;
 
-const START: Vec2 = Vec2::new(55., 46.);
+const START: Vec2 = Vec2::new(43., 35.);
 const EDGE: f32 = 148.;
+const RIM: f32 = 4.;
 
 #[derive(Component)]
 pub(super) enum Marker {
@@ -50,8 +51,8 @@ pub(super) fn setup(
             root.spawn(frame()).with_children(|p| {
                 if map_visible {
                     p.spawn((
-                        rect(START.x - 3., START.y - 3., EDGE + 6., EDGE + 6.),
-                        BackgroundColor(Color::srgba(0.045, 0.11, 0.15, 0.66)),
+                        rect(START.x, START.y, EDGE, EDGE),
+                        BackgroundColor(Color::srgba(0.026, 0.04, 0.046, 0.68)),
                     ));
                     p.spawn((
                         Marker::Map,
@@ -62,22 +63,10 @@ pub(super) fn setup(
                         ),
                         rect(START.x, START.y, EDGE, EDGE),
                     ));
-                    for i in 0..=4 {
-                        let offset = i as f32 * EDGE * 0.25;
-                        let alpha = if i == 0 || i == 4 { 0.6 } else { 0.11 };
-                        let line = Color::srgba(0.64, 0.87, 1., alpha);
-                        p.spawn((
-                            rect(START.x + offset, START.y, 1., EDGE),
-                            BackgroundColor(line),
-                        ));
-                        p.spawn((
-                            rect(START.x, START.y + offset, EDGE, 1.),
-                            BackgroundColor(line),
-                        ));
-                    }
+                    let side = EDGE + 2. * RIM;
                     p.spawn((
-                        rect(START.x, START.y - 1., 32., 2.),
-                        BackgroundColor(FRIEND),
+                        icon(&server, "radar", Color::WHITE),
+                        rect(START.x - RIM, START.y - RIM, side, side),
                     ));
                     for index in 0..MAX_PLAYERS as usize {
                         p.spawn((
@@ -107,10 +96,10 @@ pub(super) fn setup(
                         Marker::Label(index),
                         label(&face, "", 17., Color::WHITE),
                         super::text_shadow(),
-                        rect(0., 0., 116., 24.),
+                        rect(0., 0., 200., 24.),
                         Visibility::Hidden,
                     ))
-                    .insert(TextLayout::no_wrap().with_justify(Justify::Center));
+                    .insert(TextLayout::justify(Justify::Center));
                     p.spawn((
                         Marker::Progress(index),
                         BackgroundColor(ORANGE),
@@ -344,7 +333,7 @@ pub(super) fn update(
                             {
                                 ink.0 = color;
                             }
-                            pos - Vec2::new(58., 37.)
+                            pos - Vec2::new(100., 37.)
                         }
                         Marker::Progress(_) if target.progress > 0. => {
                             let width = px(50. * target.progress.clamp(0., 1.));

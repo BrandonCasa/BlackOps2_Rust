@@ -6,7 +6,7 @@ use crate::{
         LevelReady,
         arsenal::catalog,
         combat::{equipment::hostile, players::feet},
-        menu::InputBlocked,
+        menu::{HudLayer, InputBlocked},
         rules::{MatchRules, Phase},
     },
     player::Player,
@@ -59,6 +59,7 @@ pub(super) fn install(app: &mut App) {
 fn setup(mut commands: Commands, server: Res<AssetServer>, face: Res<MenuFont>) {
     commands
         .spawn((
+            HudLayer,
             Node {
                 position_type: PositionType::Absolute,
                 width: percent(100),
@@ -74,7 +75,11 @@ fn setup(mut commands: Commands, server: Res<AssetServer>, face: Res<MenuFont>) 
                 Text::new(""),
                 TextFont::from_font_size(FontSize::Px(20.)).with_font(face.0.clone()),
                 TextColor(Color::WHITE),
-                TextLayout::no_wrap().with_justify(Justify::Center),
+                TextLayout::justify(Justify::Center),
+                TextShadow {
+                    offset: Vec2::splat(1.),
+                    ..default()
+                },
                 Node {
                     position_type: PositionType::Absolute,
                     width: percent(100),
@@ -98,7 +103,7 @@ fn setup(mut commands: Commands, server: Res<AssetServer>, face: Res<MenuFont>) 
                 Visibility::Hidden,
                 Pickable::IGNORE,
             ));
-            let icon = server.load("library://multiplayer/ui/point_empty.svg");
+            let icon = server.load("library://multiplayer/ui/target.svg");
             for _ in 0..16 {
                 root.spawn((
                     Marker,

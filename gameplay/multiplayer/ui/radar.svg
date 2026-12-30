@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="156" height="156" viewBox="0 0 156 156">
+  <defs>
+    <radialGradient id="glass" r="70%">
+      <stop offset=".42" stop-color="#000" stop-opacity="0"/>
+      <stop offset=".79" stop-color="#000" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#000" stop-opacity=".48"/>
+    </radialGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#eefaff" stop-opacity=".65"/>
+      <stop offset=".5" stop-color="#bad4df" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#deeff6" stop-opacity=".45"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="148" height="148" fill="url(#glass)"/>
+  <g fill="none">
+    <path d="M41 4V152M78 4V152M115 4V152M4 41H152M4 78H152M4 115H152"
+          stroke="#daefff" stroke-opacity=".075"/>
+    <rect x="3" y="3" width="150" height="150" stroke="#000" stroke-width="4" stroke-opacity=".55"/>
+    <rect x="3.5" y="3.5" width="149" height="149" stroke="url(#rim)"/>
+    <path d="M1.5 12V1.5H12M144 1.5H154.5V12M154.5 144V154.5H144M12 154.5H1.5V144"
+          stroke="#eef9ff" stroke-opacity=".8"/>
+    <path d="M41 4V7M78 4V9M115 4V7M41 152V149M78 152V147M115 152V149
+             M4 41H7M4 78H9M4 115H7M152 41H149M152 78H147M152 115H149"
+          stroke="#fff" stroke-opacity=".46"/>
+  </g>
+</svg>

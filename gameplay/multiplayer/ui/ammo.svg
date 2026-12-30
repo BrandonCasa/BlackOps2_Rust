@@ -1,27 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="293" height="118" viewBox="0 0 293 118">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="234" height="106" viewBox="0 0 234 106">
   <defs>
-    <linearGradient id="plate">
-      <stop stop-color="#030a0e" stop-opacity=".9"/>
-      <stop offset=".54" stop-color="#0b151e" stop-opacity=".81"/>
-      <stop offset="1" stop-color="#101923" stop-opacity=".33"/>
+    <linearGradient id="glass" x1="1" x2="0">
+      <stop stop-color="#020303" stop-opacity=".58"/>
+      <stop offset=".28" stop-color="#010203" stop-opacity=".83"/>
+      <stop offset=".81" stop-color="#010203" stop-opacity=".78"/>
+      <stop offset="1" stop-opacity="0"/>
     </linearGradient>
-    <linearGradient id="rim">
-      <stop stop-color="#e9f6ff" stop-opacity=".67"/>
-      <stop offset=".42" stop-color="#bad1d9" stop-opacity=".51"/>
-      <stop offset="1" stop-color="#b0c0cc" stop-opacity="0"/>
+    <linearGradient id="silver" gradientUnits="userSpaceOnUse" x1="234" x2="0">
+      <stop stop-color="#fff" stop-opacity=".9"/>
+      <stop offset=".48" stop-color="#bfd3dd" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#a4b4bf" stop-opacity="0"/>
     </linearGradient>
-    <pattern id="cells" width="24" height="14" patternUnits="userSpaceOnUse">
-      <path d="M4 0H12L16 7 12 14H4L0 7ZM16 7H24" stroke="#e5f4ff" stroke-opacity=".07" fill="none"/>
+    <pattern id="mesh" patternUnits="userSpaceOnUse" width="6" height="6">
+      <path d="M0 1H1M3 4H4" stroke="#fff" stroke-opacity=".14"/>
     </pattern>
-    <path id="edge" d="M1 12H211L217 6H292L274 111H23L9 94Z"/>
+    <path id="panel" d="M1 26H232Q223 81 198 103H1Z"/>
   </defs>
-  <g transform="translate(293 0) scale(-1 1)">
-    <use xlink:href="#edge" fill="url(#plate)"/>
-    <use xlink:href="#edge" fill="url(#cells)"/>
-    <path d="M292 6H217L211 12H1L9 94 23 111H274" stroke="url(#rim)" fill="none"/>
-    <path d="M6 5H122L118 8H6Z" fill="url(#rim)"/>
-    <path d="M4 42H285M12 85H277" stroke="url(#rim)" stroke-opacity=".55" fill="none"/>
-    <path d="M5 18H9L14 76H10Z" fill="#8ddfff" opacity=".68"/>
-    <path d="M11 84H15L16 91H12ZM13 94H17L21 99H17Z" fill="#fff" opacity=".7"/>
-  </g>
+  <path d="M12 23L18 2H232L226 23Z" fill="url(#glass)"/>
+  <path d="M33 23L39 2H221L215 23Z" fill="url(#silver)" opacity=".115"/>
+  <path d="M36 2H232M19 23L25 2" stroke="url(#silver)"/>
+  <path d="M220 23L226 2H230L224 23Z" fill="#dfedf2" opacity=".85"/>
+  <use xlink:href="#panel" fill="url(#glass)"/>
+  <use xlink:href="#panel" fill="url(#mesh)" opacity=".27"/>
+  <path d="M1 26H232Q223 81 198 103H9" fill="none" stroke="url(#silver)" stroke-width="1.5"/>
+  <path d="M227 32Q223 54 212 75M210 79L207 84M205 87L203 90" fill="none" stroke="#cde4ef" opacity=".6"/>
+  <path d="M4 75H216" stroke="url(#silver)"/>
+  <path d="M99 98L103 80" stroke="#deedf4" opacity=".43"/>
+  <path d="M127 40H131L115 70H111Z" fill="#000" opacity=".6"/>
+  <path d="M126 39H130L114 69H110Z" fill="#e9f2f5" opacity=".85"/>
 </svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="25" height="25" viewBox="0 0 25 25">
+  <defs>
+    <path id="corners" d="M2 9V4L4 2H9M16 2H21L23 4V9M23 16V21L21 23H16M9 23H4L2 21V16"/>
+  </defs>
+  <path d="M3 4H22V21H3Z" fill="#fff" opacity=".08"/>
+  <use xlink:href="#corners" stroke="#000" stroke-opacity=".8" fill="none" stroke-width="3.75"/>
+  <use xlink:href="#corners" stroke="#fff" fill="none" stroke-width="2"/>
+</svg>
