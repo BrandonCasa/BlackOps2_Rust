@@ -100,13 +100,18 @@ impl WeaponDefinition {
             .unwrap_or(duration)
             .min(duration)
     }
-    fn fire_seconds(&self, remaining: u32, shot: u32) -> f32 {
-        if remaining == 0 && self.mechanics.last_fire_seconds > 0. {
+    fn fire_seconds(&self, remaining: u32, shot: u32, burst_complete: bool) -> f32 {
+        let interval = if remaining == 0 && self.mechanics.last_fire_seconds > 0. {
             self.mechanics.last_fire_seconds
         } else if self.intro_shot(shot) {
             self.mechanics.intro_fire_seconds
         } else {
             self.fire_interval
+        };
+        if burst_complete && matches!(self.mechanics.fire, FirePattern::Burst { .. }) {
+            interval + self.mechanics.burst_delay
+        } else {
+            interval
         }
     }
 }
@@ -189,6 +194,9 @@ impl FiredRound {
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct WeaponHand {
     cooldown: f32,
+    // Rounds already fired in an unfinished burst. Playback must never queue shots.
+    #[serde(skip)]
+    burst_fired: u32,
     reload_requested: bool,
     reload: Option<HandReload>,
     signal: WeaponSignal,
@@ -267,7 +275,12 @@ impl WeaponInventory {
             burst_shots: self.shots_in_run,
             cooldown: self.cooldown,
             shot: self.shot,
-            hands: self.dual_wielding().then_some(self.hands),
+            hands: self.dual_wielding().then(|| {
+                self.hands.map(|hand| WeaponHand {
+                    burst_fired: 0,
+                    ..hand
+                })
+            }),
         }
     }
 
@@ -860,10 +873,14 @@ impl WeaponInventory {
             .zip(triggers)
         {
             let overrun = advance_cooldown(&mut hand.cooldown, dt);
+            if interrupted || intent.suspended {
+                hand.burst_fired = 0;
+            }
             if let Some(shot) = &mut hand.shot {
                 shot.elapsed += dt;
             }
             if hand.cooldown == 0.
+                && hand.burst_fired == 0
                 && matches!(hand.signal, WeaponSignal::Fire | WeaponSignal::DryFire)
             {
                 hand.signal = WeaponSignal::Idle;
@@ -904,6 +921,7 @@ impl WeaponInventory {
                 let empty = *magazine == 0;
                 let duration = definition.reload_duration(empty);
                 let transfer = definition.reload_transfer(empty, duration);
+                hand.burst_fired = 0;
                 hand.reload = Some(HandReload {
                     duration,
                     remaining: duration,
@@ -924,11 +942,11 @@ impl WeaponInventory {
                     seconds: duration * self.reload_duration_scale,
                 });
             }
-            let firing =
-                pressed || held && matches!(definition.mechanics.fire, FirePattern::Automatic);
+            let continuing = hand.burst_fired > 0
+                || held && matches!(definition.mechanics.fire, FirePattern::Automatic);
             if interrupted
                 || intent.suspended
-                || !firing
+                || !(pressed || continuing)
                 || hand.reload.is_some()
                 || hand.cooldown > 0.
             {
@@ -936,6 +954,7 @@ impl WeaponInventory {
             }
             hand.sequence = hand.sequence.wrapping_add(1);
             if *magazine == 0 {
+                hand.burst_fired = 0;
                 hand.cooldown = 0.18;
                 hand.signal = WeaponSignal::DryFire;
                 hand.shot = None;
@@ -943,14 +962,14 @@ impl WeaponInventory {
                 dry_fire = true;
             } else {
                 *magazine -= 1;
-                let interval = definition.fire_seconds(*magazine, 1) * self.firing.interval_scale;
-                hand.cooldown = (interval
-                    - if held && matches!(definition.mechanics.fire, FirePattern::Automatic) {
-                        overrun
-                    } else {
-                        0.
-                    })
-                .max(0.);
+                let shot = hand.burst_fired + 1;
+                hand.burst_fired = match definition.mechanics.fire {
+                    FirePattern::Burst { shots } if shot < shots && *magazine > 0 => shot,
+                    _ => 0,
+                };
+                let interval = definition.fire_seconds(*magazine, shot, hand.burst_fired == 0)
+                    * self.firing.interval_scale;
+                hand.cooldown = (interval - if continuing { overrun } else { 0. }).max(0.);
                 hand.signal = WeaponSignal::Fire;
                 hand.shot = Some(FiredRound::new(interval, *magazine));
                 emissions.push(WeaponEmission::Shot(definition.id.clone()));
@@ -1047,11 +1066,8 @@ impl WeaponInventory {
         let weapon = self.slots[self.active].as_mut().expect("firing weapon");
         weapon.consume_rounds(definition, cost);
         self.burst = self.burst.saturating_sub(1).min(weapon.magazine);
-        let mut interval = definition.fire_seconds(weapon.magazine, self.shots_in_run);
-        if self.burst == 0 && matches!(definition.mechanics.fire, FirePattern::Burst { .. }) {
-            interval += definition.mechanics.burst_delay;
-        }
-        interval *= self.firing.interval_scale;
+        let interval = definition.fire_seconds(weapon.magazine, self.shots_in_run, self.burst == 0)
+            * self.firing.interval_scale;
         self.cooldown = (interval - overrun).max(0.);
         self.shot = Some(FiredRound::new(interval, weapon.magazine));
         self.emit(WeaponSignal::Fire);

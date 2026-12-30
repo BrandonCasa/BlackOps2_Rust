@@ -110,12 +110,18 @@ impl WeaponInventory {
         definition: &WeaponDefinition,
         definitions: &[WeaponDefinition],
     ) -> (f32, f32) {
-        let [hit, end] = self
-            .melee_definition(definitions)
-            .or_else(|| definitions.iter().find(|w| w.id.0 == "weapon.knife_zm"))
-            .unwrap_or(definition)
-            .mechanics
-            .melee_seconds;
+        // MP equips a quick-melee knife even when the held weapon itself
+        // supplies the strike. Zombies still resolves its melee upgrades.
+        let melee = if definition.mechanics.delivery == crate::origins::WeaponDelivery::Melee
+            && definition.id.0.ends_with("_mp")
+        {
+            definition
+        } else {
+            self.melee_definition(definitions)
+                .or_else(|| definitions.iter().find(|w| w.id.0 == "weapon.knife_zm"))
+                .unwrap_or(definition)
+        };
+        let [hit, end] = melee.mechanics.melee_seconds;
         (hit, end.max(hit))
     }
     pub(super) fn start_reload(

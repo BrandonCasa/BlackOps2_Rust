@@ -453,6 +453,218 @@ fn dual_reload_waits_only_for_the_hand_still_firing() {
     }
 }
 
+#[cfg(not(feature = "renzora"))]
+#[test]
+fn held_melee_uses_its_own_hit_and_recovery_while_firearms_use_the_quick_knife() {
+    use crate::multiplayer::arsenal::Gun;
+    let knife = Gun::new("knife_held_mp").definition().unwrap();
+    for (id, hit, end) in [
+        ("riotshield_mp", 0.125, 0.8),
+        ("knife_held_mp", 0.05, 0.45),
+        ("mp7_mp", 0.05, 0.45),
+    ] {
+        let mut weapons = vec![Gun::new(id).definition().unwrap()];
+        if weapons[0].id != knife.id {
+            weapons.push(knife.clone());
+        }
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(&weapons[0]).unwrap();
+        inventory.set_melee_override(Some(knife.id.clone()));
+        let strike = WeaponIntent {
+            melee: true,
+            ..default()
+        };
+        assert!(inventory.tick(0., strike, &weapons).is_empty());
+        assert_eq!(
+            inventory.action,
+            WeaponAction::Melee {
+                remaining: end,
+                hit: false
+            }
+        );
+        assert!(inventory.tick(hit - 0.001, default(), &weapons).is_empty());
+        assert!(
+            matches!(
+                inventory.tick(0.001, default(), &weapons).as_slice(),
+                [WeaponEmission::Melee]
+            ),
+            "{id}"
+        );
+        assert!(
+            inventory
+                .tick(end - hit - 0.001, default(), &weapons)
+                .is_empty()
+        );
+        assert!(matches!(
+            inventory.action,
+            WeaponAction::Melee { hit: true, .. }
+        ));
+        assert!(inventory.tick(0.001, default(), &weapons).is_empty());
+        assert_eq!(inventory.action, WeaponAction::Ready);
+    }
+}
+
+#[cfg(not(feature = "renzora"))]
+mod dual_pistols {
+    use super::*;
+    use crate::multiplayer::arsenal::{Gun, Loadout};
+
+    fn pair(id: &str) -> (WeaponInventory, Vec<WeaponDefinition>) {
+        let mut loadout = Loadout::empty();
+        let mut pistol = Gun::new(id);
+        pistol.attachments.push("dw".into());
+        loadout.secondary = Some(pistol);
+        let weapons = loadout.definitions();
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(&weapons[0]).unwrap();
+        (inventory, weapons)
+    }
+
+    fn both() -> WeaponIntent {
+        WeaponIntent {
+            pressed: true,
+            secondary_pressed: true,
+            ..default()
+        }
+    }
+
+    #[test]
+    fn tap_and_hold_fire_one_burst_per_hand_at_their_own_cadence() {
+        for hold in [false, true] {
+            let (mut inventory, weapons) = pair("beretta93r_mp");
+            let mut ticks = [Vec::new(), Vec::new()];
+            for tick in 1..=30 {
+                let mut intent = if matches!(tick, 1 | 14) {
+                    both()
+                } else {
+                    default()
+                };
+                intent.held = hold && tick != 13;
+                intent.secondary_held = intent.held;
+                for event in inventory.tick(1. / 60., intent, &weapons) {
+                    let WeaponEmission::Shot(id) = event else {
+                        panic!("expected a shot on tick {tick}")
+                    };
+                    let hand = weapons.iter().position(|w| w.id == id).unwrap();
+                    ticks[hand].push(tick);
+                    assert_eq!(inventory.hand_shot_elapsed(hand == 1), Some(0.));
+                }
+            }
+            assert_eq!(ticks[0], [1, 4, 8, 14, 17, 21]);
+            assert_eq!(ticks[1], [1, 5, 9, 14, 18, 22]);
+            let gun = inventory.active().unwrap();
+            assert_eq!((gun.magazine, gun.left_magazine), (9, Some(9)));
+            assert_eq!(inventory.reserve(&weapons[0]), 105);
+        }
+    }
+
+    #[test]
+    fn staggered_bursts_stop_at_the_last_round_without_dry_firing() {
+        let (mut inventory, weapons) = pair("beretta93r_mp");
+        inventory.set_ammo(&weapons[0], 2, Some(1), 0).unwrap();
+        let mut shots = Vec::new();
+        for tick in 1..=15 {
+            let intent = WeaponIntent {
+                pressed: tick == 1,
+                secondary_pressed: tick == 2,
+                ..default()
+            };
+            for event in inventory.tick(1. / 60., intent, &weapons) {
+                let WeaponEmission::Shot(id) = event else {
+                    panic!("expected a shot on tick {tick}")
+                };
+                shots.push((tick, id));
+            }
+        }
+        assert_eq!(
+            shots,
+            [
+                (1, weapons[0].id.clone()),
+                (2, weapons[1].id.clone()),
+                (4, weapons[0].id.clone()),
+            ]
+        );
+        assert!(inventory.hand_last_shot(false) && inventory.hand_last_shot(true));
+        assert!(matches!(
+            inventory.tick(0., both(), &weapons).as_slice(),
+            [WeaponEmission::DryFire(_), WeaponEmission::DryFire(_)]
+        ));
+    }
+
+    #[test]
+    fn reloading_interrupts_each_burst_at_readiness_and_preserves_only_transfers() {
+        let (mut inventory, weapons) = pair("beretta93r_mp");
+        inventory.tick(0., both(), &weapons);
+        let reload = WeaponIntent {
+            reload: true,
+            ..default()
+        };
+        for (hand, dt) in [(0, 0.048), (1, 0.016)] {
+            let events = inventory.tick(dt, if hand == 0 { reload } else { default() }, &weapons);
+            assert!(
+                matches!(events.as_slice(),[WeaponEmission::ReloadStarted{weapon,..}] if weapon == &weapons[hand].id)
+            );
+        }
+        // Only the right hand crosses its 1.30 s transfer before sprint begins.
+        let sprint = WeaponIntent {
+            sprint: true,
+            ..default()
+        };
+        assert!(inventory.tick(1.285, sprint, &weapons).is_empty());
+        assert!(inventory.tick(1., default(), &weapons).is_empty());
+        let gun = inventory.active().unwrap();
+        assert_eq!((gun.magazine, gun.left_magazine), (15, Some(14)));
+        assert_eq!(inventory.reserve(&weapons[0]), 104);
+        for left in [false, true] {
+            assert!(inventory.hand_reload_timing(left).is_none());
+        }
+    }
+
+    #[test]
+    fn only_consecutive_shots_carry_fractional_time_and_replicas_never_queue_them() {
+        let (mut inventory, mut weapons) = pair("beretta93r_mp");
+        weapons[0].mechanics.burst_delay = 0.1;
+        let press = WeaponIntent {
+            pressed: true,
+            ..default()
+        };
+        inventory.tick(0., press, &weapons);
+        let mut replica = WeaponInventory::default();
+        replica.grant(&weapons[0]).unwrap();
+        replica.apply_playback(inventory.playback());
+        assert!(replica.tick(0.05, default(), &weapons).is_empty());
+        inventory.tick(0.05, default(), &weapons);
+        assert!((inventory.hands[0].cooldown - 0.062).abs() < 1e-6);
+        inventory.tick(0.062, default(), &weapons);
+        assert!((inventory.hands[0].cooldown - 0.164).abs() < 1e-6);
+        assert!(inventory.tick(0.16, press, &weapons).is_empty());
+        inventory.tick(0.01, press, &weapons);
+        assert!((inventory.hands[0].cooldown - 0.048).abs() < 1e-6);
+    }
+
+    #[test]
+    fn held_automatic_and_semi_triggers_keep_their_fire_patterns() {
+        for (name, count) in [("kard_mp", 5), ("fiveseven_mp", 1)] {
+            let (mut inventory, weapons) = pair(name);
+            for tick in 1..=17 {
+                let intent = WeaponIntent {
+                    held: true,
+                    secondary_held: true,
+                    ..if tick == 1 { both() } else { default() }
+                };
+                inventory.tick(1. / 60., intent, &weapons);
+            }
+            let gun = inventory.active().unwrap();
+            let expected = weapons[0].magazine - count;
+            assert_eq!(
+                (gun.magazine, gun.left_magazine),
+                (expected, Some(expected))
+            );
+            assert!(inventory.tick(0.2, default(), &weapons).is_empty());
+        }
+    }
+}
+
 #[test]
 fn network_weapon_actions_preserve_partial_reloads_and_swaps() {
     for (action, signal) in [
