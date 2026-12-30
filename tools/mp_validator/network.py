@@ -131,7 +131,6 @@ def _expect_rejection(start_game, address, log_dir, reason, *, wrong_password=Fa
     attempt = subprocess.run(
         client.args, env=client.env, cwd=Path(__file__).resolve().parents[2],
         timeout=20, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert attempt.returncode != 0 and reason.encode() in attempt.stdout, reason
     if wrong_password:

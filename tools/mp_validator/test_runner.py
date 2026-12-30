@@ -23,6 +23,18 @@ class ArenaTests(unittest.TestCase):
                 env = launch.call_args.kwargs["env"]
                 self.assertEqual("ORIGINS_MP_BACKGROUND" in env, bool(extra))
 
+    def test_graphical_clients_render_all_peers_and_leave_servers_alone(self):
+        def network(start_game, directory):
+            for args in (["--dedicated", "mp"], ["--join", "localhost"],
+                         ["--join", "localhost", "--headless"]):
+                session = start_game(args, directory)
+                self.assertEqual(session.args[1:], args[:2])
+                self.assertNotIn("ORIGINS_MP_BACKGROUND", session.env)
+
+        with TemporaryDirectory() as tmp, patch("network.test_network", network), redirect_stdout(StringIO()):
+            self.assertEqual(main(["--exe", __file__, "--log-dir", tmp, "--suite", "network",
+                                   "--graphical-clients"]), 0)
+
     def test_arena_is_opt_in_and_scoped_to_the_report(self):
         def network(start_game, directory):
             session = start_game(["--dedicated", "mp"], directory)
@@ -83,7 +95,8 @@ class ArenaTests(unittest.TestCase):
             self.assertEqual(play.call_args.args[-1], "dierise")
 
     def test_arena_cannot_stand_in_for_real_map_coverage(self):
-        for args in (["--suite", "maps"], ["--suite", "render"], ["--map", DEFAULT_MAP]):
+        for args in (["--suite", "maps"], ["--suite", "render"], ["--map", DEFAULT_MAP],
+                     ["--graphical-clients"]):
             with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
                 main(["--exe", __file__, "--arena", *args])
             self.assertEqual(error.exception.code, 2)

@@ -7,12 +7,16 @@ Use game data exported locally for the map under test. The menu and render check
 Graphical checks open a visible 1600 × 900 window by default. Use `--background` to hide it.
 Dedicated servers and headless clients have no game window. The Nuketown render check uses Pillow to compare player and weapon pixels from the same camera before and after a weapon swap and an opponent entering the scene.
 
+Pass `--graphical-clients` to give every admitted player in network and co-op tests
+a renderer, including both players in two-client tests. This requires exported levels.
+Dedicated hosts continue to run without a renderer.
+
 ```powershell
 cargo build --locked --features dev-tools --bin origins
 python tools/mp_validator/runner.py --suite menu
 python tools/mp_validator/runner.py --suite maps render --map mp_nuketown_2020 mp_raid
 python tools/mp_validator/runner.py --suite combat arsenal modes network
-python tools/mp_validator/runner.py --suite zombies coop_doors coop_render --map origins
+python tools/mp_validator/runner.py --suite zombies coop_doors coop_render --map origins --graphical-clients
 ```
 
 To test the headless game without exported data, run

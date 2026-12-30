@@ -23,8 +23,10 @@ class Game:
     hz = 60
 
     def __init__(self, exe, args, log_dir, *, paused=False, name="game", env=None, asset_root=None,
-                 background=False):
+                 background=False, graphical_clients=False):
         self.args = [str(Path(exe).resolve()), *args]
+        if graphical_clients and "--join" in args and "--headless" in args:
+            self.args.remove("--headless")
         if asset_root is not None:
             self.args.extend(["--asset-root", str(asset_root)])
         self.directory = (Path(log_dir) / name).resolve()
@@ -225,12 +227,16 @@ def main(argv=None):
               "render", "coop_render", "coop_doors"]
     parser.add_argument("--suite", nargs="+", choices=suites)
     parser.add_argument("--background", action="store_true", help="Hide graphical test windows")
+    parser.add_argument("--graphical-clients", action="store_true",
+                        help="Render every joining player in network and co-op checks")
     parser.add_argument("--arena", action="store_true",
                         help="Use a generated test floor for headless multiplayer and survival checks")
     parser.add_argument("--mode", nargs="+", choices=[*SCENARIOS, "modifiers"])
     parser.add_argument("--map", nargs="+")
     parser.add_argument("--stop-on-failure", action="store_true")
     options = parser.parse_args(argv)
+    if options.graphical_clients and options.arena:
+        parser.error("--graphical-clients needs exported levels and cannot use --arena")
     if not __debug__:
         parser.error("The gameplay checks require Python assertions. Disable -O and PYTHONOPTIMIZE.")
     if not options.exe.is_file():
@@ -258,7 +264,8 @@ def main(argv=None):
         from arena import build_arena
         arena = build_arena(options.log_dir, DEFAULT_MAP, survival=any(s in selected for s in survival_suites))
         print(f"Using synthetic test arena in {arena}", flush=True)
-    start_game = partial(Game, options.exe, asset_root=arena, background=options.background)
+    start_game = partial(Game, options.exe, asset_root=arena, background=options.background,
+                         graphical_clients=options.graphical_clients)
     results = {}
 
     def check(name, test, *args):
