@@ -171,7 +171,8 @@ cargo run --locked -- --map deadair
 See the offscreen Vulkan captures of [Uplink](docs/dead-air/uplink.jpg),
 [the live broadcast](docs/dead-air/on-air.jpg) and [the shield aurora](docs/dead-air/shield.jpg).
 These show the procedural scenery before the film pass, characters and HUD.
-The [weapon emitters](docs/dead-air/emitters.jpg) are a studio render of the two custom meshes.
+The [station layout](docs/dead-air/station.jpg) and [weapon emitters](docs/dead-air/emitters.jpg)
+are studio renders of the custom models.
 
 ### TranZit, Die Rise and Buried
 
