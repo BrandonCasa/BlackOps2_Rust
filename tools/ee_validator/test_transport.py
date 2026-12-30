@@ -13,6 +13,34 @@ def reply(result):
 
 
 class Transport(unittest.TestCase):
+    def test_batch_observations_check_process_order_length_and_session(self):
+        client = Client()
+        state = dict(session=0, process_id=123, receipt_batches=True)
+        rows = [dict(request=dict(session=0, id=i), phase="executed") for i in (40, 41)]
+        with patch.object(client, "rpc", side_effect=[state, rows, rows[::-1], rows[:1], rows]) as rpc:
+            client.state()
+            self.assertEqual(client.receipts(40, 2), rows)
+            rpc.assert_called_with("origins/validator/receipt", dict(
+                session=0, id=40, count=2, process_id=123))
+            for _ in range(2):
+                with self.assertRaises(ValidationFailure):
+                    client.receipts(40, 2)
+            client.session = 1
+            with self.assertRaises(ValidationFailure):
+                client.receipts(40, 2)
+            self.assertEqual(client.receipts(40, 0), [])
+            for n in [-1, 65, 1.0, True]:
+                with self.assertRaises(ValidationFailure):
+                    client.receipts(40, n)
+            self.assertEqual(rpc.call_count, 5)
+
+    def test_older_process_can_still_report_separate_fixed_tick_observations(self):
+        client = Client()
+        rows = [dict(request=dict(session=0, id=i), phase="executed") for i in (7, 8)]
+        with patch.object(client, "rpc", side_effect=rows) as rpc:
+            self.assertEqual(client.receipts(7, 2), rows)
+            self.assertEqual(rpc.call_count, 2)
+
     def test_lost_state_and_receipt_do_not_reissue_input(self):
         client = Client()
         client.process_id = 123

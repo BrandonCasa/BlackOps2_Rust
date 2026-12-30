@@ -9,8 +9,10 @@ MCP/BRP checks in a fresh assisted match. The first tries to fire the Ballista
 during and after the bolt cycle. The second tracks the same ragdoll through
 at least half a meter of Wind Staff lift.
 
-The runner defaults to 2x gameplay speed. Use `--speed 10` for 10x gameplay,
-or select any whole-number speed from 1 through 10. Use `--speed 1` for normal speed.
+The runner defaults to 2x gameplay speed. Both runners accept whole numbers from 1
+through 50. Use `--speed 20` for accelerated runs or `--speed 1` for normal speed.
+The requested rate is an upper target. Check elapsed time and completed ticks
+when comparing runs. Short reaction windows can require a lower rate.
 Single stepping still advances one 1/60-second tick, including native client
 physics, and the ending movie always plays at 1x.
 Validator launches keep player settings and progression in the run's report folder.
@@ -55,6 +57,13 @@ python tools/ee_validator/run.py --map tranzit --side maxis --until finale --win
 python tools/ee_validator/run.py --map dierise --side richtofen --until finale --windowed --quit
 python tools/ee_validator/run.py --map buried --side maxis --until finale --windowed --quit
 python tools/ee_validator/run.py --map dierise --until combat --windowed --quit
+python tools/ee_validator/run.py --map dierise --until ads-walk --speed 1 --windowed --quit
+python tools/ee_validator/run.py --map origins --until ads-walk --all-weapons --speed 50 --windowed --quit
+python tools/ee_validator/run.py --map dierise --until sliquifier --speed 1 --windowed --renderer original --quit
+python tools/ee_validator/run.py --map dierise --until puddle-union --speed 1 --windowed --renderer original --quit
+python tools/ee_validator/run.py --map dierise --until puddle-overlap --speed 1 --windowed --renderer original --quit
+python tools/ee_validator/run.py --map dierise --until puddle-growth --speed 1 --windowed --renderer original --quit
+python tools/ee_validator/run.py --map dierise --until movement-devices --speed 1 --windowed --quit
 python tools/ee_validator/run.py --map dierise --until stations --windowed --quit
 python tools/ee_validator/run.py --map dierise --until ejection --speed 1 --windowed --quit
 python tools/ee_validator/run.py --map buried --until combat --windowed --quit
@@ -75,6 +84,71 @@ objects, one-time interaction and delayed activation. These routes use
 assisted travel, points, ammunition, loadouts and invulnerability. They disable
 protection for down and revive checks. They also select eligible spawns.
 They do not measure ordinary route finding, balance or unassisted play.
+
+On any Zombies map, `ads-walk` measures forward and right movement with the
+starter pistol before, during and after aiming. Each trial starts on a probed
+level floor. Normal inputs control the actual walk. Six consecutive fixed ticks
+must agree on velocity and distance traveled at the expected weapon speed.
+`--all-weapons` enables protection and equips the remaining aimable weapons
+and alternate modes from the player roster. The full check also requires
+standing posture at each input boundary. Interrupted trials are recorded and
+retried at most twice. A stable speed mismatch fails the check. Inspect
+`ads-walk.json` or follow the per-weapon results in `ads-walk.jsonl`.
+
+The Die Rise `sliquifier` check starts a separate round-one match. It equips the
+gun, stages the player in the opening lobby and favors an eligible barricade
+spawn. The zombies approach under their own control. One floor shot must
+produce a nearby pool and new purple pixels in the floor capture. The check
+tracks one moving zombie into the goo, through a skid and back to normal movement
+without losing health. The shooter then moves to a supported floor outside
+melee range and reacquires a pair after the screenshot. A single group shot must produce one direct kill
+and at least one delayed goo kill on a different zombie. The check matches each
+attacker ID to the player and compares the kill events with the single-shot
+counters. Use Pillow and a visible window. Run at 1x so the short recovery
+animation can be observed. Review the paired floor PNGs, the slide and recovery
+captures, and the recorded positions and kill events in `summary.json`.
+After the group shot, a second lane compares identical player inputs on dry
+ground and across a fresh floor shot. `player-slide.json` records the approach,
+contact, glide after releasing sprint, right turn, exit and stop. This checks
+the project's steering and momentum behavior. The precise original slippery
+surface constants have not been established.
+The last shot uses a clear rooftop sightline. Only this flight check pauses
+the game and advances five individual fixed ticks. It verifies one round,
+the same moving projectile and a trail of separately drawn droplets. Review
+`sliquifier-flight.json` and the three `sliquifier_flight_*.png` captures.
+The check requires zero earlier pauses and a successful return to play.
+
+The separate Die Rise `puddle-union` check uses a visible window and Pillow.
+It protects the player, equips the Sliquifier and stages supported viewpoints.
+Three ordinary trigger presses put two pools near each other and a third off
+to the side. The first two are spaced so their original circles leave a gap.
+The player must run across both pools with at least one wet step in that gap.
+Inspect `puddle-union.json` for the floor positions, firing and contact ticks,
+surface draw counts, and brightness and color measurements. The `puddle_*.png`
+captures include the clean floor, each shot, a second view of the moving
+liquid and a prone view along the join. The image checks flag obvious seams
+and static liquid. Review the gloss, edge shape and animation by eye as well.
+
+Run `puddle-overlap` separately to fire two shots about 2.1 m apart. The
+route prefers a level lane on the dragon roof and records any fallback to the
+lobby. It checks that the player crosses the shared wet interior and that the
+second shot leaves a single surface draw without a distinct internal rim or
+a second layer of darkening. See `puddle-overlap.json` and the matched PNGs.
+
+The independent `puddle-growth` check pauses before a single firing press
+and steps the simulation one tick at a time. The liquid must start at the
+first impact and reach its full radius over 0.8 seconds. Compare the clean
+floor to the `growth_*.png` frames at impact and 2, 9, 21, 42 and 54 ticks
+afterward. `puddle-growth.json` records each intermediate radius, age and
+position, plus the visible spread around the impact. The game must return
+to normal play after the measured steps.
+
+Use `movement-devices` for a separate assisted Die Rise run through foundation
+and preparation. It records the freight car and passenger every physics tick
+during the drop. The Trample Steam must launch that player, with the recorded
+impulse, through an airborne arc ending in a grounded landing. Review
+`freight-ride.json`, `spring-flight.json` and the measured results in
+`summary.json`. This extra recording is off during the campaign.
 
 ### Check weapon rendering and ray noise
 

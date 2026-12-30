@@ -34,6 +34,7 @@ class Client:
         self.report = report
         self.session = 0
         self.process_id = None
+        self.receipt_batches = False
         self.next_id = time.time_ns()
         self._heartbeat_stop = threading.Event()
         self._heartbeat_thread = None
@@ -78,11 +79,28 @@ class Client:
         if type(state.get("session")) is not int or state["session"] < 0:
             raise ValidationFailure("Missing or invalid game session")
         self.process_id = pid
+        self.receipt_batches = state.get("receipt_batches") is True
         return state
 
     def receipt(self, command, *, session=None):
         key = {"session": self.session if session is None else session, "id": command}
         return check_receipt(self.rpc("origins/validator/receipt", key), key)
+
+    def receipts(self, first, count):
+        """Read one input sequence in a single frame, checking every identity."""
+        if type(count) is not int or not 0 <= count <= 64:
+            raise ValidationFailure("Expected up to 64 receipts")
+        if not count:
+            return []
+        session = self.session
+        if not self.receipt_batches:
+            return [self.receipt(first + i, session=session) for i in range(count)]
+        rows = self.rpc("origins/validator/receipt", dict(
+            session=session, id=first, count=count, process_id=self.process_id))
+        if not isinstance(rows, list) or len(rows) != count:
+            raise ValidationFailure(f"Expected {count} command receipts")
+        return [check_receipt(row, dict(session=session, id=first + i))
+                for i, row in enumerate(rows)]
 
     def wait(self, predicate, *, seconds=30, allow_failure=False, realtime=False):
         if not math.isfinite(seconds) or seconds <= 0:
@@ -158,7 +176,9 @@ class Client:
                 if receipt["phase"] in ("failed", "rejected", "cancelled"):
                     raise ValidationFailure(f"Command {request['id']}: {receipt['phase']}: {receipt.get('error')}")
                 return receipt["phase"] == "executed"
-            self.wait(complete, seconds=600 if action["op"] == "start" else 90, allow_failure=allow_failure, realtime=action["op"] in ("start", "pause", "resume", "step", "abort", "finish", "capture", "quit"))
+            self.wait(complete, seconds=600 if action["op"] == "start" else 90, allow_failure=allow_failure,
+                      realtime=action["op"] in ("start", "pause", "resume", "step", "abort", "finish",
+                                                "capture", "render_feature", "quit"))
         if self.report:
             with (self.report / "commands.jsonl").open("a", encoding="utf-8") as log:
                 log.write(json.dumps(receipt) + "\n")

@@ -42,7 +42,43 @@ class Runner(unittest.TestCase):
                 self.assertNotIn("ORIGINS_VALIDATOR_PROFILE", env)
             self.assertEqual("ORIGINS_VALIDATOR_BACKGROUND" in env, "--background" in options)
             self.assertEqual("ORIGINS_VALIDATOR_WINDOWED" in env, "--windowed" in options)
+            check = options[options.index("--until") + 1] if "--until" in options else None
+            self.assertEqual("ORIGINS_VALIDATOR_WEAPONS" in env, check in (
+                "sliquifier", "puddle-union", "puddle-overlap", "puddle-growth", "weapons", "perks", "range", "ads-walk",
+                "staff-effects", "blade"))
+            self.assertEqual("ORIGINS_VALIDATOR_RANGE" in env, check in ("range", "staff-effects", "blade"))
+            self.assertEqual("ORIGINS_VALIDATOR_DEVICES" in env, check == "movement-devices")
+            self.assertEqual("ORIGINS_VALIDATOR_INSPECT_FRAME" in env, check in (
+                "sliquifier", "puddle-union", "puddle-overlap", "puddle-growth", "rendering", "blade"))
             return process, summary
+
+    @patch.dict("os.environ", ORIGINS_VALIDATOR_WEAPONS="1", ORIGINS_VALIDATOR_RANGE="1")
+    def test_sliding_receipts_do_not_enable_range_assists(self):
+        self.run_with_foreign_endpoint("--map", "dierise")
+        for name in ("sliquifier", "puddle-union", "puddle-overlap", "puddle-growth", "blade", "ads-walk", "movement-devices"):
+            self.run_with_foreign_endpoint("--map", "dierise", "--until", name)
+
+    def test_the_five_step_flight_probe_counts_only_its_own_pauses(self):
+        flight = dict(pauses=6)
+        result = dict(requested_milestone="sliquifier", increments=dict(sliquifier=dict(evidence=dict(flight=flight))))
+        state = dict(game_state="Playing", evidence=dict(pauses=6))
+        run.check_pauses(state, result)
+        self.assertEqual(result["pauses"], 6)
+        for data, change in ((flight, dict(pauses=5)), (state, dict(game_state="Paused")),
+                             (state["evidence"], dict(pauses=7)), (result, dict(requested_milestone="puddle-union")),
+                             (result, dict(requested_milestone="finale"))):
+            with self.subTest(change=change), patch.dict(data, change), self.assertRaises(run.ValidationFailure):
+                run.check_pauses(state, result)
+
+    def test_growth_steps_must_account_for_every_pause(self):
+        growth = dict(pauses=57, steps=56)
+        result = dict(requested_milestone="puddle-growth", increments={"puddle-growth": dict(evidence=growth)})
+        state = dict(game_state="Playing", evidence=dict(pauses=57))
+        run.check_pauses(state, result)
+        for data, change in ((growth, dict(steps=54)), (state["evidence"], dict(pauses=58)),
+                             (state, dict(game_state="Paused"))):
+            with self.subTest(change=change), patch.dict(data, change), self.assertRaises(run.ValidationFailure):
+                run.check_pauses(state, result)
 
     @patch.dict("os.environ", ORIGINS_VALIDATOR_BACKGROUND="1", ORIGINS_VALIDATOR_WINDOWED="1")
     def test_window_mode_comes_from_the_command_line(self):

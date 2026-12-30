@@ -28,6 +28,10 @@ def foundation(run):
     run.check(arrival["player"]["platform"] == car["entity"], "Lost platform support during descent")
     drop = car["position"][1] - arrival["player"]["feet"][1]
     run.check(48.8 < drop < 49.3, f"Unexpected freight descent of {drop:.3f} m")
+    motion = {}
+    if "device_trace" in arrival:
+        from movement_devices import ride
+        motion["ride"] = ride(run.client.report, initial, arrival, car)
     viewpoint = [53.94325, 80.3, -18.712688]
     dragon = [24.6634, 96.52, -1.0922]
     run.stage(viewpoint, aim=dragon)
@@ -59,7 +63,7 @@ def foundation(run):
                                    for c in s["elevators"]), seconds=4)
     return dict(freight_drop=drop, key=key["position"], freight_return=ride["position"],
                 power_seconds=power, facing_dragon=facing["player"]["feet"],
-                shafts={c["shaft"]: c["machine"] for c in lifts["elevators"]})
+                shafts={c["shaft"]: c["machine"] for c in lifts["elevators"]}, **motion)
 
 
 def preparation(run):
@@ -100,8 +104,12 @@ def preparation(run):
     landed = run.wait(lambda s: s["player"]["grounded"], seconds=10)
     run.check(math.dist(placed["position"], landed["player"]["feet"]) > 1.0,
               "Player never left the Trample Steam")
+    motion = {}
+    if "device_trace" in landed:
+        from movement_devices import flight
+        motion["flight"] = flight(run.client.report, landed, placed, launch)
     run.recover(placed)
-    return dict(sliquifier=parts, trample_steam=steam, launch_velocity=launch)
+    return dict(sliquifier=parts, trample_steam=steam, launch_velocity=launch, **motion)
 
 
 def _navcard(run):
@@ -260,6 +268,81 @@ def _spawn_near(run, state, center, *, entrance=None):
     if nearest:
         run.client.send(dict(op="spawn_choice", candidate=nearest["candidate"]), allow_rejection=True,
                         label="Favor a permitted spawn in the occupied zone")
+
+
+def puddle_union(run):
+    from puddle_union import validate
+
+    _equip(run, "weapon.slipgun_zm")
+    return validate(run)
+
+
+def puddle_overlap(run):
+    from puddle_union import validate
+
+    _equip(run, "weapon.slipgun_zm")
+    return validate(run, overlap=True)
+
+
+def puddle_growth(run):
+    from puddle_growth import validate
+
+    _equip(run, "weapon.slipgun_zm")
+    return validate(run)
+
+
+def sliquifier(run):
+    """Fire onto the lobby floor, then into the group entering through the same barricade."""
+    from sliquifier import check_chain, check_slide, fire_at_pair, floor_pixels, lobby_lane, player_slide
+    from sliquifier_flight import flight
+
+    opening = run.state()["player"]
+    home, aim = lobby_lane(run)
+    run.client.send(dict(op="teleport", feet=home), label="Stand in the lobby facing the boarded window")
+    attempts = None
+
+    def lane(state):
+        nonlocal attempts
+        if state["round"]["pending"] and state["spawning"]["attempts"] != attempts:
+            attempts = state["spawning"]["attempts"]
+            _spawn_near(run, state, home, entrance="spawn.native.1018")
+        return [e for e in state["enemies"] if e["life"] == "ActorAlive" and e["visible"]]
+
+    lane(run.state())
+    _equip(run, "weapon.slipgun_zm")
+    run.face(aim, minimum=30, label="Sight the clear floor on the approach to the barricade")
+    clean = run.capture("sliquifier_clean_floor")
+    # A walker may have to remove boards first. Wait until one reaches the
+    # window so the 24-second pool lasts through its approach.
+    before = run.wait(lambda s: any(math.dist(e["position"], [32.87, 87.7, -42.77]) < 2.5
+                                    for e in lane(s)), seconds=90)
+    run.check(before["player"]["grounded"] and not before["sliquifier"]["pools"],
+              "Expected a clear floor and a grounded shooter")
+    run.client.input(1, ("fire",), aim=aim, label="Fire one Sliquifier bolt into the floor")
+    run.capture("sliquifier_floor_shot")
+    impact = run.wait(lambda s: s["sliquifier"]["pools"], seconds=2)
+    pool, = impact["sliquifier"]["pools"]
+    run.check(math.dist(aim, pool) < .65, f"Pool missed the lobby floor at {aim}: {pool}")
+    run.client.input(72, aim=aim, label="Hold the camera through splash and pool activation")
+    wet = run.capture("sliquifier_puddle")
+    slide = check_slide(run, lane, pool, impact)
+    group = fire_at_pair(run, lane)
+    run.check(group["firing"]["shots"] == before["firing"]["shots"] + 1
+              and group["firing"]["magazine"] == before["firing"]["magazine"] - 1
+              and not group["sliquifier"]["kills"], "The floor shot must leave the group alive")
+    run.capture("sliquifier_direct_hit")
+    direct = run.state()
+    run.check(direct["sliquifier"]["kills"] > 0,
+              f"The aimed group shot missed from {group['player']['feet']}: {direct['sliquifier']['pools']}")
+    ended = run.wait(lambda s: s["sliquifier"]["kills"] and not s["sliquifier"]["marked"]
+                     and not s["sliquifier"]["pending_bursts"], seconds=20)
+    events = check_chain(group, ended)
+    run.capture("sliquifier_chain")
+    player = player_slide(run, opening)
+    bolt = flight(run)
+    # Keep PNG decoding off the live approach and recovery timing windows.
+    return dict(pool=pool, clean=clean, wet=wet, purple_pixels=floor_pixels(clean, wet),
+                slide=slide, kills=events, sliquifier=ended["sliquifier"], player_slide=player, flight=bolt)
 
 
 def _resurrection(run):

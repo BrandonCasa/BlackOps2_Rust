@@ -7,13 +7,14 @@ from routes import capture
 
 
 class MapRun:
-    def __init__(self, client, level, side):
+    def __init__(self, client, level, side, *, protect_only=False):
         self.client = client
         self.session = client.session
         self.level = level
         self.side = side
         self.route = importlib.import_module(level)
-        self.assists = dict(god=True, points=100000, ammo=True, doors=True)
+        self.assists = (dict(god=True, points=self.state()["round"]["points"], ammo=False, doors=False)
+                        if protect_only else dict(god=True, points=100000, ammo=True, doors=True))
         self.client.send(dict(op="assist", **self.assists), label="Set up the assisted session")
         self.client.input(60, label="Settle on the opening floor")
         start = self.state()

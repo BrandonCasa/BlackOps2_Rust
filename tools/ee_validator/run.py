@@ -57,13 +57,36 @@ def checkpoint(client, stage):
         raise ValidationFailure(f"Missing {stage} prerequisites: {missing}")
 
 
+def check_pauses(state, result):
+    # Finish pauses the game for inspection. Only count earlier pauses.
+    count = state["evidence"]["pauses"]
+    result["pauses"] = count
+    if result["requested_milestone"] == "sliquifier":
+        # Inspecting the bolt deliberately pauses once and returns to Paused
+        # after each of five single ticks. All other phases must run normally.
+        flight = result["increments"]["sliquifier"]["evidence"]["flight"]
+        if count != 6 or flight.get("pauses") != count or state["game_state"] != "Playing":
+            raise ValidationFailure(f"Unexpected pause outside the five-step flight check: {count}")
+    elif result["requested_milestone"] == "puddle-growth":
+        growth = result["increments"]["puddle-growth"]["evidence"]
+        if count != growth["steps"] + 1 or growth["pauses"] != count or state["game_state"] != "Playing":
+            raise ValidationFailure(f"Unexpected pause outside the liquid growth check: {count}")
+    elif count:
+        raise ValidationFailure("Victis playthrough was paused before completion")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", choices=("origins", "tranzit", "dierise", "buried"), default="origins")
     parser.add_argument("--side", choices=("maxis", "richtofen"), help="Story branch for the three Victis maps")
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
-    parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment", "ejection"))
+    checks = ("weapons", "perks", "range", "ads-walk", "staff-effects", "blade")
+    puddles = ("puddle-union", "puddle-overlap", "puddle-growth")
+    parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment", *checks,
+                                            "ejection", "sliquifier", *puddles, "movement-devices"))
+    parser.add_argument("--all-weapons", action="store_true",
+                        help="After the ads-walk starter check, measure each aimable player weapon")
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
     parser.add_argument("--speed", type=int, choices=GAMEPLAY_SPEEDS, default=2, metavar="1..50",
                         help="Gameplay speed from 1x through 50x. Ending playback remains at 1x.")
@@ -84,6 +107,8 @@ def main():
     display.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.all_weapons and args.until != "ads-walk":
+        parser.error("--all-weapons requires --until ads-walk")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
     if not 0 <= args.seed < 2**64:
@@ -107,18 +132,34 @@ def main():
         steps = ("rendering",)
     elif args.dlss or args.ray_reconstruction:
         parser.error("--dlss and --ray-reconstruction require --until rendering")
+    elif until in checks:
+        if until == "blade" and args.map == "origins":
+            parser.error("Ballistic knife checks require a Victis map")
+        if until == "staff-effects" and args.map != "origins":
+            parser.error("Staff effect checks require Origins")
+        if first != "foundation" or args.side or args.profile or args.background:
+            parser.error(f"{until.capitalize()} require a visible fresh start without a checkpoint, side, or profile")
+        steps = (until,)
     elif until == "equipment":
         if args.map != "tranzit":
             parser.error("Equipment and lava checks require TranZit")
         steps = ("equipment",)
+    elif until == "movement-devices":
+        if args.map != "dierise" or args.profile or args.side or args.background:
+            parser.error("Movement devices require a fresh, visible Die Rise match")
+        steps = ("foundation", "preparation")
     elif until == "collectibles":
         if args.map == "origins":
             parser.error("Origins side secrets are part of the original route")
         steps = ("collectibles",)
-    elif until == "ejection":
+    elif until in ("ejection", "sliquifier", *puddles):
         if args.map != "dierise":
-            parser.error("Ejection checks require Die Rise")
-        steps = ("ejection",)
+            parser.error(f"{until.capitalize()} checks require Die Rise")
+        if until in ("sliquifier", *puddles) and args.background:
+            parser.error("Sliquifier checks require a visible game window")
+        if until in puddles and (args.side or args.profile):
+            parser.error("Puddle checks require a fresh profile without a campaign side")
+        steps = (until,)
     elif until == "stations":
         if args.map != "dierise":
             parser.error("Moving-machine checks require Die Rise")
@@ -166,7 +207,15 @@ def main():
         # Only an explicit --profile may carry campaign progress between runs.
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("ORIGINS_VALIDATOR_", "ORIGINS_MP_"))}
+        if until in ("rendering", "sliquifier", *puddles, "blade"):
+            env["ORIGINS_VALIDATOR_INSPECT_FRAME"] = "1"
         env["LOCALAPPDATA"] = str(report)
+        if until in checks or until in ("sliquifier", *puddles):
+            env["ORIGINS_VALIDATOR_WEAPONS"] = "1"
+        if until in ("range", "staff-effects", "blade"):
+            env["ORIGINS_VALIDATOR_RANGE"] = "1"
+        if until == "movement-devices":
+            env["ORIGINS_VALIDATOR_DEVICES"] = "1"
         if args.renderer:
             env["ORIGINS_RENDERER"] = args.renderer
         if until == "rendering":
@@ -222,9 +271,9 @@ def main():
                 raise ValidationFailure(f"Expected {args.renderer}, got {result['renderer']}")
         result["increments"] = {}
         run = None
-        if args.map != "origins" and until != "rendering":
+        if args.map != "origins" and until not in ("rendering", *checks):
             from map_run import MapRun
-            run = MapRun(client, args.map, args.side or "maxis")
+            run = MapRun(client, args.map, args.side or "maxis", protect_only=until in puddles)
             result.update(session=run.session, side=run.side, skipped=[], assists=run.assists)
         if args.start_at != "foundation":
             checkpoint(client, args.start_at)
@@ -234,8 +283,27 @@ def main():
                 if name == "rendering":
                     from rendering import rendering
                     result["increments"][name] = rendering(client, args.dlss, args.ray_reconstruction)
+                elif name == "weapons":
+                    from weapons import weapons
+                    result["increments"][name] = weapons(client, args.map, args.assets.resolve())
+                elif name == "perks":
+                    from perks import perks
+                    result["increments"][name] = perks(client, args.map, args.assets.resolve())
+                elif name == "range":
+                    from range_tests import validate_range
+                    result["increments"][name] = validate_range(client, args.map, args.assets.resolve())
+                elif name == "ads-walk":
+                    from ads_walk import validate
+                    result["increments"][name] = validate(client, args.map, args.assets.resolve(),
+                                                          all_weapons=args.all_weapons)
+                elif name == "staff-effects":
+                    from staff_effects import validate
+                    result["increments"][name] = validate(client, args.map, args.assets.resolve())
+                elif name == "blade":
+                    from blade import validate
+                    result["increments"][name] = validate(client, args.map, args.assets.resolve())
                 elif run:
-                    result["increments"][name] = run.milestone(name)
+                    result["increments"][name] = run.milestone(name.replace("-", "_"))
                 elif first == "finale":
                     result["increments"][name] = finale(client, args.start_at)
                 else:
@@ -248,10 +316,12 @@ def main():
                 raise ValidationFailure(f"Incomplete {args.renderer} rendering evidence: {gpu}")
         if run:
             state = run.state()
-            # Finish pauses the game for inspection. Only count earlier pauses.
+            if until == "movement-devices":
+                for step, key in (("foundation", "ride"), ("preparation", "flight")):
+                    run.check(key in result["increments"][step]["evidence"],
+                              f"Missing {key} trace. Rebuild the dev-tools player for movement-devices.")
             if "pauses" in state["evidence"]:
-                result["pauses"] = state["evidence"]["pauses"]
-                run.check(not result["pauses"], "Victis playthrough was paused before completion")
+                check_pauses(state, result)
         client.send({"op": "finish"}, label=f"Milestone {milestone} complete: inspect scene")
         result["status"] = "passed"
     except BaseException as error:
