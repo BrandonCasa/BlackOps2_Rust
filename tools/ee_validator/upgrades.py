@@ -1,7 +1,9 @@
 """Play the four elemental upgrades using ordinary shots, kills, portals and use prompts."""
+import math
+
 from client import ValidationFailure
 from preparation import bench_target, enter_portal, leave_portal, stage_near
-from routes import capture, distance, fight, target_of, use_target
+from routes import capture, distance, fight, shoot_at, target_of, use_target
 
 FAMILY = ("fire", "water", "air", "lightning")
 PORTAL = (0, 3, 1, 2)
@@ -44,14 +46,24 @@ def charger(client, index):
     return after
 
 
-def fire_at(client, point, label, wait=65):
-    state = client.wait(lambda s: s["firing"]["ready"], seconds=8)
+def ready_weapon(client, *, non_staff=False):
+    state = client.wait(lambda s: s["firing"]["ready"] and
+                        (not non_staff or "staff" not in s["player"]["weapon"]), seconds=8)
     if not state["firing"]["magazine"]:
         client.input(1, ("reload",))
-        client.wait(lambda s: s["firing"]["ready"] and s["firing"]["magazine"], seconds=9)
+        state = client.wait(lambda s: s["firing"]["ready"] and s["firing"]["magazine"], seconds=9)
+    return state
+
+
+def aimed_shot(client, point, label, aim_ticks, wait):
     client.send([{"op": "input", "aim": point, "held": buttons, "ticks": ticks}
-                 for buttons, ticks in ((["aim"], 120), (["aim", "fire"], 1), ([], wait))], label=label)
-    return client.state()["staffs"]
+                 for buttons, ticks in ((["aim"], aim_ticks), (["aim", "fire"], 1), ([], wait))], label=label)
+    return client.state()
+
+
+def fire_at(client, point, label, wait=65):
+    ready_weapon(client)
+    return aimed_shot(client, point, label, 120, wait)["staffs"]
 
 
 def wind(client):
@@ -135,6 +147,47 @@ def ice(client):
             raise ValidationFailure(f"Ice tile {p['ice_value']} did not flip")
 
 
+def shatter_stone(client, index, point):
+    client.input(1, ("cycle_weapon",), aim=point)
+    for attempt in range(4):
+        before = ready_weapon(client, non_staff=True)
+        player, gun = before["player"], before["firing"]
+        if not before["staffs"]["frozen"][index]:
+            raise ValidationFailure(f"Stone {index} was not frozen before the bullet shot")
+        if attempt and before["staffs"]["broken"][index]:
+            # A follow-up round can reach the stone after the blocker dies.
+            return
+        # Continue aiming where the staff just fired. Allow the full turn when
+        # re-acquiring the stone after a close-range fight.
+        dx, dy, dz = (b - a for a, b in zip(player["eye"], point))
+        yaw = math.remainder(math.atan2(-dx, -dz) - player["yaw"], math.tau)
+        pitch = math.atan2(dy, math.hypot(dx, dz)) - player["pitch"]
+        turn = max(abs(yaw), abs(pitch)) / (math.pi / 2)
+        ticks = math.ceil(60 * max(turn, gun["aim_seconds"])) + 2
+        after = aimed_shot(client, point, f"Shatter stone {index}", ticks,
+                           max(1, math.ceil(60 * gun["interval"])))
+        if (after["firing"]["shots"] != gun["shots"] + 1
+                or after["firing"]["magazine"] != gun["magazine"] - 1):
+            raise ValidationFailure(f"Expected one {player['weapon']} shot at frozen stone {index}")
+        if after["staffs"]["broken"][index]:
+            return
+        # An actor in front receives the bullet instead of the shootable stone.
+        # Never retry a clear miss or treat a hit by another source as a blocker.
+        hit = next((event["data"] for event in after["evidence"]["events"]
+                    if event["sequence"] > before["evidence"]["sequence"] and event["kind"] == "hit"
+                    and event["data"]["attacker"] == player["entity"]
+                    and event["data"]["source"] == player["weapon"]), None)
+        if not hit:
+            raise ValidationFailure(f"Stone {index} did not break and no enemy intercepted {player['weapon']}")
+        if attempt == 3:
+            raise ValidationFailure(f"Four shots at stone {index} intercepted, last hit {hit}")
+        blocker = next((e for e in after["enemies"]
+                        if e["entity"] == hit["target"] and e["life"] == "ActorAlive"), None)
+        if blocker:
+            shoot_at(client, blocker["entity"], shots=4, head=bool(blocker["head"]),
+                     label=f"Clear zombie {blocker['entity']} intercepting stone {index}")
+
+
 def stones(client):
     for i, point in client.state()["staffs"]["stones"]:
         staff = client.state()["staffs"]
@@ -145,10 +198,7 @@ def stones(client):
         if not staff["frozen"][i]:
             fire_at(client, point, f"Freeze stone {i}")
             client.wait(lambda s: s["staffs"]["frozen"][i], seconds=3)
-        client.input(1, ("cycle_weapon",))
-        client.wait(lambda s: "staff" not in s["player"]["weapon"] and s["firing"]["ready"], seconds=6)
-        fire_at(client, point, f"Shatter stone {i}")
-        client.wait(lambda s: s["staffs"]["broken"][i], seconds=3)
+        shatter_stone(client, i, point)
         take_staff(client, 1)
 
 
