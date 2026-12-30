@@ -47,9 +47,10 @@ pub(crate) struct TankMotion {
 pub(crate) struct TankChase {
     tag: usize,
     remaining: f32,
-    onboard: bool,
-    previous: Transform,
 }
+/// Last tank pose for an actor that has completed the climb onto the roof.
+#[derive(Component, Default)]
+pub(crate) struct TankPassenger(Transform);
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum TankPhase {
     #[default]
@@ -629,6 +630,7 @@ fn board(
             &crate::combat_effects::Wounds,
             Option<&mut TankChase>,
             Option<&mut TankMotion>,
+            Option<&mut TankPassenger>,
         ),
         (
             Without<TankBody>,
@@ -663,24 +665,27 @@ fn board(
     });
     let occupied: std::collections::BTreeSet<_> = zombies
         .iter()
-        .filter_map(|(_, _, _, h, _, _, m)| {
+        .filter_map(|(_, _, _, h, _, _, m, _)| {
             m.filter(|_| h.state() == LifeState::ActorAlive)
                 .map(|m| m.tag)
         })
         .collect();
     let positions: Vec<_> = zombies
         .iter()
-        .filter(|(_, _, _, h, _, _, _)| h.state() == LifeState::ActorAlive)
-        .map(|(e, _, p, _, _, _, _)| (e, p.translation))
+        .filter(|(_, _, _, h, ..)| h.state() == LifeState::ActorAlive)
+        .map(|(e, _, p, ..)| (e, p.translation))
         .collect();
     let mut claimed = occupied;
-    for (entity, mut zombie, mut pose, health, wounds, chase, motion) in &mut zombies {
+    for (entity, mut zombie, mut pose, health, wounds, chase, motion, passenger) in &mut zombies {
         if health.state() != LifeState::ActorAlive {
             zombie.tank_animation = None;
             zombie.tank_chasing = false;
-            commands
-                .entity(entity)
-                .remove::<(TankMotion, TankChase, crate::enemies::EnemyGoal)>();
+            commands.entity(entity).remove::<(
+                TankMotion,
+                TankChase,
+                TankPassenger,
+                crate::enemies::EnemyGoal,
+            )>();
             continue;
         }
         let Some(enemy) = game.content.enemy(&zombie.definition) else {
@@ -729,12 +734,11 @@ fn board(
                 if motion.down {
                     commands
                         .entity(entity)
-                        .remove::<(TankChase, crate::enemies::EnemyGoal)>();
-                } else if let Some(mut chase) = chase {
-                    chase.onboard = true;
-                    chase.previous = *body;
+                        .remove::<(TankChase, TankPassenger, crate::enemies::EnemyGoal)>();
+                } else if chase.is_some() {
                     commands
                         .entity(entity)
+                        .insert(TankPassenger(*body))
                         .remove::<crate::enemies::EnemyGoal>();
                 }
             }
@@ -742,14 +746,15 @@ fn board(
         }
         let distance = pose.translation.distance(body.translation);
         if let Some(mut chase) = chase {
-            if chase.onboard {
-                let local = chase
-                    .previous
+            let down = passenger.is_some();
+            if let Some(mut passenger) = passenger {
+                let local = passenger
+                    .0
                     .compute_affine()
                     .inverse()
                     .transform_point3(pose.translation);
                 pose.translation = body.transform_point(local);
-                chase.previous = *body;
+                passenger.0 = *body;
                 if riders {
                     continue;
                 }
@@ -761,7 +766,6 @@ fn board(
                 continue;
             }
             chase.remaining -= dt;
-            let down = chase.onboard;
             if chase.remaining <= 0. || !valid_tag(&tank, chase.tag, down) {
                 if let Some(index) = (3..source::TAGS.len())
                     .filter(|i| valid_tag(&tank, *i, down) && !claimed.contains(i))
@@ -853,15 +857,58 @@ fn board(
                         .total_cmp(&tag_pose(body, *b).0.distance_squared(pose.translation))
                 })
         {
-            commands.entity(entity).insert(TankChase {
-                tag,
-                remaining: 6.,
-                onboard: false,
-                previous: *body,
-            });
+            commands
+                .entity(entity)
+                .insert(TankChase { tag, remaining: 6. });
         }
     }
 }
+#[test]
+fn tank_passenger_changes_with_the_traversal_collider() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = crate::test_support::fixed_physics_app();
+    let world = app.world_mut();
+    let mut game = crate::test_support::GAME.clone();
+    let enemy = &crate::test_support::ACTORS.enemies[0];
+    game.content.enemies = vec![enemy.clone()];
+    world.insert_resource(game);
+    world.init_resource::<Tank>();
+    world.spawn((TankBody, Transform::IDENTITY));
+    let tag = 3;
+    let actor = world
+        .spawn((
+            crate::enemies::Zombie::new(Vec3::ZERO, enemy.id.clone(), crate::rounds::Gait::Walk),
+            Vitality::ordinary_actor(100, 100).unwrap(),
+            Transform::IDENTITY,
+            Collider::cuboid(0.762, 1.8288, 0.762),
+            TankChase { tag, remaining: 6. },
+        ))
+        .id();
+    for (down, direction) in [(false, "up"), (true, "down")] {
+        let alias = format!("tank_{direction}_{}", source::TAGS[tag].0);
+        let seconds = enemy.traversals[&alias][0].seconds;
+        world.entity_mut(actor).insert((
+            TankMotion {
+                tag,
+                alias,
+                elapsed: 0.,
+                down,
+            },
+            ColliderDisabled,
+        ));
+        world.run_system_once(board).unwrap();
+        assert_eq!(world.get::<TankPassenger>(actor).is_some(), down);
+        assert!(world.get::<ColliderDisabled>(actor).is_some());
+        world.get_mut::<TankMotion>(actor).unwrap().elapsed = seconds;
+        world.run_system_once(board).unwrap();
+        assert!(world.get::<ColliderDisabled>(actor).is_none());
+        assert_eq!(world.get::<TankPassenger>(actor).is_some(), !down);
+        assert_eq!(world.get::<TankChase>(actor).is_some(), !down);
+        assert!(world.get::<crate::maps::OnVehicle>(actor).is_none());
+    }
+}
+
 fn drops(
     mut commands: Commands,
     time: Res<Time<Fixed>>,

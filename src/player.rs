@@ -287,7 +287,7 @@ pub(crate) fn move_player(
     #[cfg(feature = "dev-tools")] mut jumps: MessageWriter<crate::movement::Jump>,
     surfaces: Query<&crate::movement::physics::SurfaceFlags>,
     sensors: crate::environment::SceneSensors,
-    passengers: Query<Entity, With<crate::maps::OnVehicle>>,
+    passengers: crate::movement::platforms::DeckPassengers,
 ) {
     use crate::movement::Stance;
     let prone_edge = std::mem::take(&mut input.prone);
@@ -429,11 +429,7 @@ pub(crate) fn move_player(
     } else {
         tuning.step_height.max(terrain.step_up)
     };
-    let deck_solids = (platform.entity.is_some() && !passengers.is_empty()).then(|| {
-        let mut solids = filter.clone();
-        solids.excluded_entities.extend(&passengers);
-        solids
-    });
+    let deck_solids = platform.deck_solids(&filter, &passengers);
     let floor_filter = deck_solids.as_ref().unwrap_or(&filter);
     // A level player box rides on its uphill corner. As a deck levels out,
     // follow that same surface down even when there is no walking input.
