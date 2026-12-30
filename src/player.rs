@@ -323,12 +323,18 @@ pub(crate) fn move_player(
     else {
         return;
     };
+    let weapon = inventory.definition(&definition.content.weapons);
     if inventory.dual_wielding() {
         let trigger = controls.state(crate::input::Action::Aim);
         actions.secondary_fire = trigger.pressed;
         actions.secondary_fire_held = trigger.held || trigger.pressed;
         actions.ads = false;
+    } else if weapon.is_some_and(|weapon| !weapon.mechanics.ads_enabled) {
+        // Holding aim on a staff must not lock the motor into ADS movement.
+        actions.ads = false;
+        controls.clear_toggle(crate::input::Action::Aim);
     }
+    let aiming = actions.ads;
     if drinking.is_some() || reserved.contains(entity) {
         *actions = TickActions::default();
     }
@@ -380,7 +386,7 @@ pub(crate) fn move_player(
             requested = mobility.stance.toggle_prone();
             launch_dive = input.sprint
                 && input.movement.y > 0.1
-                && !input.ads
+                && !aiming
                 && mobility.can_dive(&player, &sprint, m)
                 && inventory.action.ready_or_reloading()
                 && !lethal.busy()
@@ -571,7 +577,7 @@ pub(crate) fn move_player(
         && !player.crouched
         && !mobility.busy()
         && drinking.is_none()
-        && !input.ads
+        && !aiming
         && inventory.ads < 0.05
         && inventory.action.ready_or_reloading()
         && !matches!(
@@ -596,7 +602,6 @@ pub(crate) fn move_player(
         controls.clear_toggle(crate::input::Action::Sprint);
         input.sprint = false;
     }
-    let weapon = inventory.definition(&definition.content.weapons);
     let weapon_sprint_scale = weapon.map_or(1., |weapon| weapon.mechanics.sprint_duration_scale);
     sprint.update(
         dt,
@@ -664,7 +669,7 @@ pub(crate) fn move_player(
             speed,
             speed_scale,
             sprinting: sprint.sprinting,
-            ads: input.ads || inventory.ads > 0.,
+            ads: aiming || inventory.ads > 0.,
             downed,
             launch_dive,
             jump_started,
@@ -902,15 +907,14 @@ pub fn slide_character(
     .slide
 }
 
-#[test]
-fn origins_walk_jump_and_landing_use_fixed_step_gravity() {
+#[cfg(test)]
+fn movement_test_app() -> (App, Entity) {
     use bevy::ecs::system::RunSystemOnce;
     use std::time::Duration;
 
     let mut game = crate::test_support::GAME.clone();
     game.content.weapons = vec![crate::test_support::weapon("weapon.frag_grenade_zm").clone()];
-    let tuning = game.tuning.clone();
-    game.spawn = [0., tuning.physics.skin_width, 0.];
+    game.spawn = [0., game.tuning.physics.skin_width, 0.];
     game.yaw = 0.;
     let mut app = crate::test_support::physics_app();
     app.register_required_components::<Player, crate::movement::platforms::PlatformSupport>()
@@ -941,6 +945,59 @@ fn origins_walk_jump_and_landing_use_fixed_step_gravity() {
         .single(app.world())
         .unwrap();
     app.world_mut().resource_mut::<GameInput>().movement = Vec2::Y;
+    (app, id)
+}
+
+#[test]
+fn holding_aim_only_prevents_sprinting_with_an_aimable_weapon() {
+    use crate::{movement::SprintState, weapons::WeaponInventory};
+
+    for (name, aimable) in [
+        ("weapon.staff_fire_upgraded_zm", false),
+        ("weapon.c96_zm", true),
+    ] {
+        let (mut app, id) = movement_test_app();
+        let weapon = crate::test_support::weapon(name);
+        assert_eq!(weapon.mechanics.ads_enabled, aimable);
+        let world = app.world_mut();
+        world
+            .resource_mut::<GameDefinition>()
+            .content
+            .weapons
+            .push(weapon.clone());
+        world
+            .get_mut::<WeaponInventory>(id)
+            .unwrap()
+            .grant(weapon)
+            .unwrap();
+        for _ in 0..25 {
+            let mut input = app.world_mut().resource_mut::<GameInput>();
+            input.ads = true;
+            input.sprint = true;
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<SprintState>(id).unwrap().sprinting,
+            !aimable
+        );
+        assert_eq!(app.world().resource::<TickActions>().ads, aimable);
+        app.world_mut().resource_mut::<GameInput>().prone = true;
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<crate::movement::Mobility>(id)
+                .unwrap()
+                .dive
+                .is_some(),
+            !aimable
+        );
+    }
+}
+
+#[test]
+fn origins_walk_jump_and_landing_use_fixed_step_gravity() {
+    let (mut app, id) = movement_test_app();
+    let tuning = app.world().resource::<GameDefinition>().tuning.clone();
     for _ in 0..60 {
         app.update();
     }
