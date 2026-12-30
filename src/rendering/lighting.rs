@@ -30,17 +30,33 @@ pub(crate) struct StaticLighting {
 }
 
 impl LightingCoefficients {
+    fn weighted(&self, index: u16, weight: f32) -> [Vec3; 9] {
+        let packed = &self.coefficients[usize::from(index)];
+        std::array::from_fn(|i| {
+            Vec3::new(
+                decode(packed[i * 3]),
+                decode(packed[i * 3 + 1]),
+                decode(packed[i * 3 + 2]),
+            ) * weight
+        })
+    }
+
+    // Forward-rendered equipment has no atlas slot. Keep the three channels
+    // of each spherical harmonic so normal maps can pick up colored bounce.
+    pub(crate) fn harmonics(&self, samples: &[(u16, f32)]) -> [Vec3; 9] {
+        let mut rgb = [Vec3::ZERO; 9];
+        for &(index, weight) in samples {
+            for (sum, value) in rgb.iter_mut().zip(self.weighted(index, weight)) {
+                *sum += value;
+            }
+        }
+        rgb
+    }
+
     pub(crate) fn particle_ambient(&self, samples: &[(u16, f32)]) -> Vec3 {
         let mut directions = [Vec3::ZERO; 56];
         for &(index, weight) in samples {
-            let packed = &self.coefficients[usize::from(index)];
-            let coefficients = std::array::from_fn(|i| {
-                Vec3::new(
-                    decode(packed[i * 3]),
-                    decode(packed[i * 3 + 1]),
-                    decode(packed[i * 3 + 2]),
-                ) * weight
-            });
+            let coefficients = self.weighted(index, weight);
             for (rgb, &(_, direction)) in directions.iter_mut().zip(LIGHTING_DIRECTIONS.iter()) {
                 *rgb += evaluate(&coefficients, direction);
             }
@@ -76,14 +92,7 @@ impl LightingCoefficients {
         let mut decoded = [[Vec3::ZERO; 9]; 8];
         for (output, &(index, weight)) in decoded.iter_mut().zip(samples) {
             assert!(weight.is_finite() && weight >= 0.);
-            let packed = &self.coefficients[usize::from(index)];
-            *output = std::array::from_fn(|i| {
-                Vec3::new(
-                    decode(packed[i * 3]),
-                    decode(packed[i * 3 + 1]),
-                    decode(packed[i * 3 + 2]),
-                ) * weight
-            });
+            *output = self.weighted(index, weight);
         }
         let mut coefficients = decoded[0];
         for record in &decoded[1..samples.len()] {

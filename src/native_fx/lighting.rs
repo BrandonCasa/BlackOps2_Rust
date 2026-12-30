@@ -20,11 +20,23 @@ impl Source {
         let ambient = grid
             .coefficients
             .particle_ambient(&sample.coefficients[..sample.count]);
-        let direct = match sample.primary_light {
-            0 => Vec3::ZERO,
-            index if index == 255 || u32::from(index) == self.sun_index => {
-                weather.map_or(self.sun, |weather| weather.sun_diffuse().truncate())
-            }
+        let sun = weather.map_or(self.sun, |weather| weather.sun_diffuse().truncate());
+        let (_, direct) = self.direct(origin, sample.primary_light, Vec3::Z, sun);
+        ambient + direct * sample.visibility
+    }
+
+    /// Return a native-space direction toward the light and the unshadowed
+    /// irradiance at the sample point. Grid visibility is applied by the caller.
+    pub(crate) fn direct(
+        &self,
+        origin: Vec3,
+        primary: u8,
+        sun_direction: Vec3,
+        sun: Vec3,
+    ) -> (Vec3, Vec3) {
+        match primary {
+            0 => (Vec3::Z, Vec3::ZERO),
+            index if index == 255 || u32::from(index) == self.sun_index => (sun_direction, sun),
             index => {
                 let light = &self.primary[usize::from(index)];
                 let delta = light.origin - origin;
@@ -39,10 +51,12 @@ impl Source {
                         / (light.cos_half_fov_inner - light.cos_half_fov_outer))
                         .clamp(0., 1.);
                 }
-                light.diffuse_color.truncate() * attenuation
+                (
+                    delta.try_normalize().unwrap_or(Vec3::Z),
+                    light.diffuse_color.truncate() * attenuation,
+                )
             }
-        };
-        ambient + direct * sample.visibility
+        }
     }
 }
 
