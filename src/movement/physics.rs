@@ -306,9 +306,9 @@ pub fn move_and_slide(
     );
     let unstepped_height = result.position.y;
     let travel = velocity.xz() * delta.as_secs_f32();
-    let actual = result.position.xz() - start.xz();
     if motor.grounded && travel.length_squared() > 0.000001 {
-        if actual.dot(travel) + 0.000001 < travel.length_squared() {
+        let progress = (result.position.xz() - start.xz()).dot(travel) + 0.000001;
+        if progress < travel.length_squared() {
             let up = slide.move_and_slide(
                 motor.collider,
                 start,
@@ -331,19 +331,19 @@ pub fn move_and_slide(
                     filter,
                     |_| MoveAndSlideHitResponse::Accept,
                 );
-                if let Some(hit) = query.cast_shape(
-                    motor.collider,
-                    stepped.position,
-                    Quat::IDENTITY,
-                    Dir3::NEG_Y,
-                    &ShapeCastConfig::from_max_distance(rise + tuning.ground_probe),
-                    filter,
-                ) && let Some((normal, height)) =
-                    walkable_surface(slide, hit.entity, hit.point1, hit.normal1, filter, tuning)
+                if (stepped.position.xz() - start.xz()).dot(travel) > progress
+                    && let Some(hit) = query.cast_shape(
+                        motor.collider,
+                        stepped.position,
+                        Quat::IDENTITY,
+                        Dir3::NEG_Y,
+                        &ShapeCastConfig::from_max_distance(rise + tuning.ground_probe),
+                        filter,
+                    )
+                    && let Some((normal, height)) =
+                        walkable_surface(slide, hit.entity, hit.point1, hit.normal1, filter, tuning)
                     && height - motor.collider.aabb(start, Quat::IDENTITY, 0.).min.y
                         <= motor.step_height + config.skin_width
-                    && (stepped.position.xz() - start.xz()).dot(travel)
-                        > actual.dot(travel) + 0.000001
                 {
                     stepped.position.y -= (hit.distance - config.skin_width).max(0.);
                     stepped.projected_velocity =
@@ -371,4 +371,61 @@ pub fn move_and_slide(
         step_adjustment: result.position.y - unstepped_height,
         slide: result,
     }
+}
+
+#[test]
+fn blocked_steps_still_snap_to_ground_and_short_steps_climb() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = crate::test_support::fixed_physics_app();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(8., 1., 8.),
+        Transform::from_xyz(0., -0.5, 0.),
+    ));
+    for (z, height) in [(-1., 3.), (1., 0.25)] {
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(2., height, 1.),
+            Transform::from_xyz(1.5, height * 0.5, z),
+        ));
+    }
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(|slide: MoveAndSlide| {
+            let shape = crate::player::player_bounds(0.3, 1.8);
+            let tuning = PhysicsTuning::default();
+            let advance = |z| {
+                move_and_slide(
+                    &slide,
+                    &slide.spatial_query,
+                    crate::player::MotionShape {
+                        collider: &shape,
+                        radius: 0.3,
+                        step_height: 0.45,
+                        grounded: true,
+                    },
+                    Vec3::new(0., 0.98, z),
+                    Vec3::X * 4.,
+                    std::time::Duration::from_millis(200),
+                    &crate::environment::player_solids([]),
+                    None,
+                    &tuning,
+                )
+                .slide
+                .position
+            };
+            let floor = 0.9 + tuning.skin_width;
+            let wall = advance(-1.);
+            assert!(
+                (0.18..0.21).contains(&wall.x) && (wall.y - floor).abs() < 0.01,
+                "{wall}"
+            );
+            let step = advance(1.);
+            assert!(
+                step.abs_diff_eq(Vec3::new(0.8, floor + 0.25, 1.), 0.01),
+                "{step}"
+            );
+        })
+        .unwrap();
 }

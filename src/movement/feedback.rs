@@ -358,18 +358,55 @@ impl MotionFeedback {
             self.idle_factor = 1.;
             return;
         };
-        if scoped > 0. {
+        if scoped >= 1. {
+            // The overlay hides the viewmodel. A turn made before aiming
+            // must not reappear when the weapon comes back into view.
+            self.sway = Vec2::ZERO;
+            self.sway_position = Vec2::ZERO;
             return;
         }
         let sway: [f32; 6] = std::array::from_fn(|i| weapon.sway[i].lerp(weapon.ads_sway[i], ads));
-        let delta = ((look - previous).map(wrap) / (dt * 60.))
-            .clamp(Vec2::splat(-sway[0]), Vec2::splat(sway[0]));
+        let delta = if scoped > 0. {
+            Vec2::ZERO
+        } else {
+            ((look - previous).map(wrap) / (dt * 60.))
+                .clamp(Vec2::splat(-sway[0]), Vec2::splat(sway[0]))
+        };
         let blend = (sway[1] * dt).min(1.);
         self.sway = self.sway.lerp(delta * Vec2::new(sway[2], sway[3]), blend);
         self.sway_position = self
             .sway_position
             .lerp(delta * Vec2::new(sway[5], sway[4]), blend);
     }
+}
+
+#[test]
+fn a_scope_clears_old_sway_without_replaying_turns_made_behind_the_overlay() {
+    let sway = [5., 30., 1., 1., 1., 1.];
+    let weapon = WeaponViewMotion {
+        sway,
+        ads_sway: sway,
+        ..default()
+    };
+    let mut player = crate::test_support::standing_player(1.8, 1.62);
+    let mut motion = MotionFeedback::default();
+    let dt = 1. / 60.;
+    motion.update_sway(&player, &weapon, 0., 0., dt);
+    player.yaw = 0.5;
+    motion.update_sway(&player, &weapon, 0., 0., dt);
+    let hip = motion.sway;
+    assert_ne!(hip, Vec2::ZERO);
+    assert_ne!(motion.sway_position, Vec2::ZERO);
+    motion.update_sway(&player, &weapon, 0.5, 0.5, dt);
+    assert!(motion.sway.length_squared() < hip.length_squared());
+    player.yaw = 1.;
+    motion.update_sway(&player, &weapon, 1., 1., dt);
+    motion.update_sway(&player, &weapon, 0., 0., dt);
+    assert_eq!(motion.sway, Vec2::ZERO);
+    assert_eq!(motion.sway_position, Vec2::ZERO);
+    player.yaw = 1.5;
+    motion.update_sway(&player, &weapon, 1., 0., dt);
+    assert_ne!(motion.sway, Vec2::ZERO);
 }
 
 fn damage_curve(age: f32) -> f32 {

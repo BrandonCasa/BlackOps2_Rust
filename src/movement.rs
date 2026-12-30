@@ -6,7 +6,14 @@ mod feedback;
 pub mod physics;
 pub mod platforms;
 // Rounding over eight seconds of 60 Hz steps stays below 0.1 ms.
-const SPRINT_EPSILON: f32 = 0.0001;
+const TIMER_EPSILON: f32 = 0.0001;
+
+fn tick_down(seconds: &mut f32, dt: f32) {
+    *seconds -= dt;
+    if *seconds < TIMER_EPSILON {
+        *seconds = 0.;
+    }
+}
 
 #[test]
 fn sprint_ends_on_budget_and_respects_the_strict_restart_minimum() {
@@ -39,7 +46,7 @@ fn sprint_ends_on_budget_and_respects_the_strict_restart_minimum() {
         step(&mut sprint, true);
     }
     step(&mut sprint, false);
-    assert!((sprint.remaining - 1.).abs() < SPRINT_EPSILON);
+    assert!((sprint.remaining - 1.).abs() < TIMER_EPSILON);
     step(&mut sprint, true);
     assert!(!sprint.sprinting);
     step(&mut sprint, true);
@@ -103,13 +110,10 @@ impl SprintState {
                 > if was_sprinting {
                     0.
                 } else {
-                    minimum + SPRINT_EPSILON
+                    minimum + TIMER_EPSILON
                 };
         if self.sprinting {
-            self.remaining -= dt;
-            if self.remaining < SPRINT_EPSILON {
-                self.remaining = 0.;
-            }
+            tick_down(&mut self.remaining, dt);
             self.active_seconds += dt;
             self.recovery_age = 0.;
             self.exhausted |= self.remaining == 0.;
@@ -226,9 +230,9 @@ pub struct Mobility {
 }
 impl Mobility {
     pub(crate) fn recover(&mut self, dt: f32, velocity: &mut Vec3, tuning: &MobilityTuning) {
-        self.recovery = (self.recovery - dt).max(0.);
-        self.jump_recovery = (self.jump_recovery - dt).max(0.);
-        self.landing_recovery = (self.landing_recovery - dt).max(0.);
+        tick_down(&mut self.recovery, dt);
+        tick_down(&mut self.jump_recovery, dt);
+        tick_down(&mut self.landing_recovery, dt);
         if let Some(age) = &mut self.since_dive {
             *age += dt;
         }
@@ -237,8 +241,8 @@ impl Mobility {
         let Some(remaining) = &mut dive.slide_remaining else {
             return;
         };
-        *remaining -= dt;
-        if *remaining <= 0. || velocity.length_squared() < tuning.dive_minimum_speed.powi(2) {
+        tick_down(remaining, dt);
+        if *remaining == 0. || velocity.length_squared() < tuning.dive_minimum_speed.powi(2) {
             self.dive = None;
             self.recovery = tuning.dive_recovery;
             self.since_dive = Some(0.);
@@ -309,6 +313,30 @@ impl Mobility {
         self.dive.is_some() || self.recovery > 0.
     }
 }
+
+#[test]
+fn recovery_ends_on_the_first_tick_that_covers_its_duration() {
+    let tuning = MobilityTuning::default();
+    let mut velocity = Vec3::X;
+    let mut motion = Mobility {
+        recovery: tuning.dive_recovery,
+        jump_recovery: tuning.jump_recovery,
+        landing_recovery: physics::landing_response(6., 50, false).1,
+        ..default()
+    };
+    for tick in 1..=120 {
+        motion.recover(1. / 60., &mut velocity, &tuning);
+        assert_eq!(motion.busy(), tick < 6);
+        assert_eq!(motion.jump_recovery > 0., tick < 30);
+        assert_eq!(motion.landing_recovery > 0., tick < 120);
+    }
+    motion.landing_recovery = physics::landing_response(4., 1, false).1;
+    for tick in 1..=33 {
+        motion.recover(1. / 60., &mut velocity, &tuning);
+        assert_eq!(motion.landing_recovery > 0., tick < 33);
+    }
+}
+
 #[cfg(feature = "dev-tools")]
 #[derive(Message)]
 pub(crate) struct Jump {
