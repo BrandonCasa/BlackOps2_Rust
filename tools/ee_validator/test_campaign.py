@@ -1,6 +1,10 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from campaign import VISITS, verify
+from campaign import VISITS, main, verify
 
 
 class Campaign(unittest.TestCase):
@@ -33,6 +37,34 @@ class Campaign(unittest.TestCase):
                        dict(towers=["richtofen", "maxis", None])):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify(VISITS[1], "maxis", self.result, self.save | change)
+
+    def test_failed_save_copy_records_the_visit_and_stops_before_launch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve() / "campaign"
+            first_save = json.dumps(dict(card="tranzit", tables=[True, False, False],
+                                         swipes=[False] * 3, towers=["maxis", None, None])).encode()
+
+            def first_visit(command, **kwargs):
+                report = Path(command[command.index("--report") + 1])
+                profile = Path(command[command.index("--profile") + 1])
+                self.assertEqual(profile, root / "01-tranzit.json")
+                self.assertFalse(profile.exists())
+                report.mkdir()
+                (report / "summary.json").write_text(json.dumps(self.result | dict(map="tranzit")), encoding="utf-8")
+                profile.write_bytes(first_save)
+
+            with patch("sys.argv", ["campaign.py", "--side", "maxis", "--windowed", "--report", str(root)]), \
+                    patch("campaign.subprocess.run", side_effect=first_visit) as launch, \
+                    patch("campaign.shutil.copyfile", side_effect=PermissionError("save copy denied")), \
+                    patch("sys.stderr"):
+                self.assertEqual(main(), 1)
+            launch.assert_called_once()
+            summary = json.loads((root / "campaign.json").read_bytes())
+            self.assertEqual(summary["status"], "failed")
+            self.assertEqual(summary["visit"], "02-dierise")
+            self.assertIn("save copy denied", summary["error"])
+            self.assertEqual([visit["map"] for visit in summary["visits"]], ["tranzit"])
+            self.assertEqual((root / "01-tranzit.json").read_bytes(), first_save)
 
     def test_final_reset_requires_a_real_reward(self):
         stage = self.result["increments"]["foundation"]

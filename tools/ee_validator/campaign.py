@@ -75,9 +75,6 @@ def main():
         label = f"{index:02d}-{level}"
         report = root / label
         profile = root / f"{label}.json"
-        if previous:
-            # The next visit starts with the exact bytes written by the last game.
-            shutil.copyfile(previous, profile)
         command = [sys.executable, "-u", str(Path(__file__).with_name("run.py").resolve()),
                    "--map", level, "--side", args.side, "--until", until, "--quit",
                    "--port", str(args.port), "--speed", str(args.speed),
@@ -90,6 +87,9 @@ def main():
         if args.renderer:
             command.extend(["--renderer", args.renderer])
         try:
+            if previous:
+                # The next visit starts with the exact bytes written by the last game.
+                shutil.copyfile(previous, profile)
             subprocess.run(command, cwd=REPO, check=True)
             summary = json.loads((report / "summary.json").read_bytes())
             outcome = verify(visit, args.side, summary, json.loads(profile.read_bytes()))
@@ -99,7 +99,7 @@ def main():
                 results["status"] = "passed"
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
             results.update(status="failed", visit=label, error=str(error))
-            print(f"{label} failed. See {report}. {error}", file=sys.stderr)
+            print(f"{label} failed. See {root / 'campaign.json'}. {error}", file=sys.stderr)
             return 1
         finally:
             (root / "campaign.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
