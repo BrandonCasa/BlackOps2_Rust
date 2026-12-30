@@ -302,6 +302,8 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
 
 #[test]
 fn survival_aim_button_fires_the_left_pistol_without_spending_right_ammo() {
+    use crate::weapons::WeaponSignal;
+
     let game = crate::test_support::armed_game();
     let gun = crate::test_support::weapon("weapon.fivesevendw_zm");
     let mut world = World::new();
@@ -318,6 +320,8 @@ fn survival_aim_button_fires_the_left_pistol_without_spending_right_ammo() {
     let held = inventory.active().unwrap();
     assert_eq!(held.left_magazine, Some(gun.magazine - 1));
     assert_eq!(held.magazine, gun.magazine);
+    assert_eq!(inventory.hand_signal(true), WeaponSignal::Fire);
+    assert_eq!(inventory.hand_signal(false), WeaponSignal::Idle);
     assert_eq!(inventory.ads, 0.);
 }
 
