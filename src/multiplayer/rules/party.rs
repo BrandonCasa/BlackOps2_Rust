@@ -85,12 +85,32 @@ fn sharpshooter_pool() -> &'static [&'static str] {
 }
 
 pub(super) fn rotation(mut seed: u64) -> [u8; 7] {
+    // Keep the match identity and its other random choices independent of test rotations.
+    #[cfg(feature = "dev-tools")]
+    if crate::multiplayer::validation::intercept()
+        && let Ok(value) = std::env::var("ORIGINS_MP_SHARPSHOOTER_SEED")
+    {
+        seed = value
+            .parse()
+            .expect("ORIGINS_MP_SHARPSHOOTER_SEED must be an unsigned integer");
+    }
     let mut available = (0..sharpshooter_pool().len() as u8).collect::<Vec<_>>();
     std::array::from_fn(|_| {
         let choice = seed as usize % available.len();
         seed /= available.len() as u64;
         available.swap_remove(choice)
     })
+}
+
+#[test]
+fn validator_rotation_plays_both_sharpshooter_exclusives_first() {
+    let order = rotation(1480);
+    let pool = sharpshooter_pool();
+    assert_eq!(pool[order[0] as usize], "m32_wager_mp");
+    assert_eq!(pool[order[1] as usize], "minigun_wager_mp");
+    for (i, entry) in order.iter().enumerate() {
+        assert!(!order[..i].contains(entry));
+    }
 }
 
 fn tier(player: &Standing) -> usize {

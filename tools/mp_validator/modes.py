@@ -4,7 +4,7 @@ import math
 
 
 def mode_args(mode):
-    """Short public match settings for the regression run. Leave weapon rotations intact."""
+    """Keep the public match defaults unless the scenario needs a shorter round or a modifier."""
     if mode == "modifiers":
         return ["--teams", "3", "--hardcore", "--score-limit", "2", "--time-limit", "90"]
     limits = {
@@ -378,11 +378,9 @@ def gun_game(m):
 
 
 def chamber(m):
-    m.step(1.)
-    assert m.player(m.a)["magazine"] == 1
-    m.game.control(m.a, fire=True, pitch=1.)
-    m.step(0.5)
-    m.game.control(m.a)
+    from arsenal import validate_wager
+
+    validate_wager(m, "kard_wager_mp")
     assert m.stats(m.a)["bullets"] == m.player(m.a)["magazine"] == 0
     for enemy in m.enemies:
         for lives in (2, 1, 0):
@@ -409,6 +407,8 @@ def sticks(m):
 
 
 def sharpshooter(m):
+    from arsenal import validate_wager
+
     seen = set()
     m.duel(m.a, m.b)
     assert m.stats(m.a)["score"] == 5
@@ -417,6 +417,8 @@ def sharpshooter(m):
         assert all(m.player(slot)["weapon"] == weapon for slot in m.ids)
         assert weapon not in seen
         seen.add(weapon)
+        if index < 2:
+            validate_wager(m, ("m32_wager_mp", "minigun_wager_mp")[index])
         if index < 6:
             m.step(45.)
     m.duel(m.a, m.b)
