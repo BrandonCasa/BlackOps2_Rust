@@ -6,8 +6,11 @@ import json
 import math
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+GAMEPLAY_SPEEDS = range(1, 51)
 
 
 class ValidationFailure(RuntimeError):
@@ -16,7 +19,8 @@ class ValidationFailure(RuntimeError):
 
 def check_receipt(receipt, request):
     actual = receipt.get("request") if isinstance(receipt, dict) else None
-    if not isinstance(actual, dict) or any(actual.get(k) != request[k] for k in ("session", "id")):
+    if not isinstance(actual, dict) or any(type(actual.get(k)) is not int or actual[k] != request[k]
+                                           for k in ("session", "id")):
         raise ValidationFailure(f"Unexpected receipt for command {request['id']}")
     if receipt.get("phase") not in ("accepted", "executed", "rejected", "failed", "cancelled"):
         raise ValidationFailure(f"Invalid phase for command {request['id']}")
@@ -37,17 +41,24 @@ class Client:
     def rpc(self, method: str, params=None, timeout=5):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
         request = urllib.request.Request(self.url, body, {"Content-Type": "application/json"})
-        # A dropped read must not end an otherwise healthy long campaign.
-        # Retry the read only. Commands have their own same-ID retries below.
-        reads = 2 if method in ("origins/validator/state", "origins/validator/receipt") else 1
-        for attempt in range(reads):
+        # A busy frame can outlast two read timeouts. Only retry observations
+        # here. Commands have their own same-ID retries in send().
+        read = method in ("origins/validator/state", "origins/validator/receipt")
+        attempts = 3 if read else 1
+        for attempt in range(1, attempts + 1):
             try:
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     result = json.load(response)
                 break
+            except (TimeoutError, urllib.error.URLError) as error:
+                # urllib wraps connect timeouts but body reads can raise directly.
+                if isinstance(error, urllib.error.URLError) and not isinstance(error.reason, TimeoutError):
+                    raise
+                if attempt == attempts:
+                    raise TimeoutError(f"Timed out reading {method} ({timeout}s per request)") from error
             except (http.client.IncompleteRead, json.JSONDecodeError, UnicodeDecodeError,
                     ConnectionResetError, ConnectionAbortedError) as error:
-                if attempt + 1 == reads:
+                if not read or attempt >= 2:
                     raise OSError(f"Incomplete validator response to {method}: {error}") from error
         if not isinstance(result, dict) or result.get("id") != 1:
             raise ValidationFailure(f"Unexpected validator reply to {method}")
@@ -62,10 +73,11 @@ class Client:
         pid = state.get("process_id") if isinstance(state, dict) else None
         if type(pid) is not int or pid <= 0:
             raise ValidationFailure("Missing or invalid game process ID")
-        if self.process_id is None:
-            self.process_id = pid
-        elif self.process_id != pid:
+        if self.process_id is not None and self.process_id != pid:
             raise ValidationFailure("The BRP endpoint now belongs to a different game process")
+        if type(state.get("session")) is not int or state["session"] < 0:
+            raise ValidationFailure("Missing or invalid game session")
+        self.process_id = pid
         return state
 
     def receipt(self, command, *, session=None):
@@ -138,6 +150,8 @@ class Client:
         if wait:
             def complete(state):
                 nonlocal receipt
+                if action["op"] != "start" and state["session"] != request["session"]:
+                    raise ValidationFailure(f"Game session changed while waiting for command {request['id']}")
                 receipt = self.receipt(request["id"], session=request["session"])
                 if allow_rejection and receipt["phase"] == "rejected":
                     return True

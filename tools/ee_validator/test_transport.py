@@ -2,9 +2,14 @@ import http.client
 import io
 import json
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 from client import Client, ValidationFailure
+
+
+def reply(result):
+    return io.BytesIO(json.dumps({"id": 1, "result": result}).encode())
 
 
 class Transport(unittest.TestCase):
@@ -15,9 +20,6 @@ class Transport(unittest.TestCase):
         command = {"session": 0, "id": 42}
         state = {"process_id": 123, "session": 0,
                  "control": {"failure": None, "aborted": False, "simulation_seconds": 0}}
-
-        def reply(result):
-            return io.BytesIO(json.dumps({"id": 1, "result": result}).encode())
 
         with patch("client.urllib.request.urlopen", side_effect=[
             reply({"phase": "accepted", "request": command}),
@@ -31,6 +33,88 @@ class Transport(unittest.TestCase):
                          ["command", "state", "state", "receipt", "receipt"])
         self.assertEqual(calls[0]["params"]["process_id"], 123)
         self.assertEqual(calls[-1]["params"], command)
+
+    def test_slow_capture_recovers_from_two_timeouts_without_resending_the_capture(self):
+        class SlowBody(io.BytesIO):
+            def read(self):
+                raise TimeoutError("timed out")
+
+        client = Client()
+        client.process_id, client.session, client.next_id = 123, 1, 42
+        command = {"session": 1, "id": 42}
+        state = {"process_id": 123, "session": 1,
+                 "control": {"failure": None, "aborted": False, "simulation_seconds": 291}}
+        with patch("client.urllib.request.urlopen", side_effect=[
+            reply({"phase": "accepted", "request": command}),
+            SlowBody(), urllib.error.URLError(TimeoutError()), reply(state),
+            TimeoutError(), reply({"phase": "executed", "request": command, "after": {"width": 1920}}),
+        ]) as send:
+            receipt = client.send({"op": "capture", "name": "high_maintenance_symbols"})
+        calls = [json.loads(call.args[0].data) for call in send.call_args_list]
+        self.assertEqual([call["method"].split("/")[-1] for call in calls],
+                         ["command", "state", "state", "state", "receipt", "receipt"])
+        self.assertEqual(calls[-1]["params"], command)
+        self.assertEqual(calls[-2], calls[-1])
+        self.assertEqual(receipt["after"]["width"], 1920)
+        self.assertEqual(client.next_id, 43)
+
+    def test_repeated_timeouts_are_bounded_and_identify_the_method(self):
+        for method, attempts in (("state", 3), ("receipt", 3), ("command", 1),
+                                 ("input_batch", 1), ("heartbeat", 1)):
+            method = f"origins/validator/{method}"
+            with self.subTest(method=method), patch("client.urllib.request.urlopen", side_effect=TimeoutError()) as send:
+                with self.assertRaisesRegex(TimeoutError, method):
+                    Client().rpc(method, timeout=2)
+                self.assertEqual(send.call_count, attempts)
+                self.assertTrue(all(call.kwargs["timeout"] == 2 for call in send.call_args_list))
+        with patch("client.urllib.request.urlopen", side_effect=urllib.error.URLError(ConnectionRefusedError())) as send:
+            with self.assertRaises(urllib.error.URLError):
+                Client().state()
+            send.assert_called_once()
+
+    def test_timed_out_reads_still_check_process_and_original_session(self):
+        for pid, session, error in ((456, 1, "different game process"), (123, 2, "session changed"),
+                                    (123, True, "invalid game session")):
+            client = Client()
+            client.process_id, client.session, client.next_id = 123, 1, 42
+            state = {"process_id": pid, "session": session,
+                     "control": {"failure": None, "aborted": False, "simulation_seconds": 291}}
+            with self.subTest(pid=pid, session=session), patch("client.urllib.request.urlopen", side_effect=[
+                reply({"phase": "accepted", "request": {"session": 1, "id": 42}}),
+                TimeoutError(), reply(state),
+            ]) as send, self.assertRaisesRegex(ValidationFailure, error):
+                client.input()
+            self.assertEqual(send.call_count, 3)
+            self.assertEqual((client.process_id, client.session, client.next_id), (123, 1, 43))
+        for session, command in ((2, 42), (1, 43), (True, 42)):
+            with self.subTest(session=session, command=command), patch("client.urllib.request.urlopen", side_effect=[
+                TimeoutError(), reply({"phase": "executed", "request": {"session": session, "id": command}}),
+            ]), self.assertRaisesRegex(ValidationFailure, "Unexpected receipt"):
+                Client().receipt(42, session=1)
+
+    def test_start_receipt_remains_in_the_requesting_session_after_a_timeout(self):
+        client = Client()
+        client.process_id, client.session, client.next_id = 123, 1, 42
+        command = {"session": 1, "id": 42}
+        state = {"process_id": 123, "session": 2, "control": {"failure": None, "aborted": False}}
+        with patch("client.urllib.request.urlopen", side_effect=[
+            reply({"phase": "accepted", "request": command}), TimeoutError(), reply(state),
+            reply({"phase": "executed", "request": command, "resulting_session": 2}),
+        ]) as send:
+            receipt = client.send({"op": "start"})
+        self.assertEqual(receipt["resulting_session"], 2)
+        self.assertEqual(json.loads(send.call_args.args[0].data)["params"], command)
+
+    def test_ambiguous_mutation_timeout_reuses_one_id_and_stops(self):
+        client = Client()
+        client.process_id, client.session, client.next_id = 123, 1, 42
+        with patch("client.urllib.request.urlopen", side_effect=TimeoutError()) as send:
+            with self.assertRaisesRegex(TimeoutError, "origins/validator/command"):
+                client.send({"op": "input", "ticks": 1, "held": ["fire"]})
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(len({call.args[0].data for call in send.call_args_list}), 1)
+        self.assertEqual(json.loads(send.call_args.args[0].data)["params"]["id"], 42)
+        self.assertEqual(client.next_id, 43)
 
     def test_incomplete_reads_stop_after_one_retry_and_recheck_ownership(self):
         client = Client()
