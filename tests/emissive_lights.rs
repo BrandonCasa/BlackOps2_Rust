@@ -63,6 +63,20 @@ fn direct_lighting_replaces_only_the_sampled_visible_emitter() {
         @group(0) @binding(20) var<storage, read_write> measured: array<vec4f>;
         @compute @workgroup_size(1) fn check_emitters(@builtin(global_invocation_id) thread: vec3u) {
             let i = thread.x;
+            if i >= 16u {
+                // The same triangle covers the center of the disk from
+                // afar and its entire extent when viewed from up close.
+                let count = array(5u,9u,17u)[i - 16u];
+                let n = vec3f(0.,0.,1.);
+                let near = vec3f(-8.,0.,0.96);
+                let far = vec3f(-8.,0.,0.);
+                let light = lamps_at(far,n,1u).first;
+                measured[i] = vec4f(disk_visibility(far,light,count),
+                    disk_visibility(near,lamps_at(near,n,1u).first,count),
+                    disk_visibility(vec3f(0),lamps_at(vec3f(0),n,1u).first,count),
+                    f32(unblocked(far,light,vec2f(0))));
+                return;
+            }
             if i >= 8u {
                 // Run the full-resolution gather without history or authored
                 // light. Each one-thread workgroup owns a fresh 7x7 tile.
@@ -233,8 +247,15 @@ fn direct_lighting_replaces_only_the_sampled_visible_emitter() {
             .collect::<Vec<_>>(),
         BufferUsages::STORAGE,
     );
-    let result = buffer(&[0; 256], BufferUsages::STORAGE | BufferUsages::COPY_SRC);
-    let readback = buffer(&[0; 256], BufferUsages::MAP_READ | BufferUsages::COPY_DST);
+    const CASES: usize = 19;
+    let result = buffer(
+        &[0; CASES * 16],
+        BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+    );
+    let readback = buffer(
+        &[0; CASES * 16],
+        BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+    );
     let entries = [
         (0, scene.as_binding()),
         (1, uniform.as_entire_binding()),
@@ -259,9 +280,9 @@ fn direct_lighting_replaces_only_the_sampled_visible_emitter() {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(16, 1, 1);
+        pass.dispatch_workgroups(CASES as u32, 1, 1);
     }
-    encoder.copy_buffer_to_buffer(&result, 0, &readback, 0, 256);
+    encoder.copy_buffer_to_buffer(&result, 0, &readback, 0, (CASES * 16) as u64);
     queue.submit([encoder.finish()]);
     readback.slice(..).map_async(MapMode::Read, |r| r.unwrap());
     device.poll(PollType::wait_indefinitely()).unwrap();
@@ -273,7 +294,7 @@ fn direct_lighting_replaces_only_the_sampled_visible_emitter() {
         [1., 0., 3., 0.], // outside both budgets
         [0., 0., 4., 0.], // off
         [1., 0., 0., 0.], // unrepresented
-        [1., 0., 5., 0.], // proxy center blocked
+        [0., 1., 5., 1.], // proxy center blocked, part of disk still visible
         [0., 1., 6., 1.], // sampled alongside an authored lamp
         [1., 0., 7., 0.], // second area outside the mixed-light budget
     ];
@@ -281,6 +302,13 @@ fn direct_lighting_replaces_only_the_sampled_visible_emitter() {
         let measured: [f32; 4] =
             std::array::from_fn(|i| f32::from_le_bytes(row[4 * i..4 * i + 4].try_into().unwrap()));
         match index {
+            16..=18 => {
+                assert!(
+                    measured[0] > 0. && measured[0] < 1.,
+                    "partial disk {measured:?}"
+                );
+                assert_eq!(&measured[1..], &[0., 1., 0.], "occluded, clear and center");
+            }
             0..=7 => assert_eq!(measured, expected[index], "emitter case {index}"),
             10 => assert!(
                 measured
