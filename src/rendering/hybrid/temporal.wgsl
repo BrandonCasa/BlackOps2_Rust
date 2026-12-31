@@ -66,6 +66,23 @@ fn covered(q: vec2i, trace: vec3f) -> bool {
     return peak(abs(overlay - sqrt(saturate(trace)))) > 0.501 / 255.0;
 }
 
+// Ray Reconstruction can still contain the vanished foreground even if
+// our own light history is empty. On a *confirmed* newly exposed surface
+// resolve the current jittered input directly until the old image clears.
+// The input already contains transparency, so this preserves smoke and glass.
+fn fresh_surface(pos: vec2f, limit: vec2i) -> vec3f {
+    let corner = vec2i(floor(pos - 0.5));
+    let phase = fract(pos - 0.5);
+    var sum = vec3f(0);
+    for (var i = 0; i < 4; i++) {
+        let offset = vec2i(i % 2, i / 2);
+        let w = 1.0 - abs(vec2f(offset) - phase);
+        let encoded = textureLoad(after_transparency, clamp(corner + offset, vec2i(0), limit), 0).rgb;
+        sum += encoded * encoded * (w.x * w.y);
+    }
+    return sum;
+}
+
 // Subpixel reprojection. Test all four surfaces separately *before* filtering
 // to keep foreground history out of disocclusions and the weapon off the world.
 fn reproject(uv: vec2f, expected: f32, n: vec3f, base: f32, moving: bool) -> vec4f {
@@ -114,9 +131,6 @@ fn fragment(@builtin(position) position: vec4f) -> Output {
     let z = textureLoad(depth, q, 0);
     let normal = textureLoad(normals, q, 0);
     if z <= 0.0 || dot(normal.xyz, normal.xyz) < 0.5 { return out; }
-    let center = textureLoad(rays, q, 0);
-    if center.a < 0.0 || (reconstructed && covered(q, center.rgb)) { return out; }
-
     let n = normalize(normal.xyz);
     let weapon = z > WEAPON;
     let moving = weapon || normal.w < 0.0;
@@ -127,6 +141,34 @@ fn fragment(@builtin(position) position: vec4f) -> Output {
     let depth_m = 1.0 / world.w;
     let layer_sign = select(1.0, -1.0, weapon);
     var base = material(q);
+    if view.output_size_valid_stage.w > 1.5 {
+        out.guides = vec4f(encode_normal(n), layer_sign * depth_m, luminance(base));
+        if !moving && view.output_size_valid_stage.z > 0.0 {
+            let previous_uv = uv - textureLoad(motion, q, 0).xy;
+            let expected = (view.previous_clip_from_world * world).w * depth_m;
+            if all(previous_uv >= vec2f(0)) && all(previous_uv < vec2f(1)) && expected > 0.0 {
+                let prev = vec2i(previous_uv * display);
+                let old_depth = textureLoad(previous_guides, prev, 0).z;
+                let age = textureLoad(previous, prev, 0).w;
+                // Normal history starts at one. The fractional range counts
+                // recovery frames and cannot be mistaken for a moving mesh.
+                var recovery = 0.0;
+                if old_depth > 0.0 && old_depth < expected * 0.88 {
+                    recovery = 0.125;
+                } else if age > 0.0 && age < 0.875 && abs(old_depth - expected) < expected * 0.012 {
+                    recovery = age + 0.125;
+                }
+                if recovery > 0.0 {
+                    let rgb = mix(fresh_surface(pos, limit), current.rgb, smoothstep(0.5, 1.0, recovery));
+                    out.color = vec4f(rgb, current.a);
+                    out.light_age = vec4f(rgb - base, recovery);
+                    return out;
+                }
+            }
+        }
+    }
+    let center = textureLoad(rays, q, 0);
+    if center.a < 0.0 || (reconstructed && covered(q, center.rgb)) { return out; }
     var lo = center.rgb - base;
     var hi = lo;
     var weight = 0.0;
