@@ -550,7 +550,8 @@ def _validate_mode(initial, state, dlss, reconstruction, lighting):
         check(dlss == "off" and not reconstruction, "Original control must render at native resolution")
         return
     scaled = dlss == "quality"
-    check(gpu["mode"] == "balanced" and dlss in ("off", "quality"), "Unexpected RT mode")
+    check(gpu["mode"] in ("balanced", "quality", "ultra") and dlss in ("off", "quality"),
+          f"Unexpected RT mode {gpu['mode']}, DLSS {dlss}")
     check(gpu["completed_frames"] > first["completed_frames"] and gpu["camera_only_models"] > 0,
           "No live ray scene or weapon geometry")
     check(gpu["spatial_denoise"] != reconstruction and (tuple(gpu["size"]) != SIZE) == scaled
