@@ -16,6 +16,7 @@ class NativeComparisonTests(unittest.TestCase):
             profile = Path(folder)
             an94.comparison_profile(profile)
             saved = json.loads((profile / "Origins" / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["graphics_defaults_revision"], 1)
             self.assertEqual(saved["dlss"], "off")
             self.assertIs(saved["ray_reconstruction"], False)
         resolution = {"render": [1920, 1080], "output": [1920, 1080], "dlss": "off",

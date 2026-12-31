@@ -150,6 +150,10 @@ pub(crate) enum DlssMode {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct GraphicsSettings {
+    // A missing marker identifies profiles from before the lighting update.
+    // Keep this independent of the application version and build.
+    #[serde(default)]
+    pub(super) graphics_defaults_revision: u32,
     pub renderer: crate::rendering::hybrid::Mode,
     pub dlss: DlssMode,
     pub ray_reconstruction: bool,
@@ -169,6 +173,7 @@ pub(crate) struct GraphicsSettings {
 impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
+            graphics_defaults_revision: 1,
             renderer: crate::rendering::hybrid::Mode::Quality,
             dlss: default(),
             ray_reconstruction: true,

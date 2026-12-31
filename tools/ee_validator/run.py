@@ -247,7 +247,9 @@ def main():
         if until == "rendering":
             settings = report / "Origins/settings.json"
             settings.parent.mkdir()
-            settings.write_text(json.dumps(dict(version=2, renderer=args.renderer, dlss=args.dlss,
+            # This is an explicit test preset, not a legacy player profile.
+            settings.write_text(json.dumps(dict(version=2, graphics_defaults_revision=1,
+                                                renderer=args.renderer, dlss=args.dlss,
                                                 ray_reconstruction=args.ray_reconstruction)), encoding="utf-8")
             result["proves"] = "Renderer selection, completed frames and the recorded image checks"
         if args.profile:

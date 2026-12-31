@@ -432,9 +432,11 @@ Read [AGENTS.md](AGENTS.md) before contributing. Profiling features:
 
 ### Graphics
 
-New profiles request Quality ray tracing, DLSS Quality and Ray Reconstruction
-on supported hardware. Existing saved selections are respected. The renderer
-falls back to raster lighting when the required ray features are unavailable.
+The first standalone launch after this lighting update resets Graphics once.
+Controls, ADS sensitivity and audio carry over. Later launches and future
+builds keep any new graphics choices. The defaults request Quality ray tracing,
+DLSS Quality and Ray Reconstruction on supported hardware. The renderer falls
+back to raster lighting when the required ray features are unavailable.
 Restart the game after changing the renderer or DLSS mode.
 
 In **Settings → Graphics**, contact shadows, emissive lighting, convolution

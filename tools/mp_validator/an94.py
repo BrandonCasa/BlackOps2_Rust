@@ -22,7 +22,8 @@ def comparison_profile(profile, dlss="off"):
     """Pin the requested DLSS setting only inside this comparison's temporary profile."""
     settings = profile / "Origins" / "settings.json"
     settings.parent.mkdir(parents=True, exist_ok=True)
-    settings.write_text(json.dumps({"version": 2, "renderer": "original", "dlss": dlss,
+    settings.write_text(json.dumps({"version": 2, "graphics_defaults_revision": 1,
+                                   "renderer": "original", "dlss": dlss,
                                    "ray_reconstruction": False}), encoding="utf-8")
 
 
