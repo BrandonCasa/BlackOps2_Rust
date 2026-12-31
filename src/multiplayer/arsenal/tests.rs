@@ -116,6 +116,25 @@ fn attachments_and_damage_steps_use_the_patched_weapon_values() {
 }
 
 #[test]
+fn stocks_replace_aimed_pace_and_leave_hip_speed_unchanged() {
+    for (id, pace) in [
+        ("mp7_mp", 1.),
+        ("an94_mp", 0.88),
+        ("870mcs_mp", 0.88),
+        ("mk48_mp", 0.72),
+    ] {
+        let mut gun = Gun::new(id);
+        let base = gun.definition().unwrap();
+        gun.attachments.push("stalker".into());
+        let fitted = gun.definition().unwrap();
+        let speed = crate::player::weapon_movement_scale;
+        assert_eq!(speed(&base, 0.), speed(&fitted, 0.));
+        assert!((speed(&fitted, 1.) - pace).abs() < 1e-6, "{id}");
+        assert!(speed(&fitted, 1.) > speed(&base, 1.));
+    }
+}
+
+#[test]
 fn scopes_follow_the_fitted_optic_and_zoom_controls() {
     for (base, addon, shader) in [
         ("ballista_mp", "is", None),

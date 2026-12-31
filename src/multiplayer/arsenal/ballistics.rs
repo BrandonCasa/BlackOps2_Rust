@@ -35,7 +35,7 @@ pub(super) struct Modifier {
     idle: f32,
     spread: f32,
     max_spread: f32,
-    movement: f32,
+    movement: Option<f32>,
     ads_in: f32,
     ads_out: f32,
     zoom: Vec<f32>,
@@ -55,7 +55,7 @@ impl Default for Modifier {
             idle: 1.,
             spread: 1.,
             max_spread: 1.,
-            movement: 1.,
+            movement: None,
             ads_in: 1.,
             ads_out: 1.,
             zoom: Vec::new(),
@@ -85,7 +85,11 @@ impl Modifier {
             *transfer = transfer.map(|s| s * self.transfer);
         }
         m.damage_range = m.damage_range.map(|d| d * self.range);
-        m.movement[1] *= self.movement;
+        // The fitted stock supplies the weapon's ADS pace. Applying both
+        // values would make an aimed SMG move faster than a sprint.
+        if let Some(aimed) = self.movement {
+            m.movement[1] = aimed;
+        }
         m.view_motion.kick[1].center *= self.center;
         m.view_motion.idle_amount[1] *= self.idle;
         m.ads_seconds[0] *= self.ads_in;
