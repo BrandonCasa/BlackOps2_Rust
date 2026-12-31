@@ -38,8 +38,10 @@ mod diagnostics {
 
     pub(crate) fn inspect() -> serde_json::Value {
         let (frames, grid) = *LAST.lock().unwrap();
+        let strength = super::super::effective_bloom_strength();
         serde_json::json!({
-            "enabled": crate::rendering::RenderFeature::FilmBloom.enabled(),
+            "enabled": strength > 0.,
+            "strength": strength,
             "frames": frames,
             "kernel_size": if frames > 0 { (grid.y / 6).max(1) * 2 + 1 } else { 0 },
             "extent": [grid.x, grid.y],

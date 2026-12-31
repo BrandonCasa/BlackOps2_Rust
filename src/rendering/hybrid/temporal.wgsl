@@ -187,6 +187,9 @@ fn fragment(@builtin(position) position: vec4f) -> Output {
     let water = !moving && normal.w < 0.0625;
     var limit_age = select(12.0, 4.0, water || moving);
     if reconstructed { limit_age = min(limit_age, 8.0); }
+    // The stability preference changes history length, never whether
+    // we denoise. Reject disocclusions identically at every setting.
+    limit_age *= clamp(view.output_size_valid_stage.z, 0.5, 1.5);
     let age = min(old.w + 1.0, limit_age);
     if reconstructed {
         // SR and RR already own reconstruction of detail and chromatic edges.

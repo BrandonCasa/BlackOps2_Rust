@@ -102,14 +102,18 @@ film_controls! {
     "vc_FBM" => film_blend,
 }
 
-#[test]
-fn source_grades_require_finite_vectors_and_preserve_override_order() {
+#[cfg(test)]
+fn test_grade_source() -> String {
     let keys =
         "LIB LIW LIG LOB LOW RGBH RGBL YH YL RS RE SMR SMG SMB MMR MMG MMB HMR HMG HMB FGM FSM FBM";
-    let source: String = keys
-        .split_whitespace()
+    keys.split_whitespace()
         .map(|key| format!("vc_{key} \"1 2 3 4\"\n"))
-        .collect();
+        .collect()
+}
+
+#[test]
+fn source_grades_require_finite_vectors_and_preserve_override_order() {
+    let source = test_grade_source();
     let grade = NativeFilmControls::parse_source(&source).unwrap();
     let parse = |line: &str| NativeFilmControls::parse_source(&format!("{source}{line}"));
     let target = parse("unused 1\nvc_LIB \"3 6 9 12\"").unwrap();
@@ -239,6 +243,48 @@ struct BloomConstants {
     y_low: Vec4,
     grid: UVec4,
 }
+
+fn effective_bloom_strength() -> f32 {
+    if super::RenderFeature::FilmBloom.enabled() {
+        crate::rendering::bloom_strength()
+    } else {
+        0.
+    }
+}
+
+impl BloomConstants {
+    fn with_strength(mut self, strength: f32) -> Self {
+        // Scale the lens response, leaving the source knees and FFT kernel intact.
+        let gain = Vec3::splat(strength).extend(1.);
+        self.rgb_high *= gain;
+        self.rgb_low *= gain;
+        self.y_high *= gain;
+        self.y_low *= gain;
+        self
+    }
+}
+
+#[test]
+fn bloom_strength_scales_only_the_authored_lens_response() {
+    let source = test_grade_source() + "vc_RGBL \"2 3 4 0.5\"\nvc_YH \"4 1 2 0.75\"";
+    let grade = NativeFilmControls::parse_source(&source).unwrap();
+    let original = grade.bloom_constants(UVec2::new(1920, 1080));
+    for strength in [0., 0.5, 1., 1.5] {
+        let mut actual = original.with_strength(strength);
+        for (gain, authored) in [
+            (&mut actual.rgb_high, grade.rgb_high),
+            (&mut actual.rgb_low, grade.rgb_low),
+            (&mut actual.y_high, grade.y_high),
+            (&mut actual.y_low, grade.y_low),
+        ] {
+            assert_eq!(gain.truncate(), authored.truncate() * strength);
+            assert_eq!(gain.w, authored.w);
+            *gain = authored;
+        }
+        assert!(actual == original);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, ShaderType)]
 struct FilmConstants {
     ramp_a: Vec4,
@@ -409,6 +455,7 @@ pub(crate) struct NativeFilmView {
     input: TextureViewId,
     authored: TextureViewId,
     settings: NativeFilmSettings,
+    bloom_strength: f32,
     bloom: convolution::Bloom,
     lut: TextureView,
     extract: BindGroup,
@@ -443,7 +490,13 @@ impl NativeFilmView {
             TextureFormat::Rgb10a2Unorm,
             "native generated film LUT",
         );
-        let mut controls = UniformBuffer::from(settings.controls.bloom_constants(scene_extent));
+        let bloom_strength = effective_bloom_strength();
+        let mut controls = UniformBuffer::from(
+            settings
+                .controls
+                .bloom_constants(scene_extent)
+                .with_strength(bloom_strength),
+        );
         controls.write_buffer(device, queue);
         let bloom = convolution::Bloom::new(device, &pipeline.convolution, &controls);
         let extract = bloom_group(device, pipeline, input, &controls);
@@ -466,6 +519,7 @@ impl NativeFilmView {
             input: input.id(),
             authored: authored.texture_view.id(),
             settings,
+            bloom_strength,
             bloom,
             lut,
             extract,
@@ -506,8 +560,16 @@ impl NativeFilmView {
             *self = Self::new(device, queue, pipeline, input, scene_extent, assets)?;
             return Ok(());
         }
-        if settings.controls != self.settings.controls || scene_extent != self.scene_extent {
-            let controls = settings.controls.bloom_constants(scene_extent);
+        let bloom_strength = effective_bloom_strength();
+        if settings.controls != self.settings.controls
+            || scene_extent != self.scene_extent
+            || bloom_strength != self.bloom_strength
+        {
+            self.bloom_strength = bloom_strength;
+            let controls = settings
+                .controls
+                .bloom_constants(scene_extent)
+                .with_strength(bloom_strength);
             if *self.controls.get() != controls {
                 self.controls.set(controls);
                 self.controls.write_buffer(device, queue);
@@ -572,7 +634,7 @@ impl NativeFilmView {
             );
             self.lut_dirty = false;
         }
-        if super::RenderFeature::FilmBloom.enabled() {
+        if self.bloom_strength > 0. {
             draw(
                 context,
                 &self.bloom.highlights,
@@ -581,7 +643,7 @@ impl NativeFilmView {
             );
             self.bloom.render(context, &pipeline.convolution);
         } else {
-            // Freeze-frame BRP comparisons must keep color grading intact.
+            // Clear the previous frame's light without disabling color grading.
             draw(
                 context,
                 &self.bloom.output,

@@ -55,6 +55,28 @@ macro_rules! require_export {
 mod contact;
 mod test_switch;
 pub(crate) use test_switch::RenderFeature;
+
+// All views share the player's graphics preferences. Publish once at the
+// extraction boundary so a menu change cannot split a pipelined render frame.
+static LIVE_GRAPHICS: std::sync::LazyLock<std::sync::RwLock<crate::input::GraphicsSettings>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn extract_graphics(settings: bevy::render::Extract<Option<Res<crate::input::ControlSettings>>>) {
+    if let Some(settings) = settings.as_ref()
+        && settings.is_changed()
+    {
+        *LIVE_GRAPHICS.write().unwrap() = settings.graphics;
+    }
+}
+
+fn live_graphics() -> crate::input::GraphicsSettings {
+    *LIVE_GRAPHICS.read().unwrap()
+}
+
+fn bloom_strength() -> f32 {
+    live_graphics().bloom_strength as f32 * 0.01
+}
+
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
@@ -192,6 +214,9 @@ impl Plugin for WorldRenderingPlugin {
         );
         #[cfg(not(feature = "renzora"))]
         app.add_systems(Startup, setup);
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render.add_systems(bevy::render::ExtractSchedule, extract_graphics);
+        }
         app.add_plugins((
             dlss::NativeDlssPlugin,
             frame::NativeFramePlugin,

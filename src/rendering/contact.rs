@@ -50,7 +50,8 @@ mod diagnostics {
 pub(crate) use diagnostics::inspect;
 
 fn enabled() -> bool {
-    crate::rendering::RenderFeature::ContactShadows.enabled()
+    super::live_graphics().contact_shadows
+        && crate::rendering::RenderFeature::ContactShadows.enabled()
 }
 
 #[derive(Resource)]

@@ -141,6 +141,56 @@ pub(super) fn save(settings: Res<ControlSettings>, mut store: ResMut<SettingsSto
 }
 
 #[test]
+fn graphics_defaults_preserve_saved_renderer_and_round_trip_live_controls() {
+    use crate::rendering::hybrid::Mode;
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
+    let fresh = read(&path).unwrap().graphics;
+    assert_eq!(fresh.renderer, Mode::Quality);
+    assert_eq!(Mode::default(), Mode::Original);
+    assert_eq!(fresh.dlss, super::DlssMode::Default);
+    assert!(fresh.ray_reconstruction && fresh.contact_shadows && fresh.emissive_lights);
+    assert_eq!((fresh.bloom_strength, fresh.lighting_stability), (100, 100));
+
+    std::fs::write(
+        &path,
+        br#"{"renderer":"original","dlss":"off","ray_reconstruction":false,"neural_intensity":0.42}"#,
+    )
+    .unwrap();
+    let mut saved = read(&path).unwrap();
+    assert_eq!(saved.graphics.renderer, Mode::Original);
+    assert_eq!(saved.graphics.dlss, super::DlssMode::Off);
+    assert!(!saved.graphics.ray_reconstruction);
+    assert_eq!(saved.graphics.neural_intensity, 0.42);
+    assert!(saved.graphics.contact_shadows && saved.graphics.emissive_lights);
+    assert_eq!(saved.graphics.bloom_strength, 100);
+    assert_eq!(saved.graphics.lighting_stability, 100);
+    saved.graphics.contact_shadows = false;
+    saved.graphics.emissive_lights = false;
+    saved.graphics.bloom_strength = 0;
+    saved.graphics.lighting_stability = 150;
+    write(&path, &saved).unwrap();
+    assert_eq!(read(&path).unwrap(), saved);
+}
+
+#[test]
+fn invalid_lighting_values_recover_individually() {
+    for invalid in [
+        r#"{"bloom_strength":-1,"lighting_stability":0,"emissive_lights":false}"#,
+        r#"{"bloom_strength":151,"lighting_stability":75,"emissive_lights":false}"#,
+        r#"{"bloom_strength":"off","lighting_stability":null,"contact_shadows":0,"emissive_lights":false}"#,
+    ] {
+        let graphics = serde_json::from_str::<ControlSettings>(invalid)
+            .unwrap()
+            .graphics;
+        assert_eq!(graphics.bloom_strength, 100);
+        assert_eq!(graphics.lighting_stability, 100);
+        assert!(graphics.contact_shadows && !graphics.emissive_lights);
+    }
+}
+
+#[test]
 fn saved_gains_stay_in_the_menu_range_before_playback() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("settings.json");

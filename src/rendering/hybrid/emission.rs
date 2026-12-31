@@ -35,7 +35,10 @@ pub(super) fn install(app: &mut App) {
     let render = app.sub_app_mut(RenderApp);
     render.init_resource::<Sources>().add_systems(
         ExtractSchedule,
-        extract.in_set(ExtractEmission).run_if(super::enabled),
+        extract
+            .in_set(ExtractEmission)
+            .after(crate::rendering::extract_graphics)
+            .run_if(super::enabled),
     );
     gpu::install(render);
 }
@@ -75,7 +78,8 @@ fn record(sources: &Sources, updated: usize) {
 }
 
 fn enabled() -> bool {
-    crate::rendering::RenderFeature::EmissiveLights.enabled()
+    crate::rendering::live_graphics().emissive_lights
+        && crate::rendering::RenderFeature::EmissiveLights.enabled()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

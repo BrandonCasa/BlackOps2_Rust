@@ -1,6 +1,6 @@
 use super::{
-    Action, Binding, ControlSettings, DlssMode, Setting, SettingsMenu::Pause, gamepad::Gamepads,
-    settings::SettingsStore,
+    Action, Binding, ControlSettings, DlssMode, GraphicsSettings, Setting, SettingsMenu::Pause,
+    gamepad::Gamepads, settings::SettingsStore,
 };
 mod neural_rendering;
 use crate::{
@@ -100,6 +100,10 @@ enum Choice {
     Renderer,
     Dlss,
     Reconstruction,
+    ContactShadows,
+    EmissiveLights,
+    BloomStrength,
+    LightingStability,
     Adjust(Setting),
     Restart,
     MainMenu,
@@ -111,12 +115,38 @@ enum Choice {
     Back,
 }
 
+impl Choice {
+    fn graphics_setting(self) -> bool {
+        matches!(
+            self,
+            Self::Renderer
+                | Self::Dlss
+                | Self::Reconstruction
+                | Self::ContactShadows
+                | Self::EmissiveLights
+                | Self::BloomStrength
+                | Self::LightingStability
+        )
+    }
+}
+
 fn choices(menu: &ControlMenu) -> Vec<Choice> {
     use Choice::*;
     use Setting::*;
     match menu.tab {
         None => return vec![Resume, Settings, Restart, MainMenu, Exit],
-        Some(self::Tab::Graphics) => return vec![Renderer, Dlss, Reconstruction, Back],
+        Some(self::Tab::Graphics) => {
+            return vec![
+                Renderer,
+                Dlss,
+                Reconstruction,
+                ContactShadows,
+                EmissiveLights,
+                BloomStrength,
+                LightingStability,
+                Back,
+            ];
+        }
         Some(self::Tab::Audio) => {
             return vec![
                 Adjust(Master),
@@ -162,6 +192,10 @@ fn label(choice: Choice) -> &'static str {
         Choice::Renderer => "Ray tracing quality",
         Choice::Dlss => "DLSS mode",
         Choice::Reconstruction => "Ray Reconstruction",
+        Choice::ContactShadows => "Contact shadows",
+        Choice::EmissiveLights => "Emissive lighting (RT)",
+        Choice::BloomStrength => "Bloom strength",
+        Choice::LightingStability => "Lighting stability (RT)",
         Choice::Adjust(Setting::Master) => "Master volume",
         Choice::Adjust(Setting::Music) => "Music volume",
         Choice::Adjust(Setting::Effects) => "SFX volume",
@@ -218,6 +252,11 @@ fn value(choice: Choice, settings: &ControlSettings, support: GraphicsSupport) -
             }
         }
         .into(),
+        Choice::ContactShadows => toggle(graphics.contact_shadows).into(),
+        Choice::EmissiveLights => toggle(graphics.emissive_lights).into(),
+        Choice::BloomStrength if graphics.bloom_strength == 0 => "Off".into(),
+        Choice::BloomStrength => format!("{}%", graphics.bloom_strength),
+        Choice::LightingStability => format!("{}%", graphics.lighting_stability),
         Choice::Adjust(setting) => Pause.value(setting, settings),
         Choice::Bind(action) => settings.label(action),
         _ => return None,
@@ -404,6 +443,7 @@ fn rebuild(
                     } else {
                         "Restart the application to apply ray tracing and DLSS changes."
                     };
+                    let hint = format!("{hint}\nShadows, lighting and bloom adjust immediately.");
                     list.spawn((menu_text(hint,21.,&font),TextColor(Color::srgb(0.8,0.81,0.83)),
                         Node{margin:UiRect::top(units(16.)),..default()}));
                 }
@@ -477,6 +517,26 @@ fn activate(
             {
                 settings.graphics.ray_reconstruction = !settings.graphics.ray_reconstruction;
             }
+        }
+        Choice::ContactShadows => {
+            settings.graphics.contact_shadows = !settings.graphics.contact_shadows;
+        }
+        Choice::EmissiveLights => {
+            settings.graphics.emissive_lights = !settings.graphics.emissive_lights;
+        }
+        Choice::BloomStrength => {
+            settings.graphics.bloom_strength = cycle(
+                settings.graphics.bloom_strength,
+                &GraphicsSettings::BLOOM_STRENGTHS,
+                direction,
+            );
+        }
+        Choice::LightingStability => {
+            settings.graphics.lighting_stability = cycle(
+                settings.graphics.lighting_stability,
+                &GraphicsSettings::LIGHTING_STABILITIES,
+                direction,
+            );
         }
         Choice::Adjust(setting) => Pause.adjust(setting, settings, direction),
         Choice::Bind(action) => {
@@ -571,10 +631,7 @@ pub(crate) fn navigate(
             menu.selected = (menu.selected + 1) % choices.len();
         }
         let choice = choices[menu.selected.min(choices.len() - 1)];
-        let adjustable = matches!(
-            choice,
-            Choice::Adjust(_) | Choice::Renderer | Choice::Dlss | Choice::Reconstruction
-        );
+        let adjustable = choice.graphics_setting() || matches!(choice, Choice::Adjust(_));
         if confirm || adjustable && (left || right) {
             activate(
                 choice,
@@ -588,12 +645,10 @@ pub(crate) fn navigate(
     }
     if mouse.just_pressed(MouseButton::Right)
         && let Some((row, _)) = rows.iter().find(|(_, hovered)| hovered.0)
-        && matches!(
-            row.choice,
-            Choice::Renderer
-                | Choice::Dlss
-                | Choice::Reconstruction
-                | Choice::Adjust(
+        && (row.choice.graphics_setting()
+            || matches!(
+                row.choice,
+                Choice::Adjust(
                     Setting::Sensitivity
                         | Setting::AimSensitivity
                         | Setting::Master
@@ -601,7 +656,7 @@ pub(crate) fn navigate(
                         | Setting::Effects
                         | Setting::Dialogue
                 )
-        )
+            ))
     {
         activate(
             row.choice,
@@ -862,6 +917,20 @@ fn gamepad_adjusts_settings_and_backs_out_one_level_at_a_time() {
     press(&mut app, DPadDown);
     press(&mut app, South);
     assert!(app.world().resource::<ControlMenu>().tab == Some(Tab::Graphics));
+    for _ in 0..3 {
+        press(&mut app, DPadDown);
+    }
+    press(&mut app, DPadRight);
+    press(&mut app, DPadDown);
+    press(&mut app, South);
+    press(&mut app, DPadDown);
+    press(&mut app, DPadLeft);
+    press(&mut app, DPadDown);
+    press(&mut app, DPadRight);
+    let graphics = app.world().resource::<ControlSettings>().graphics;
+    assert!(!graphics.contact_shadows && !graphics.emissive_lights);
+    assert_eq!(graphics.bloom_strength, 50);
+    assert_eq!(graphics.lighting_stability, 150);
     press(&mut app, RightTrigger);
     press(&mut app, DPadLeft);
     assert_eq!(app.world().resource::<ControlSettings>().audio.master, 0.95);
@@ -881,6 +950,83 @@ fn gamepad_adjusts_settings_and_backs_out_one_level_at_a_time() {
         app.world().resource::<NextState<GameState>>(),
         NextState::Pending(GameState::Playing)
     ));
+}
+
+#[test]
+fn graphics_click_and_keyboard_cycle_bloom_and_keep_lighting_enabled() {
+    use bevy::picking::{
+        backend::HitData,
+        events::Pointer,
+        pointer::{Location, PointerId},
+    };
+
+    let mut app = App::new();
+    let (settings, store) = SettingsStore::load(None);
+    app.insert_resource(settings)
+        .insert_resource(store)
+        .init_resource::<NextState<GameState>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .insert_resource(ControlMenu {
+            tab: Some(Tab::Graphics),
+            ..default()
+        })
+        .add_message::<crate::frontend::FrontendAction>()
+        .add_observer(pointer_activate)
+        .add_systems(Update, navigate);
+    let rows = choices(app.world().resource::<ControlMenu>());
+    let index = rows
+        .iter()
+        .position(|c| matches!(c, Choice::BloomStrength))
+        .unwrap();
+    let choice = rows[index];
+    let entity = app
+        .world_mut()
+        .spawn((MenuRow { index, choice }, Hovered(true)))
+        .id();
+    app.world_mut().trigger(PointerPress {
+        entity,
+        pointer: Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: bevy::camera::NormalizedRenderTarget::None {
+                    width: 1,
+                    height: 1,
+                },
+                position: Vec2::ZERO,
+            },
+        ),
+        button: PointerButton::Primary,
+        hit: HitData::new(Entity::PLACEHOLDER, 0., None, None),
+        count: 1,
+    });
+    app.update();
+    let text = |app: &App, choice| {
+        value(choice, app.world().resource::<ControlSettings>(), default()).unwrap()
+    };
+    assert_eq!(text(&app, choice), "150%");
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+    assert_eq!(text(&app, choice), "100%");
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .reset_all();
+    let key = |app: &mut App, code| {
+        let mut keyboard = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keyboard.reset_all();
+        keyboard.press(code);
+        app.update();
+    };
+    key(&mut app, KeyCode::ArrowLeft);
+    key(&mut app, KeyCode::ArrowLeft);
+    assert_eq!(text(&app, choice), "Off");
+    key(&mut app, KeyCode::ArrowDown);
+    for expected in ["50%", "150%", "100%"] {
+        key(&mut app, KeyCode::ArrowLeft);
+        assert_eq!(text(&app, Choice::LightingStability), expected);
+    }
 }
 
 #[test]

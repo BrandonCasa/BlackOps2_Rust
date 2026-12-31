@@ -430,6 +430,19 @@ Read [AGENTS.md](AGENTS.md) before contributing. Profiling features:
 - **Build errors:** check SDK paths and the VS developer shell; initialize submodules for missing Bevy paths.
 - **Missing assets:** inspect export reports. Rebuilding Rust does not regenerate extracted content.
 
+### Graphics
+
+New profiles request Quality ray tracing, DLSS Quality and Ray Reconstruction
+on supported hardware. Existing saved selections are respected. The renderer
+falls back to raster lighting when the required ray features are unavailable.
+Restart the game after changing the renderer or DLSS mode.
+
+In **Settings → Graphics**, contact shadows, emissive lighting, convolution
+bloom and lighting stability update during play. The defaults enable both
+lighting effects and set bloom and stability to 100%. Bloom can be disabled.
+Stability adjusts how long traced illumination is retained. All three levels
+keep the lighting filter active, including at native resolution with DLSS off.
+
 ## Development approach
 
 The gameplay implementation follows a **clean-room rewrite** approach: original

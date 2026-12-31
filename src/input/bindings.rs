@@ -153,6 +153,14 @@ pub(crate) struct GraphicsSettings {
     pub renderer: crate::rendering::hybrid::Mode,
     pub dlss: DlssMode,
     pub ray_reconstruction: bool,
+    #[serde(deserialize_with = "graphics_toggle")]
+    pub contact_shadows: bool,
+    #[serde(deserialize_with = "graphics_toggle")]
+    pub emissive_lights: bool,
+    #[serde(deserialize_with = "bloom_strength")]
+    pub bloom_strength: u32,
+    #[serde(deserialize_with = "lighting_stability")]
+    pub lighting_stability: u32,
     pub neural_preset: u32,
     pub neural_style: u32,
     pub neural_intensity: f32,
@@ -161,14 +169,49 @@ pub(crate) struct GraphicsSettings {
 impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
-            renderer: default(),
+            renderer: crate::rendering::hybrid::Mode::Quality,
             dlss: default(),
             ray_reconstruction: true,
+            contact_shadows: true,
+            emissive_lights: true,
+            bloom_strength: 100,
+            lighting_stability: 100,
             neural_preset: 0,
             neural_style: 2,
             neural_intensity: 0.,
         }
     }
+}
+
+impl GraphicsSettings {
+    pub(super) const BLOOM_STRENGTHS: [u32; 4] = [0, 50, 100, 150];
+    pub(super) const LIGHTING_STABILITIES: [u32; 3] = [50, 100, 150];
+}
+
+// A bad graphics preference should not discard the player's other settings.
+fn graphics_toggle<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(input)?
+        .as_bool()
+        .unwrap_or(true))
+}
+
+fn percentage<'de, D: serde::Deserializer<'de>>(
+    input: D,
+    options: &[u32],
+) -> Result<u32, D::Error> {
+    Ok(serde_json::Value::deserialize(input)?
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| options.contains(n))
+        .unwrap_or(100))
+}
+
+fn bloom_strength<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
+    percentage(input, &GraphicsSettings::BLOOM_STRENGTHS)
+}
+
+fn lighting_stability<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
+    percentage(input, &GraphicsSettings::LIGHTING_STABILITIES)
 }
 
 #[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]

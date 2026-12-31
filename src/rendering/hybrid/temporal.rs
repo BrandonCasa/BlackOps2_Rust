@@ -105,6 +105,7 @@ struct ResolveView {
     world_from_clip: Mat4,
     previous_clip_from_world: Mat4,
     input_size_jitter: Vec4,
+    // Display resolution, positive history scale (zero invalidates), stage.
     output_size_valid_stage: Vec4,
 }
 
@@ -253,7 +254,11 @@ pub(super) fn prepare(
         output_size_valid_stage: frame
             .display
             .as_vec2()
-            .extend(f32::from(valid))
+            .extend(if valid {
+                crate::rendering::live_graphics().lighting_stability as f32 * 0.01
+            } else {
+                0.0
+            })
             .extend(frame.stage as u8 as f32),
     });
     h.uniforms.write_buffer(device, queue);
