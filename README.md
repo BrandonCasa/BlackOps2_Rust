@@ -158,6 +158,10 @@ cargo run --locked -- --map deadair
 
 - The deck starts powered. The M14 wall buy is on the left as you approach
   the tower. Pack-a-Punch is on the back of the tower.
+- Follow the amber signs uphill to the Orpheum or the green signs downhill
+  to Ward 09. Each building has a central aisle, two side exits and a route
+  around the outside. Look for the M1927 behind the theatre and the Galil
+  behind the ward. Both rear yards can host the Mystery Box.
 - Find the Relay-9 at Turbine and the Siren at Sonar or roll the Mystery Box.
   Drop a Siren beacon to draw a crowd, then shoot the beacon with the Relay-9
   to detonate it early for double damage. Pack-a-Punch turns the Relay-9 into
@@ -165,7 +169,8 @@ cargo run --locked -- --map deadair
 - Take either ramp behind spawn up to the stern gallery. Buy Undertow at the
   torpedo rack to pull enemies into a crushing vortex. Electrify it with
   Relay-9 or upgrade it to Maelstrom for a wider reach.
-- Look for three glowing fuses on the port, starboard and bow railings.
+- Look for a glowing fuse on the bow railing near Uplink. Follow the
+  floor arrows behind the theatre and ward to find two more at the rails.
   Recover them to power the Pulse console on the gallery. It fires three
   electrical sweeps and recharges at the start of each round.
 - Kill five zombies inside each of the three amber relay rings in any order.
@@ -178,12 +183,8 @@ cargo run --locked -- --map deadair
   weapon damage by 15% for the session, up to 75%.
 - Open the scoreboard for quest instructions and fuse progress.
 
-See the offscreen Vulkan captures of [Uplink](docs/dead-air/uplink.jpg),
-[the stern gallery and shipwreck](docs/dead-air/gallery.jpg),
-[the live broadcast](docs/dead-air/on-air.jpg) and [the shield aurora](docs/dead-air/shield.jpg).
-These show the procedural scenery before the film pass, characters and HUD.
-The [station layout](docs/dead-air/station.jpg) and [weapon emitters](docs/dead-air/emitters.jpg)
-are studio renders of the custom models.
+See the [Station 09 field guide](docs/dead-air/README.md) for the deck
+layout, offscreen Vulkan captures and a close look at the weapon models.
 
 ### TranZit, Die Rise and Buried
 
