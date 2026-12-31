@@ -377,7 +377,10 @@ mod scoring_tests {
             } else {
                 (0, 0, 0, 0)
             };
-            assert_eq!((helper.assists, helper.score, helper.xp, helper.streak), credit);
+            assert_eq!(
+                (helper.assists, helper.score, helper.xp, helper.streak),
+                credit
+            );
             let killer = &rules.players[&0];
             assert_eq!((killer.kills, killer.assists), (1, 0));
         }

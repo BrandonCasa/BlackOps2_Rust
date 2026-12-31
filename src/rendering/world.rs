@@ -841,7 +841,8 @@ fn surface_primary(
     // Bits 44..52 select the authored primary light. BSP and model shaders
     // share this layout, but model shaders already evaluate their own sun.
     let index = ((key >> 44) & 255) as usize;
-    if index != 0 && index == source.sun_index as usize
+    if index != 0
+        && index == source.sun_index as usize
         && let Some(scene) = bsp_scene
     {
         // A negative radius denotes the direction towards the sun, in the
@@ -904,7 +905,9 @@ pub(crate) fn object_constants(
         let matrix = to_eye * transform.to_matrix();
         // Water binds its own projected light.
         let primary = match (primary, bsp, placement) {
-            (Some(source), Some(surface), _) => surface_primary(source, surface.sort_key, eye, scene),
+            (Some(source), Some(surface), _) => {
+                surface_primary(source, surface.sort_key, eye, scene)
+            }
             (Some(source), _, Some(model)) => surface_primary(source, model.sort_key.0, eye, None),
             _ => [Vec4::ZERO; 4],
         };
@@ -945,11 +948,20 @@ fn bsp_sun_is_directional_and_only_applies_to_its_authored_surfaces() {
     let rows = surface_primary(&source, key, Vec3::ZERO, Some(&scene));
     assert!(rows[0].abs_diff_eq(Vec4::new(0., 0.8660254, 0.5, -1.), 1e-5));
     assert_eq!(rows[1], scene.sun_diffuse);
-    assert_eq!(surface_primary(&source, key, Vec3::splat(400.), Some(&scene)), rows);
+    assert_eq!(
+        surface_primary(&source, key, Vec3::splat(400.), Some(&scene)),
+        rows
+    );
     scene.sun_diffuse *= 0.4;
-    assert_eq!(surface_primary(&source, key, Vec3::ZERO, Some(&scene))[1], scene.sun_diffuse);
+    assert_eq!(
+        surface_primary(&source, key, Vec3::ZERO, Some(&scene))[1],
+        scene.sun_diffuse
+    );
     // No model, inactive primary, or unrelated light may take the BSP sun path.
-    assert_eq!(surface_primary(&source, key, Vec3::ZERO, None), [Vec4::ZERO; 4]);
+    assert_eq!(
+        surface_primary(&source, key, Vec3::ZERO, None),
+        [Vec4::ZERO; 4]
+    );
     for other in [0, 2, 255] {
         assert_eq!(
             surface_primary(&source, other << 44, Vec3::ZERO, Some(&scene)),
