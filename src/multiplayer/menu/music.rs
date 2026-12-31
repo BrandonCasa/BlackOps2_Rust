@@ -21,6 +21,9 @@ use std::{
 
 type Library = BTreeMap<String, String>;
 
+#[cfg(feature = "dev-tools")]
+mod history;
+
 #[cfg(test)]
 mod tests;
 
@@ -97,6 +100,13 @@ pub(in crate::multiplayer) fn install(app: &mut App, root: &Path) {
     }
     app.insert_resource(Music { files, ..default() })
         .add_systems(Update, (select, play).chain().after(super::volume));
+    #[cfg(feature = "dev-tools")]
+    if std::env::var_os("ORIGINS_MP_BRP_PORT").is_some()
+        && std::env::var("ORIGINS_MP_MUSIC_TRACE").as_deref() == Ok("1")
+    {
+        app.init_resource::<history::History>()
+            .add_systems(Update, history::record.after(play));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,10 +181,13 @@ fn offers(cue: Cue, map: &str, faction: &str, opening: bool, short: bool) -> Vec
         }
         Cue::Play => {
             if opening {
-                if !faction.is_empty() {
-                    if short {
+                if short {
+                    if !faction.is_empty() {
                         add(&format!("spawn_short_{faction}"));
                     }
+                    add("spawn_short");
+                }
+                if !faction.is_empty() {
                     add(&format!("spawn_{faction}"));
                 }
                 add("spawn");
@@ -453,8 +466,20 @@ pub(in crate::multiplayer) fn inspect(world: &World) -> serde_json::Value {
     let Some(music) = world.get_resource::<Music>() else {
         return serde_json::Value::Null;
     };
+    let sink = music
+        .active
+        .as_ref()
+        .and_then(|t| world.get::<AudioSink>(t.entity?));
+    let mut result = snapshot(music, sink);
+    if let Some(history) = world.get_resource::<history::History>() {
+        result["receipts"] = serde_json::json!(history.entries);
+    }
+    result
+}
+
+#[cfg(feature = "dev-tools")]
+fn snapshot(music: &Music, sink: Option<&AudioSink>) -> serde_json::Value {
     let track = music.active.as_ref();
-    let sink = track.and_then(|t| world.get::<AudioSink>(t.entity?));
     serde_json::json!({
         "available": music.files.len(), "requested": music.requested,
         "selected": track.map(|v| &v.alias), "started": music.started,

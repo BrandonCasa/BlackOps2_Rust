@@ -58,6 +58,64 @@ fn track(alias: &str) -> Track {
 }
 
 #[test]
+fn side_switch_prefers_short_spawn_before_any_full_length_fallback() {
+    let opening = |team, short| {
+        offers(Cue::Play, "", team, true, short)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        opening("seal6_snw", true),
+        [
+            "mus_spawn_short_st6",
+            "mus_spawn_short",
+            "mus_spawn_st6",
+            "mus_spawn",
+            "mus_underscore",
+        ]
+    );
+    assert_eq!(
+        opening("", true),
+        ["mus_spawn_short", "mus_spawn", "mus_underscore"]
+    );
+    assert_eq!(opening("", false), ["mus_spawn", "mus_underscore"]);
+    assert_eq!(
+        offers(Cue::Play, "", "st6", false, true)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["mus_underscore"]
+    );
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn music_receipts_are_optional_bounded_and_ignore_unchanged_frames() {
+    let mut app = App::new();
+    app.init_resource::<Music>()
+        .init_resource::<Time<Real>>()
+        .init_resource::<Time<Fixed>>()
+        .insert_resource(MatchRules::new(Mode::TeamDeathmatch, &[]));
+    assert!(inspect(app.world()).get("receipts").is_none());
+    app.init_resource::<history::History>()
+        .add_systems(Update, history::record);
+    app.update();
+    app.update();
+    assert_eq!(app.world().resource::<history::History>().entries.len(), 1);
+    app.insert_resource(LevelReady);
+    for score in 1..=101 {
+        app.world_mut().resource_mut::<MatchRules>().scores[0] = score;
+        app.update();
+    }
+    let rows = &app.world().resource::<history::History>().entries;
+    assert_eq!(rows.len(), 96);
+    assert_eq!(rows[0]["index"], 6);
+    assert_eq!(rows[95]["scores"][0], 101);
+    assert_eq!(rows[95]["ready"], true);
+    assert_eq!(rows[95]["music"]["playing"], false);
+    assert_eq!(rows[95]["music"]["started"], 0);
+}
+
+#[test]
 fn missing_cues_use_related_fallbacks_without_restarting_the_bed_or_repeating_spawn() {
     let mut world = World::new();
     let mut music = Music::default();
