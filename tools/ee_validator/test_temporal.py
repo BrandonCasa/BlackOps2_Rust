@@ -9,7 +9,7 @@ from PIL import Image
 from client import ValidationFailure
 from lighting_pairs import measure
 from temporal import (FOCAL, NEAR, TURN, _camera_check, _match_burst, _motion, _still,
-                      exposure_mask, noise, projection, trails)
+                      exposure_mask, noise, projection, sparks, trails)
 
 
 def grey(*values):
@@ -25,6 +25,18 @@ def depth(*values):
 
 
 class TemporalEvidence(unittest.TestCase):
+    def test_sparks_locate_one_blue_outlier_without_flagging_fixed_detail(self):
+        image = Image.new("RGB", (3, 2), (0, 0, 9))
+        image.putpixel((1, 0), (255, 255, 255))
+        bright = image.copy()
+        bright.putpixel((2, 1), (0, 0, 90))
+        series = [image, bright, image, image]
+        result = sparks(series, (700, 300))
+        self.assertEqual(result["peak"], 81)
+        self.assertEqual(result["over_20"], [0, 1, 0, 0])
+        self.assertEqual(result["worst"], dict(frame=1, x=702, y=301))
+        self.assertIsNone(sparks([image] * 3)["worst"])
+
     def test_linear_pairs_are_consecutive_and_ignore_padding_and_hit_distance(self):
         def row(value):
             return struct.pack("<4e", value, value, value, -8.) + bytes([255]) * 248

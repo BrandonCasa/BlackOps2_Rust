@@ -187,6 +187,13 @@ python @render @temporal --dlss quality --ray-reconstruction
   revealed background. The paired run compares an identical held scene before
   and after enabling the final lighting history. Renderer counters bracket
   asynchronous captures, so adjacent files may span several GPU frames.
+  The `sparks` section measures the largest positive RGB excursion from
+  each pixel's temporal median on the weapon, both hands, stairs, wall and
+  stone. It records the worst frame and location along with the number of
+  pixels exceeding 20 display codes in every image. Check these counts
+  separately from luminance RMS, especially on saturated blue reflections.
+  The first four motion captures and 24 pairs of pre-film lighting buffers
+  use consecutive render frames on builds with those readback hooks.
   Raw depth files use the source resolution and reverse Z. They are separate
   from the display-resolution color captures.
 

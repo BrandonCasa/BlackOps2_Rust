@@ -30,6 +30,16 @@ REGIONS = {
     "glove": (1290, 909, 1484, 1037),
     "outer_steps": (1645, 405, 1835, 530),
 }
+# Final display-space crops only. Keep the original GPU readback layout
+# unchanged so older builds and their pre-film captures remain comparable.
+SPARK_REGIONS = {
+    "weapon": (1206, 668, 1380, 855),
+    "support_hand": (1140, 928, 1290, 1078),
+    "glove": (1300, 895, 1590, 1024),
+    "stairs": (1670, 415, 1830, 500),
+    "wall": REGIONS["dark_wall"],
+    "stone": REGIONS["flat_stone"],
+}
 SILHOUETTES = {
     "pan": (180, 118, 1750, 484),
     "melee": (651, 550, 1593, 827),
@@ -255,6 +265,35 @@ def _transition(name, holds, images):
         ]
 
 
+def sparks(images, origin=(0, 0)):
+    """Catch even a single coloured flash hidden by a low average luma RMS."""
+    check(len(images) >= 3, "Need a stationary series for per-pixel comparison")
+    w, h = images[0].size
+    check(all(im.size == (w, h) and im.mode == "RGB" for im in images), "Changed spark viewport")
+    n = len(images)
+    # Each pixel gets its own RGB reference. A permanent sharp highlight
+    # or a bright seam in an authored texture is not a temporal outlier.
+    values = [im.tobytes() for im in images]
+    middle = n // 2
+    if n % 2:
+        reference = bytes(sorted(v)[middle] for v in zip(*values))
+    else:
+        reference = bytes(round(sum(sorted(v)[middle-1:middle+1]) / 2) for v in zip(*values))
+    base = Image.frombytes("RGB", (w, h), reference)
+    counts, peak, worst = [], 0, None
+    for index, image in enumerate(images):
+        red, green, blue = ImageChops.subtract(image, base).split()
+        change = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        histogram = change.histogram()
+        counts.append(sum(histogram[21:]))
+        maximum = change.getextrema()[1]
+        if maximum > peak:
+            peak = maximum
+            p = change.tobytes().index(peak)
+            worst = dict(frame=index, x=p % w + origin[0], y=p // w + origin[1])
+    return dict(peak=peak, worst=worst, over_20=counts, mean_over_20=sum(counts)/n)
+
+
 def assess(report):
     holds = report["holds"]
     errors = {}
@@ -263,14 +302,19 @@ def assess(report):
             errors[name] = "Incomplete capture series"
             continue
         crops = {key: [] for key in REGIONS}
+        colors = {key: [] for key in SPARK_REGIONS} if name in ("off", "on", "static") else {}
         images = []
         for frame in hold["frames"]:
             with Image.open(frame["path"]) as image:
                 for key, box in REGIONS.items():
                     crops[key].append(image.crop(box).convert("L"))
+                for key in colors:
+                    colors[key].append(image.crop(SPARK_REGIONS[key]).convert("RGB"))
                 if name in SILHOUETTES:
                     images.append(image.crop(SILHOUETTES[name]).convert("L"))
         hold["regions"] = {key: noise(values, REGIONS[key][:2]) for key, values in crops.items()}
+        if colors:
+            hold["sparks"] = {k: sparks(v, SPARK_REGIONS[k][:2]) for k, v in colors.items()}
         if images:
             try:
                 _transition(name, holds, images)
