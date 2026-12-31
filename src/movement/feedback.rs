@@ -28,6 +28,7 @@ fn rotate(angles: Vec3) -> Quat {
 struct Frame {
     bob: Vec2,
     view: Vec3,
+    dive_view: Vec3,
     weapon: Transform,
     landing: f32,
 }
@@ -57,6 +58,7 @@ pub struct MotionFeedback {
     step_age: f32,
     landing: f32,
     landing_age: f32,
+    dive_impact: Option<f32>,
     damage: Vec2,
     damage_age: f32,
     recoil: Recoil,
@@ -65,6 +67,9 @@ pub struct MotionFeedback {
 
 impl MotionFeedback {
     pub(crate) fn land(&mut self, event: &Landing) {
+        if event.diving {
+            self.dive_impact = Some(0.);
+        }
         let height = if event.damage_percent == 0 {
             event.impact_height / UNIT
         } else {
@@ -115,10 +120,35 @@ impl MotionFeedback {
 
     pub(crate) fn camera(&self, player: &Player, fraction: f32) -> (Vec3, Vec3) {
         let bob = self.previous.bob.lerp(self.current.bob, fraction);
-        let angles = self.previous.view.lerp(self.current.view, fraction);
+        // The shoulder roll and impact are camera feedback only. They must
+        // never rotate movement commands, stored aim, or the simulated shot.
+        let angles = (self.previous.view + self.previous.dive_view)
+            .lerp(self.current.view + self.current.dive_view, fraction);
         let rotation = Self::rotation(player, angles);
         let offset = rotation * Vec3::X * bob.x + Vec3::Y * bob.y;
         (offset, angles)
+    }
+
+    fn dive_view(&mut self, mobility: &Mobility, dt: f32) -> Vec3 {
+        // Local camera tuning in degrees. Follow the real flight and contact
+        // events, so a short dive into a wall and a drop land at the right time.
+        let mut target = Vec3::ZERO;
+        if let Some(dive) = mobility.dive.filter(|d| d.slide_remaining.is_none()) {
+            let t = (dive.elapsed / 0.4).clamp(0., 1.);
+            let tip = t * t * (3. - 2. * t);
+            target = Vec3::new((-2.4_f32).lerp(2.1, tip), 0., 2.5 - 1.4 * tip);
+        }
+        if let Some(age) = self.dive_impact {
+            // A short compression and a smaller rebound, damped through the slide.
+            let phase = age * TAU / 0.18;
+            let decay = (-age * 15.).exp();
+            target += Vec3::new(7.5 * phase.cos(), 0.7 * phase.sin(), -4. * phase.cos()) * decay;
+            self.dive_impact = (age + dt < 0.30).then_some(age + dt);
+        }
+        if target == Vec3::ZERO && self.previous.dive_view.length_squared() < 1e-6 {
+            return Vec3::ZERO;
+        }
+        self.previous.dive_view.lerp(target, 1. - (-dt * 32.).exp())
     }
 
     pub(crate) fn weapon_pose(&self, fraction: f32, camera: Quat) -> Transform {
@@ -228,6 +258,7 @@ impl MotionFeedback {
         self.aim_through_weapon = ads > 0. && scoped == 0.;
         self.current = Frame {
             view,
+            dive_view: self.dive_view(mobility, dt),
             bob: displacement,
             landing: landing
                 * if inventory.attachment() == "rangefinder" {
@@ -428,6 +459,35 @@ fn damage_curve(age: f32) -> f32 {
 
 fn wrap(degrees: f32) -> f32 {
     (degrees + 180.).rem_euclid(360.) - 180.
+}
+
+#[test]
+fn dive_roll_tracks_flight_and_landing_without_rotating_simulated_aim() {
+    let player = Player::standing(&default(), 0.);
+    let mut mobility = Mobility::default();
+    let mut feedback = MotionFeedback::default();
+    let dt = 1. / 60.;
+    mobility.launch_dive(0.);
+    let step = |feedback: &mut MotionFeedback, mobility: &Mobility| {
+        feedback.previous = feedback.current;
+        feedback.current.dive_view = feedback.dive_view(mobility, dt);
+        assert_eq!(feedback.aim_rotation(&player), Quat::IDENTITY);
+        feedback.camera(&player, 1.).1
+    };
+    let mut air = Vec3::ZERO;
+    for i in 0..12 {
+        mobility.dive.as_mut().unwrap().elapsed = i as f32 * dt;
+        air = step(&mut feedback, &mobility);
+    }
+    assert!(air.z > 1.5 && air.x < 0.);
+    mobility.dive = None;
+    feedback.dive_impact = Some(0.);
+    let impact = step(&mut feedback, &mobility);
+    assert!(impact.x > 2. && impact.z < 0.);
+    for _ in 0..30 {
+        step(&mut feedback, &mobility);
+    }
+    assert_eq!(feedback.camera(&player, 1.).1, Vec3::ZERO);
 }
 
 #[derive(Default)]
