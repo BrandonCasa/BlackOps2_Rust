@@ -81,7 +81,7 @@ def main():
     parser.add_argument("--side", choices=("maxis", "richtofen"), help="Story branch for the three Victis maps")
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
-    checks = ("weapons", "perks", "range", "ads-walk", "staff-effects", "blade")
+    checks = ("weapons", "perks", "range", "ads-walk", "staff-effects", "blade", "audio", "locomotion")
     puddles = ("puddle-union", "puddle-overlap", "puddle-growth")
     parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment", *checks,
                                             "ejection", "sliquifier", *puddles, "movement-devices"))
@@ -100,6 +100,10 @@ def main():
     parser.add_argument("--dlss", choices=("off", "dlaa", "quality", "balanced", "performance", "ultra_performance"),
                         help="Select a resolution for the isolated rendering check (default off)")
     parser.add_argument("--ray-reconstruction", action="store_true", help="Require DLSS Ray Reconstruction")
+    parser.add_argument("--render-probe", choices=("scene", "muzzle", "contacts", "emissive", "temporal", "bloom"),
+                        default="scene", help="Focused comparison for --until rendering")
+    parser.add_argument("--temporal-lighting", choices=("default", "off", "on", "pair"), default="default",
+                        help="Compare lighting history in --render-probe temporal")
     parser.add_argument("--quit", action="store_true", help="Close this run's process after saving its report")
     parser.add_argument("--build", action="store_true")
     display = parser.add_mutually_exclusive_group()
@@ -107,6 +111,10 @@ def main():
     display.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.render_probe != "scene" and args.until != "rendering":
+        parser.error("--render-probe requires --until rendering")
+    if args.temporal_lighting != "default" and args.render_probe != "temporal":
+        parser.error("--temporal-lighting requires --render-probe temporal")
     if args.all_weapons and args.until != "ads-walk":
         parser.error("--all-weapons requires --until ads-walk")
     if not 1 <= args.port <= 65535:
@@ -127,6 +135,14 @@ def main():
             parser.error("Rendering checks use a fresh match and an isolated save")
         args.renderer = args.renderer or "balanced"
         args.dlss = args.dlss or "off"
+        if args.render_probe in ("emissive", "temporal") and args.map != "origins":
+            parser.error("The Crazy Place comparisons require --map origins")
+        if args.render_probe == "emissive" and args.renderer == "original":
+            parser.error("The emissive lighting comparison requires a ray-traced renderer")
+        if args.render_probe == "contacts" and args.map != "buried":
+            parser.error("The glove and grip comparisons require --map buried")
+        if args.render_probe in ("temporal", "bloom") and args.speed != 1:
+            parser.error("Use --speed 1 for temporal or bloom comparisons")
         if args.ray_reconstruction and (args.renderer == "original" or args.dlss == "off"):
             parser.error("Ray Reconstruction requires ray tracing and a DLSS resolution")
         steps = ("rendering",)
@@ -207,13 +223,23 @@ def main():
         # Only an explicit --profile may carry campaign progress between runs.
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("ORIGINS_VALIDATOR_", "ORIGINS_MP_"))}
-        if until in ("rendering", "sliquifier", *puddles, "blade"):
+        if until in ("rendering", "sliquifier", *puddles, "blade", "audio"):
             env["ORIGINS_VALIDATOR_INSPECT_FRAME"] = "1"
         env["LOCALAPPDATA"] = str(report)
-        if until in checks or until in ("sliquifier", *puddles):
+        if until in checks or until in ("sliquifier", *puddles) or args.render_probe == "bloom":
             env["ORIGINS_VALIDATOR_WEAPONS"] = "1"
-        if until in ("range", "staff-effects", "blade"):
+        if until in ("range", "staff-effects", "blade", "audio", "locomotion") or args.render_probe in (
+                "contacts", "temporal", "bloom"):
             env["ORIGINS_VALIDATOR_RANGE"] = "1"
+        if until == "audio":
+            env["ORIGINS_VALIDATOR_AUDIO"] = "1"
+        if args.render_probe in ("contacts", "muzzle", "temporal"):
+            env["ORIGINS_VALIDATOR_CAPTURE_DEPTH"] = "1"
+        if args.temporal_lighting != "default":
+            env["ORIGINS_TEMPORAL_LIGHTING"] = "0" if args.temporal_lighting in ("off", "pair") else "1"
+            if args.temporal_lighting == "pair":
+                from temporal import REGIONS
+                env["ORIGINS_VALIDATOR_LIGHT_PAIRS"] = json.dumps(list(REGIONS.values()))
         if until == "movement-devices":
             env["ORIGINS_VALIDATOR_DEVICES"] = "1"
         if args.renderer:
@@ -280,9 +306,30 @@ def main():
         if not args.setup_only:
             for name in steps:
                 print(f"Running {name}; report: {report}", flush=True)
-                if name == "rendering":
+                if name == "rendering" and args.render_probe == "temporal":
+                    from temporal import rendering
+                    result["increments"]["temporal"] = rendering(client, args.dlss, args.ray_reconstruction,
+                                                                 lighting=args.temporal_lighting)
+                elif name == "rendering" and args.render_probe == "bloom":
+                    from bloom import validate
+                    result["increments"]["bloom"] = validate(client, args.map, args.assets.resolve())
+                elif name == "rendering" and args.render_probe != "scene":
+                    if args.render_probe == "contacts":
+                        from contacts import validate_contacts as rendering
+                    elif args.render_probe == "emissive":
+                        from emissive import rendering
+                    else:
+                        from muzzle import rendering
+                    result["increments"][args.render_probe] = rendering(client, args.dlss, args.ray_reconstruction)
+                elif name == "rendering":
                     from rendering import rendering
                     result["increments"][name] = rendering(client, args.dlss, args.ray_reconstruction)
+                elif name == "audio":
+                    from audio_probe import validate_audio
+                    result["increments"][name] = validate_audio(client, args.map, args.assets.resolve())
+                elif name == "locomotion":
+                    from locomotion import validate
+                    result["increments"][name] = validate(client, args.map, args.assets.resolve())
                 elif name == "weapons":
                     from weapons import weapons
                     result["increments"][name] = weapons(client, args.map, args.assets.resolve())

@@ -156,6 +156,42 @@ Use the asset exporter's Python environment for its existing Pillow installation
 These isolated matches save their graphics settings, profile, PNGs and measurements
 inside the report directory. Each command launches one game and waits for shutdown.
 
+Use a focused render probe to hold a pose and change one rendering contribution.
+The window stays visible. These examples use a development build with the local
+map library and save a separate report for each run.
+
+```powershell
+$render = @("tools/ee_validator/run.py", "--until", "rendering", "--speed", "1", "--windowed", "--quit")
+python @render --map buried --renderer original --render-probe contacts
+python @render --map tranzit --renderer original --render-probe bloom
+python @render --map dierise --renderer original --render-probe muzzle
+python @render --map origins --renderer balanced --render-probe emissive
+$temporal = @("--map", "origins", "--renderer", "balanced", "--render-probe", "temporal", "--temporal-lighting", "pair")
+python @render @temporal --dlss off
+python @render @temporal --dlss quality
+python @render @temporal --dlss quality --ray-reconstruction
+```
+
+* `contacts` compares two off/on pairs for the ballistic knife, AN-94 and
+  M1911. Inspect the depth-selected wrist, grip and palm samples in
+  `contacts.json`. The measurements use a repeatable Buried pose.
+* `muzzle` checks the same M14 shot on any of the four maps, separating
+  direct flash from the glow added by the lens. The depth mask distinguishes
+  pixels on the weapon from pixels just beside it.
+* `bloom` compares matched light sources with and without the convolution
+  pass. TranZit adds the stationary depot light and a screen-edge test.
+* `emissive` enters the Crazy Place via the gramophone and portal. Compare
+  nearby stone and distant controls with each light enabled, disabled and
+  restored at two animation phases.
+* `temporal` samples a static pose, a one-step turn, a melee swing and a
+  revealed background. The paired run compares an identical held scene before
+  and after enabling the final lighting history. Renderer counters bracket
+  asynchronous captures, so adjacent files may span several GPU frames.
+  Raw depth files use the source resolution and reverse Z. They are separate
+  from the display-resolution color captures.
+
+The ordinary rendering check remains the default without `--render-probe`.
+
 ```powershell
 $python = "target/tools/python-3.13.9/tools/python.exe"
 $options = @("tools/ee_validator/run.py", "--until", "rendering", "--speed", "1", "--windowed", "--quit")

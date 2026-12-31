@@ -37,9 +37,14 @@ class MuzzleOcclusion(unittest.TestCase):
         stats = occlusion([leak, off, leak], [mask] * 3)
         self.assertEqual(stats["weapon"]["brighter"], 440)
         self.assertEqual(occlusion([leak, off, lit], [mask] * 3)["weapon"]["brighter"], 0)
+        self.assertEqual(stats["periphery"]["luma_gain"], 0)
+        white = Image.new("RGB", mask.size, "white")
+        exposure = occlusion([white, off, white], [mask] * 3)["periphery"]
+        self.assertEqual(exposure["clipped_gain"], 1)
+        self.assertEqual(exposure["luma_gain"], 255)
 
     def test_tracer_uses_the_tag_at_fire_time_even_when_the_flash_follows_recoil(self):
-        flash = dict(socket="tag_flash", live=[1, 2, 3], socket_offset=[1, 2, 3], origin=[1, 2, 2.94])
+        flash = dict(socket="tag_flash", tag=[1, 2, 3], live=[1, 2, 3], socket_offset=[1, 2, 3], origin=[1, 2, 2.94])
         sample = dict(flashes=[flash], tracers=[dict(origin=[1, 2, 2.94])])
         self.assertEqual(_origin(sample), flash)
         sample["tracers"][0]["origin"] = [1, 2, 3]

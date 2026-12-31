@@ -43,14 +43,39 @@ class Runner(unittest.TestCase):
             self.assertEqual("ORIGINS_VALIDATOR_BACKGROUND" in env, "--background" in options)
             self.assertEqual("ORIGINS_VALIDATOR_WINDOWED" in env, "--windowed" in options)
             check = options[options.index("--until") + 1] if "--until" in options else None
-            self.assertEqual("ORIGINS_VALIDATOR_WEAPONS" in env, check in (
+            probe = options[options.index("--render-probe") + 1] if "--render-probe" in options else None
+            self.assertEqual("ORIGINS_VALIDATOR_WEAPONS" in env, probe == "bloom" or check in (
                 "sliquifier", "puddle-union", "puddle-overlap", "puddle-growth", "weapons", "perks", "range", "ads-walk",
-                "staff-effects", "blade"))
-            self.assertEqual("ORIGINS_VALIDATOR_RANGE" in env, check in ("range", "staff-effects", "blade"))
+                "staff-effects", "blade", "audio", "locomotion"))
+            self.assertEqual("ORIGINS_VALIDATOR_RANGE" in env, check in ("range", "staff-effects", "blade", "audio", "locomotion")
+                             or probe in ("contacts", "temporal", "bloom"))
+            self.assertEqual("ORIGINS_VALIDATOR_CAPTURE_DEPTH" in env, probe in ("contacts", "temporal", "muzzle"))
+            self.assertEqual("ORIGINS_VALIDATOR_AUDIO" in env, check == "audio")
             self.assertEqual("ORIGINS_VALIDATOR_DEVICES" in env, check == "movement-devices")
             self.assertEqual("ORIGINS_VALIDATOR_INSPECT_FRAME" in env, check in (
-                "sliquifier", "puddle-union", "puddle-overlap", "puddle-growth", "rendering", "blade"))
+                "sliquifier", "puddle-union", "puddle-overlap", "puddle-growth", "rendering", "blade", "audio"))
             return process, summary
+
+    @patch.dict("os.environ", ORIGINS_VALIDATOR_CAPTURE_DEPTH="1", ORIGINS_VALIDATOR_AUDIO="1")
+    def test_focused_checks_enable_only_the_required_instrumentation(self):
+        for probe in ("scene", "muzzle", "contacts", "temporal", "emissive", "bloom"):
+            with self.subTest(probe=probe):
+                name = "buried" if probe == "contacts" else "origins"
+                self.run_with_foreign_endpoint("--until", "rendering", "--map", name, "--render-probe",
+                                               probe, "--speed", "1", "--windowed")
+        self.run_with_foreign_endpoint("--until", "audio", "--speed", "1", "--windowed")
+        self.run_with_foreign_endpoint("--until", "locomotion", "--speed", "50", "--windowed")
+
+    def test_wrong_render_probe_combinations_do_not_start_a_player(self):
+        for args in (["--render-probe", "temporal"], ["--until", "rendering", "--render-probe", "contacts"],
+                     ["--until", "rendering", "--render-probe", "emissive", "--renderer", "original"],
+                     ["--until", "rendering", "--render-probe", "temporal", "--speed", "50"],
+                     ["--until", "rendering", "--temporal-lighting", "pair"]):
+            with self.subTest(args=args), patch("sys.argv", ["run.py", *args]), patch("sys.stderr"), \
+                    patch("run.Path.mkdir") as create, self.assertRaises(SystemExit) as error:
+                run.main()
+            self.assertEqual(error.exception.code, 2)
+            create.assert_not_called()
 
     @patch.dict("os.environ", ORIGINS_VALIDATOR_WEAPONS="1", ORIGINS_VALIDATOR_RANGE="1")
     def test_sliding_receipts_do_not_enable_range_assists(self):

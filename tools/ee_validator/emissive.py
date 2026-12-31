@@ -28,9 +28,49 @@ FIRE = {
     "stone_left": (48, 326, 125, 465),
     "stone_back": (1320, 415, 1550, 529),
     "stone_steps": (350, 609, 543, 649),
-    "stone_ceiling": (729, 154, 1210, 263),
+    "overhead_plinth": (729, 154, 1210, 263),
     "emitter": (565, 845, 730, 944),
 }
+# The plinth rises through a stone surround. Its rim and the adjacent
+# steps catch light at grazing angles. The central plate emits its own
+# light and the distant columns are useful controls, not nearby receivers.
+RIM = {
+    "stone_rim_left": (132, 721, 177, 740),
+    "stone_rim_right": (1702, 706, 1757, 729),
+    "stone_step_near": (1786, 707, 1860, 735),
+    "stone_step_far": (1518, 567, 1591, 592),
+}
+
+
+def boxes(site):
+    offset = {"water": 0, "lightning": 34, "fire": 302}[site]
+    receivers = {name: (x, y + offset, right, bottom + offset)
+                 for name, (x, y, right, bottom) in RIM.items()}
+    return (FIRE if site == "fire" else PLINTH) | receivers
+
+
+def lit_receivers(samples):
+    """Require the same nearby stone to respond in both animation phases."""
+    return sorted((site, name) for site in POSES for name in RIM
+                  if {sample["phase"] for sample in samples if sample["site"] == site
+                      and sample["areas"][name]["detected"]} == {0, 1})
+
+
+def darkened_receivers(samples):
+    """Flag a stone or control area only if both on frames lose light in both phases."""
+    losses = {}
+    for sample in samples:
+        for name, area in sample["areas"].items():
+            if name == "emitter":
+                continue
+            lit, baseline, restored = area["luma"]
+            # Allow a code value, 3% exposure drift, and twice the on/on mean
+            # drift. Pixel noise averages out across a patch of stone, so use
+            # half its mean absolute difference as an additional safety margin.
+            tolerance = max(1.0, baseline * 0.03, 2 * abs(lit - restored), area["repeat_error"] * 0.5)
+            if baseline - max(lit, restored) > tolerance:
+                losses.setdefault((sample["site"], name), set()).add(sample["phase"])
+    return sorted(key for key, phases in losses.items() if phases == {0, 1})
 
 
 def _measure(images, box):
@@ -99,7 +139,7 @@ def _record(client, site, phase, aim):
     tag = f"crazy-{site}-{phase:02}"
     frames = [_capture(client, f"{tag}-{name}", state, enabled)
               for name, enabled in (("on", True), ("off", False), ("restored", True))]
-    areas = compare(frames, FIRE if site == "fire" else PLINTH)
+    areas = compare(frames, boxes(site))
     print(tag, "on/off/on gains", {k: round(v["gain"], 2) for k, v in areas.items()}, flush=True)
     return dict(site=site, phase=phase, frames=frames, areas=areas, aim=aim,
                 feet=state["player"]["feet"], eye=state["player"]["eye"],
@@ -154,12 +194,14 @@ def rendering(client, dlss, reconstruction):
             before = sample
         if site != next(reversed(POSES)):
             leave_portal(client, site, index)
-    result["lit_receivers"] = sorted({(sample["site"], name) for sample in result["samples"]
-                                      for name, area in sample["areas"].items()
-                                      if name.startswith("stone_") and area["detected"]})
+    result["lit_receivers"] = lit_receivers(result["samples"])
+    result["darkened_receivers"] = darkened_receivers(result["samples"])
     save()
     if not all(s["frames"][0]["lights"]["animated"] > 0 for s in result["samples"]):
         raise ValidationFailure("No animated emission materials were active in a Crazy Place sample")
-    if not result["lit_receivers"]:
-        raise ValidationFailure("No repeatable emissive lighting increase on the measured stone surfaces")
+    missing = set(POSES) - {site for site, _ in result["lit_receivers"]}
+    if missing:
+        raise ValidationFailure(f"No adjacent stone lit in both phases at {sorted(missing)}")
+    if result["darkened_receivers"]:
+        raise ValidationFailure(f"Emissive lighting repeatedly darkened stone at {result['darkened_receivers']}")
     return result

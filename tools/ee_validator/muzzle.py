@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import time
 
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from client import ValidationFailure
 from routes import capture
@@ -57,6 +57,16 @@ def occlusion(images, masks):
     for name, area in (("weapon", interior), ("beside", edge), ("outside", background)):
         counts[name] = dict(pixels=area.histogram()[255],
                             brighter=ImageChops.multiply(bright, area).histogram()[255])
+    # The lens bloom may brighten the sight. It should not alter the
+    # exposure across the whole view. Exclude the flash, text and HUD.
+    control = Image.new("L", a.size, 0)
+    for start, end in ((0, w // 4), (w * 3 // 4, w)):
+        control.paste(255, (start, h // 5, end, h * 4 // 5))
+    stable = ImageChops.darker(a, c)
+    luma = [ImageStat.Stat(im.convert("L"), control).mean[0] for im in (stable, b)]
+    clipped = [sum(_peak(im).histogram(control)[254:]) for im in (stable, b)]
+    counts["periphery"] = dict(luma_gain=luma[0] - luma[1],
+                               clipped_gain=(clipped[0] - clipped[1]) / control.histogram()[255])
     return counts
 
 
@@ -105,6 +115,8 @@ def _origin(evidence):
     flash = flashes[0]
     if math.dist(flash["live"], flash["socket_offset"]) > 0.001:
         raise ValidationFailure("Attached flash left its live animated muzzle")
+    if math.dist(flash["tag"], flash["socket_offset"]) > 0.001:
+        raise ValidationFailure("The M14 has a zero-offset muzzle on this map")
     if not evidence["tracers"]:
         raise ValidationFailure("Third M14 shot had no live tracer")
     if not any(math.dist(row["origin"], flash["origin"]) < 0.001 for row in evidence["tracers"]):
@@ -156,27 +168,39 @@ def rendering(client, dlss, reconstruction):
             state = _step(client, state["control"]["tick"], aim, False)
         if not state["muzzle"]["attached_draws"]:
             continue
-        frames = [_sample(client, state, f"muzzle-{step}-{label}", enabled)
-                  for label, enabled in (("on", True), ("off", False), ("restored", True))]
-        result["frames"].extend(frames)
-        save()
-        size = frames[0]["width"], frames[0]["height"]
-        active = size if dlss == "off" else state["renderer"]["size"]
-        images = []
-        for frame in frames:
-            with Image.open(frame["path"]) as image:
-                images.append(image.convert("RGB"))
-        masks = [depth_mask(Path(frame["depth"]), size, active) for frame in frames]
-        stats = occlusion(images, masks)
-        result["comparisons"].append(dict(step=step, evidence=state["muzzle"], **stats))
-        print(level, "muzzle", step, stats, flush=True)
-        save()
+        for bloom in (True, False):
+            client.send(dict(op="render_feature", feature="film_bloom", enabled=bloom),
+                        label="Compare normal film and the same image before lens bloom")
+            prefix = f"muzzle-{step}" if bloom else f"muzzle-{step}-direct"
+            frames = [_sample(client, state, f"{prefix}-{label}", enabled)
+                      for label, enabled in (("on", True), ("off", False), ("restored", True))]
+            result["frames"].extend(frames)
+            save()
+            size = frames[0]["width"], frames[0]["height"]
+            active = size if dlss == "off" else state["renderer"]["size"]
+            images = []
+            for frame in frames:
+                with Image.open(frame["path"]) as image:
+                    images.append(image.convert("RGB"))
+            masks = [depth_mask(Path(frame["depth"]), size, active) for frame in frames]
+            stats = occlusion(images, masks)
+            result["comparisons"].append(dict(step=step, bloom=bloom, evidence=state["muzzle"], **stats))
+            print(level, prefix, stats, flush=True)
+            save()
+        client.send(dict(op="render_feature", feature="film_bloom", enabled=True),
+                    label="Restore the ordinary film pipeline")
     client.send(dict(op="resume"))
     client.wait(lambda s: s["game_state"] == "Playing", realtime=True)
-    if not any(c["outside"]["brighter"] >= 50 and c["beside"]["brighter"] >= 5
-               for c in result["comparisons"]):
-        raise ValidationFailure("No repeatable muzzle flash immediately beside the weapon silhouette")
+    for bloom in (True, False):
+        if not any(c["bloom"] == bloom and c["outside"]["brighter"] >= 50 and c["beside"]["brighter"] >= 5
+                   for c in result["comparisons"]):
+            raise ValidationFailure(f"No repeatable flash beside the weapon with bloom={bloom}")
     for sample in result["comparisons"]:
+        scene = sample["periphery"]
+        if scene["luma_gain"] > 2 or scene["clipped_gain"] > 0.001:
+            raise ValidationFailure(f"Muzzle overexposed distant parts of the frame: {scene}")
+        if sample["bloom"]:
+            continue
         gun = sample["weapon"]
         if gun["pixels"] < 1000 or gun["brighter"] > max(10, gun["pixels"] * 0.002):
             raise ValidationFailure(f"Insufficient weapon depth or flash leaked across the gun: {gun}")
