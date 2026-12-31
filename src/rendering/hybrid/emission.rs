@@ -100,13 +100,17 @@ enum Program {
     Scroll,
     Tendril,
     Staff,
+    CharacterEmber,
+    CharacterReveal,
+    Fritz,
+    Eyes,
 }
 
 impl Program {
     fn animated(self) -> bool {
         !matches!(
             self,
-            Self::Color | Self::Masked | Self::ScriptedGlow | Self::ScriptMulti
+            Self::Color | Self::Masked | Self::ScriptedGlow | Self::ScriptMulti | Self::Eyes
         )
     }
 }
@@ -121,6 +125,9 @@ pub(in crate::rendering) struct Material {
 
 impl Material {
     fn at_cues(mut self, cues: &[Vec4; 4]) -> Self {
+        if self.program == Program::Eyes {
+            self.source[0].x = cues[2].y;
+        }
         if let Some(off) = self.staff_off {
             if cues[1].y >= self.source[10].w {
                 self.source[9].z = self.source[10].x;
@@ -338,24 +345,45 @@ impl Material {
                 result
             }
             SourceCharacter {
-                emission: Some(map),
+                base,
+                emission,
+                mask,
+                reveal,
                 program,
                 constants,
                 ..
             } => {
                 use crate::rendering::native_model::SourceCharacterProgram::*;
-                match program {
-                    SkinEmissive | ClothEmissive => Self::single(map, constants.source[0].w, true),
-                    RevealEmissive { .. } => Self::single(map, constants.source[0].x, false),
-                    _ => Self::single(map, 1., false),
-                }
+                let source = constants.source;
+                let texture = |layer: &Option<MaterialTexture>| Some(layer.as_ref()?.0.id());
+                let diffuse = base.color_map.0.id();
+                let (program, middle, back) = match program {
+                    SkinEmissive | ClothEmissive => {
+                        return Some(Self::single(emission.as_ref()?, source[0].w, true));
+                    }
+                    Glass => return Some(Self::single(&base.color_map, source[0].w, true)),
+                    Ember => (Program::CharacterEmber, texture(mask)?, texture(reveal)?),
+                    RevealEmissive { .. } => (Program::CharacterReveal, diffuse, texture(mask)?),
+                    Fritz { .. } => (Program::Fritz, diffuse, texture(reveal)?),
+                    Hair | Skin { .. } => return None,
+                };
+                let mut result = Self::single(emission.as_ref()?, 1., false);
+                result.program = program;
+                result.layers[1] = middle;
+                result.layers[2] = back;
+                result.source[..source.len()].copy_from_slice(&source);
+                result
             }
             Unlit {
                 base,
                 program: NativeModelUnlitProgram::Add,
                 scale_rgb,
             } => Self::single(base, scale_rgb.x.max(0.).sqrt(), false),
-            ZombieEyes(texture) => Self::single(texture, 1., false),
+            ZombieEyes(texture) => {
+                let mut result = Self::single(texture, 0., false);
+                result.program = Program::Eyes;
+                result
+            }
             Effect {
                 program,
                 textures,
@@ -641,6 +669,60 @@ mod tests {
         let glow = Material::model(&plinth).unwrap();
         assert!(glow.program == Program::Plinth && glow.program.animated());
         assert_eq!(glow.source, source);
+    }
+
+    #[test]
+    fn animated_characters_keep_their_own_texture_roles_and_script_controls() {
+        use crate::rendering::native_model::{
+            NativeModelTextures, NativeSourceCharacterConstants, SourceCharacterProgram,
+        };
+        let mut images = Assets::<Image>::default();
+        let [glow, diffuse, mask, reveal] = std::array::from_fn(|_| images.add(Image::default()));
+        let mut source = [Vec4::ZERO; 5];
+        source[4].x = 1.2;
+        let model = |program| NativeModelMaterial::SourceCharacter {
+            base: NativeModelTextures {
+                color_map: (diffuse.clone(), default()),
+                normal_map: default(),
+                reflection_probe: default(),
+            },
+            program,
+            emission: Some((glow.clone(), default())),
+            mask: Some((mask.clone(), default())),
+            reveal: Some((reveal.clone(), default())),
+            constants: NativeSourceCharacterConstants { source },
+            specular: default(),
+        };
+        for (program, expected, middle, back) in [
+            (
+                SourceCharacterProgram::Ember,
+                Program::CharacterEmber,
+                mask.id(),
+                reveal.id(),
+            ),
+            (
+                SourceCharacterProgram::RevealEmissive { cutout: false },
+                Program::CharacterReveal,
+                diffuse.id(),
+                mask.id(),
+            ),
+            (
+                SourceCharacterProgram::Fritz { cutout: true },
+                Program::Fritz,
+                diffuse.id(),
+                reveal.id(),
+            ),
+        ] {
+            let lamp = Material::model(&model(program)).unwrap();
+            assert!(lamp.program == expected && lamp.program.animated());
+            assert_eq!(lamp.layers, [glow.id(), middle, back]);
+            assert_eq!(lamp.source[4].x, 1.2);
+        }
+        let eyes = Material::model(&NativeModelMaterial::ZombieEyes((glow, default()))).unwrap();
+        let mut cues = [Vec4::ZERO; 4];
+        assert_eq!(eyes.at_cues(&cues).source[0].x, 0.);
+        cues[2].y = 3.;
+        assert_eq!(eyes.at_cues(&cues).source[0].x, 3.);
     }
 
     #[test]

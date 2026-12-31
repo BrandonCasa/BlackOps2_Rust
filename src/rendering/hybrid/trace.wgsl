@@ -302,6 +302,7 @@ struct Lamps {
     first: Candidate,
     second: Candidate,
     spare: Candidate,
+    area: Candidate,
 }
 
 fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
@@ -309,6 +310,8 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
     var first: Candidate;
     var second: Candidate;
     var spare: Candidate;
+    var area: Candidate;
+    var next_area: Candidate;
     for (var i = span.x; i < span.y; i++) {
         let light = grid.lights[i];
         let delta = light.position_radius.xyz - p;
@@ -321,8 +324,20 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
         let dir = delta / d;
         let rgb = light_color(light) * (dot(n, dir) * falloff(light, -dir, d));
         let power = luminance(rgb);
-        if power <= max(0.0001, select(second.power, spare.power, budget == 2u)) { continue; }
+        if power <= 0.0001 { continue; }
         let candidate = Candidate(rgb, power, dir, d - light.shell, light.emitter_radius / d, i);
+        // Direct diffuse spill must not evict an authored lamp, its shadow
+        // fallback, or its specular lobe, even if the surface is brighter.
+        if is_emitter(light) {
+            if power > area.power {
+                next_area = area;
+                area = candidate;
+            } else if power > next_area.power {
+                next_area = candidate;
+            }
+            continue;
+        }
+        if power <= select(second.power, spare.power, budget == 2u) { continue; }
         if power > first.power {
             spare = second;
             second = first;
@@ -334,7 +349,10 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
             spare = candidate;
         }
     }
-    return Lamps(first, second, spare);
+    if first.power == 0.0 {
+        return Lamps(area, next_area, Candidate(), Candidate());
+    }
+    return Lamps(first, second, spare, area);
 }
 
 // Earth's sun subtends 0.53 degrees. Offsetting rays on its disk makes
@@ -357,16 +375,30 @@ fn unblocked(p: vec3f, c: Candidate, uv: vec2f) -> bool {
     return distance <= light.shell + 2.0 * BIAS || visible(p, ray / distance, distance - light.shell);
 }
 
-fn irradiance_at(p: vec3f, n: vec3f) -> vec3f {
+struct Irradiance {
+    rgb: vec3f,
+    emitter: u32, // grid index + 1, zero when no area source reached the receiver
+}
+
+fn irradiance_at(p: vec3f, n: vec3f) -> Irradiance {
     let cosine = saturate(dot(n, view.sun_direction.xyz));
-    var sun = vec3f(0);
+    var result: Irradiance;
     if cosine > 0.0 && any(view.sun_rgb.xyz > vec3f(0)) && sun_visible(p, disk()) {
-        sun = view.sun_rgb.xyz * cosine;
+        result.rgb = view.sun_rgb.xyz * cosine;
     }
     let lights = lamps_at(p, n, 1u);
-    if unblocked(p, lights.first, disk()) { return sun + lights.first.rgb; }
-    if unblocked(p, lights.second, disk()) { return sun + lights.second.rgb; }
-    return sun;
+    if lights.area.power > 0.0 && unblocked(p, lights.area, disk()) {
+        result.rgb += lights.area.rgb;
+        result.emitter = lights.area.id + 1u;
+    }
+    var lamp = lights.first;
+    if !unblocked(p, lamp, disk()) {
+        lamp = lights.second;
+        if !unblocked(p, lamp, disk()) { return result; }
+    }
+    result.rgb += lamp.rgb;
+    if is_emitter(grid.lights[lamp.id]) { result.emitter = lamp.id + 1u; }
+    return result;
 }
 
 struct CacheSlot {
@@ -402,27 +434,41 @@ struct Path {
     reflected_emission: vec3f,
 }
 
-// Direct visibility samples already integrate this surface over the diffuse
-// lobe. Retain its textured ray hit for reflections. Unrepresented materials,
-// distant emitters and the baseline renderer keep the original BSDF estimate.
-fn emitter_at(receiver: vec3f, hit: vec3f, tag: u32) -> vec4f {
+// A material can occur on several surfaces in a single light cell. Match
+// the closest instance, not just any source sharing the hit texture.
+fn emitter_at(receiver: vec3f, hit: vec3f, tag: u32) -> u32 {
     let span = light_span(receiver);
     var closest = 1e20;
-    var result = vec4f(0);
+    var result = 0u;
     for (var i = span.x; i < span.y; i++) {
         let lamp = grid.lights[i];
         if !is_emitter(lamp) || lamp.projector.x != f32(tag) { continue; }
         let d = distance(lamp.position_radius.xyz, hit);
         if d < closest && d <= 2.0 * lamp.emitter_radius
             && distance(receiver, lamp.position_radius.xyz) < lamp.position_radius.w {
-            result = vec4f(light_color(lamp), 1);
+            result = i + 1u;
             closest = d;
         }
     }
     return result;
 }
 
-fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
+// Use the same budget, backup rule and disk sample as the direct pass.
+// A proxy outside the budget or behind a blocker cannot replace a visible
+// textured ray hit. Only emissive hits need this extra visibility test.
+fn direct_emitter(p: vec3f, n: vec3f, source: u32, uv: vec2f, full: bool) -> bool {
+    let lights = lamps_at(p, n, select(1u, 2u, full));
+    if lights.area.power > 0.0 {
+        return lights.area.id + 1u == source && unblocked(p, lights.area, -uv.yx);
+    }
+    if lights.first.id + 1u == source && lights.first.power > 0.0 {
+        return unblocked(p, lights.first, uv.yx);
+    }
+    return lights.second.id + 1u == source && lights.second.power > 0.0 &&
+        (full || !unblocked(p, lights.first, uv.yx)) && unblocked(p, lights.second, -uv);
+}
+
+fn indirect_ray(origin: vec3f, wi: vec3f, normal: vec3f, pixel: vec2u) -> Path {
     var p = origin;
     var direction = wi;
     var result: Path;
@@ -430,6 +476,7 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
     var first_slot: CacheSlot;
     var first_albedo: vec3f;
     var first_emission: vec3f;
+    var previous_emitter = 0u;
     var old = vec3f(-1);
     for (var bounce = 0u; bounce < 2u; bounce++) {
         let hit = intersect(p, direction);
@@ -442,13 +489,19 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
         }
         let n = hit.normal;
         var glow = hit.emission;
-        if hit.emitter_tag != 0u {
-            let lamp = emitter_at(p, p + hit.distance * direction, hit.emitter_tag);
-            if lamp.a > 0.0 {
-                if bounce == 0u && any(lamp.rgb > vec3f(0)) {
-                    result.reflected_emission = glow;
+        if hit.emitter_tag != 0u && any(glow > vec3f(0)) {
+            let source = emitter_at(p, p + hit.distance * direction, hit.emitter_tag);
+            if source != 0u {
+                if !any(light_color(grid.lights[source - 1u]) > vec3f(0)) {
+                    // A live cue can turn off a surface whose atlas is static.
+                    glow = vec3f(0);
+                } else if source == previous_emitter || (bounce == 0u &&
+                    direct_emitter(p, normal, source, soft_sample(pixel), view.options.x >= 2.0)) {
+                    // The area sample accounted for diffuse light. Retain the
+                    // detailed texture exactly once for specular reflection.
+                    if bounce == 0u { result.reflected_emission = glow; }
+                    glow = vec3f(0);
                 }
-                glow = vec3f(0);
             }
         }
         p += hit.distance * direction + BIAS * n;
@@ -467,14 +520,15 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
         }
         let irradiance = irradiance_at(p, n);
         if bounce > 0u {
-            result.radiance += throughput * (glow + hit.albedo * irradiance);
+            result.radiance += throughput * (glow + hit.albedo * irradiance.rgb);
             break;
         }
         first_slot = slot;
         first_albedo = hit.albedo;
         first_emission = glow;
         old = cached;
-        result.radiance = irradiance;
+        previous_emitter = irradiance.emitter;
+        result.radiance = irradiance.rgb;
         direction = cosine_ray(n);
     }
     if first_slot.tag != 0u {
@@ -701,7 +755,7 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
         }
         let nl = dot(n, l);
         if nl <= 0.0 { continue; }
-        let path = indirect_ray(origin, l);
+        let path = indirect_ray(origin, l, n, pixel);
         let h = normalize(v + l);
         let nh = saturate(dot(n, h));
         let f = max(a2, nh * nh * (a2 - 1.0) + 1.0);
@@ -726,6 +780,10 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
     }
     let guide = pack4x8snorm(vec4f(n, select(roughness, -roughness, exposed)));
     let receiver = select(1.0, -1.0, z > 63.0 / 64.0) / world.w;
+    // A small PDF can push even a finite HDR path beyond half-float range.
+    // Keep the packed incident samples finite for the spatial estimator.
+    gi = min(gi, vec3f(65504));
+    reflection.radiance = min(reflection.radiance, vec3f(65504));
     samples[index] = Incident(receiver, guide,
         pack2x16float(gi.rg), pack2x16float(vec2f(gi.b, reflection.radiance.r)),
         pack2x16float(reflection.radiance.gb), reflection.distance);
@@ -741,14 +799,15 @@ struct Lobe {
     weight: f32,
     brightest: vec4f,
     second: f32,
-    count: u32,
     glossy_hit: bool,
 }
 
 fn include_sample(lobe: Lobe, rgb: vec3f, w: f32, glossy_hit: bool) -> Lobe {
     if w <= 0.0 { return lobe; }
     var result = lobe;
-    let intensity = max(luminance(rgb), 0.25 * max(rgb.r, max(rgb.g, rgb.b)));
+    // A tap barely grazing the depth/normal window cannot corroborate a
+    // second bright path. Rank by its effective support, before exposure.
+    let intensity = peak(rgb) * saturate(w * 4.0);
     let weighted = rgb * w;
     if intensity > lobe.brightest.a {
         result.sum += lobe.brightest.rgb;
@@ -760,23 +819,28 @@ fn include_sample(lobe: Lobe, rgb: vec3f, w: f32, glossy_hit: bool) -> Lobe {
         result.second = max(lobe.second, intensity);
     }
     result.weight += w;
-    result.count += 1u;
     return result;
 }
 
-fn resolve_lobe(lobe: Lobe, contrast: f32, preserve: f32) -> vec3f {
-    // Limit only unsupported peaks. Scale all channels together so a saturated
-    // emitter keeps its hue. Thin geometry may have no agreeing neighbors.
-    var scale = 1.0;
-    let limit = lobe.second * contrast;
-    if lobe.count >= 4u && lobe.brightest.a > limit {
-        // A narrow reflection can be a single hit surrounded by black.
-        // Keep it on smooth surfaces, bounded to one stop over film white.
-        let peak = min(lobe.brightest.a, 0.5 / max(view.sun_direction.w, 1e-6));
-        let amount = select(0.0, preserve, lobe.glossy_hit);
-        scale = mix(limit, max(limit, peak), amount) / lobe.brightest.a;
+fn resolve_lobe(lobe: Lobe, contrast: f32, rough: f32, encoded: vec3f, response: vec3f) -> vec3f {
+    if lobe.weight <= 0.0 { return vec3f(0); }
+    let inv = 1.0 / lobe.weight;
+    let supported = lobe.second * contrast;
+    var retained = 1.0;
+    if lobe.brightest.a > supported {
+        // Treat only the unsupported part of a single path as noise, even
+        // when disocclusion leaves fewer than four taps. Translate a small
+        // display-space increment to linear light at this receiver. A narrow
+        // glossy hit gets more latitude than a stray diffuse sample.
+        let gloss = select(0.0, 1.0 - smoothstep(0.08, 0.24, rough), lobe.glossy_hit);
+        let delta = (3.0 + 4.0 * gloss) / 255.0;
+        let allowance = delta * (2.0 * encoded + delta);
+        let gain = peak(lobe.brightest.rgb * (inv * view.sun_direction.w) * response / allowance);
+        retained = min(1.0, supported / lobe.brightest.a + 1.0 / max(gain, 1.0));
     }
-    return (lobe.sum + lobe.brightest.rgb * scale) / lobe.weight;
+    // Keep the path's hue. Coherent HDR, authored emission and direct
+    // lighting are independent of this single-sample allowance.
+    return (lobe.sum + lobe.brightest.rgb * retained) * inv;
 }
 
 @compute @workgroup_size(8, 8)
@@ -820,9 +884,11 @@ fn denoise(@builtin(global_invocation_id) gid: vec3u) {
             reflection = include_sample(reflection, vec3f(br.y, unpack2x16float(tap.spec_gb)), spec_w, tap.distance > 0.0);
         }
     }
-    let gi = resolve_lobe(illumination, 2.0, 0.0);
-    let preserve = 1.0 - smoothstep(0.08, 0.24, rough);
-    let spec = resolve_lobe(reflection, mix(6.0, 2.0, rough), preserve);
+    let pixel = launch_pixel(gid.xy, view.render_size);
+    let encoded = textureLoad(native_scene, pixel, 0).rgb;
+    let albedo = textureLoad(albedo_emission, pixel, 0).rgb;
+    let gi = resolve_lobe(illumination, 2.0, rough, encoded, albedo);
+    let spec = resolve_lobe(reflection, mix(4.0, 2.0, rough), rough, encoded, vec3f(1));
     samples[index] = Incident(center.depth, center.normal, pack2x16float(gi.rg),
         pack2x16float(vec2f(gi.b, spec.r)), pack2x16float(spec.gb), center.distance);
 }
@@ -860,13 +926,12 @@ fn stage_incident(gid: vec2u, shift: vec2u, size: vec2u) -> vec2i {
 }
 
 fn gather(pixel: vec2u, size: vec2u, depth_z: f32, n: vec3f, roughness: f32,
-    diffuse: vec3f, water: bool, tile_base: vec2i) -> Estimate {
+    diffuse: vec3f, water: bool, tile_base: vec2i, encoded: vec3f) -> Estimate {
     let dims = (size + 1u) / 2u;
     let center = (vec2f(pixel) - vec2f(phase())) * 0.5;
     let corner = vec2i(pixel / 2u);
-    var light = vec3f(0);
-    var refl = vec3f(0);
-    var weights = vec2f(0);
+    var light: Lobe;
+    var refl: Lobe;
     var dist = vec2f(0);
     for (var i = 0u; i < 9u; i++) {
         let tap = corner + vec2i(vec2u(i % 3u, i / 3u)) - 1;
@@ -877,19 +942,27 @@ fn gather(pixel: vec2u, size: vec2u, depth_z: f32, n: vec3f, roughness: f32,
         let dz = abs(depth_z - sample.diffuse_depth.w) / max(0.005, abs(depth_z) * 0.018);
         let dn = saturate(dot(n, nr.xyz));
         let spatial = exp2(-1.5 * dot(delta, delta));
-        let w = select(0.0, spatial, water == (abs(nr.w) < 0.0625)) * saturate(1.0 - dz) * saturate(2.5 * dn - 1.5);
+        // A grazing surface can just miss the footprint after a camera cut.
+        // Allow a narrow shoulder only for matching normals and depth layers.
+        let same_face = dn > 0.96 && depth_z * sample.diffuse_depth.w > 0.0;
+        let shoulder = select(0.0, 0.15 * saturate(1.0 - 0.625 * dz), same_face);
+        let w = select(0.0, spatial, water == (abs(nr.w) < 0.0625))
+            * max(shoulder, saturate(1.0 - dz)) * saturate(2.5 * dn - 1.5);
         let g = w * saturate(1.0 - abs(abs(nr.w) - roughness) * 4.0)
             * saturate(1.0 - (1.0 - dn) * (16.0 - 14.0 * roughness));
-        light += sample.diffuse_depth.rgb * w;
-        refl += sample.spec_distance.rgb * g;
+        light = include_sample(light, sample.diffuse_depth.rgb, w, false);
+        refl = include_sample(refl, sample.spec_distance.rgb, g, sample.spec_distance.w > 0.0);
         if sample.spec_distance.w > 0.0 { dist += vec2f(sample.spec_distance.w, 1) * g; }
-        weights += vec2f(w, g);
     }
-    let inv = 1.0 / max(weights, vec2f(1e-5));
+    // RR skips the half-resolution denoiser. Apply the same peak test here
+    // and fade out vanishing matches instead of normalizing one to full power.
+    let confidence = smoothstep(vec2f(0.005), vec2f(0.08), vec2f(light.weight, refl.weight));
+    let gi = resolve_lobe(light, 2.0, roughness, encoded, diffuse) * confidence.x;
+    let spec = resolve_lobe(refl, mix(4.0, 2.0, roughness), roughness, encoded, vec3f(1)) * confidence.y;
     // An isolated wire can have no matching tap this phase. Keep its own
     // verified history instead of mixing a black sample into the estimate.
     let distance = dist.x / max(dist.y, 1e-5);
-    return Estimate(light * diffuse * inv.x + refl * inv.y, distance, select(weights.x, weights.y, water) > 0.0);
+    return Estimate(gi * diffuse + spec, distance, select(confidence.x, confidence.y, water) > 0.0);
 }
 
 fn soft_sample(pixel: vec2u) -> vec2f {
@@ -1010,7 +1083,15 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     }
     let a = unblocked(origin, lights.first, uv.yx);
     let b = (full || !a) && unblocked(origin, lights.second, -uv);
-    let c = full && !(a && b) && unblocked(origin, lights.spare, -uv.yx);
+    var c = full && !(a && b) && unblocked(origin, lights.spare, -uv.yx);
+    var fallback = vec3f(0);
+    if lights.area.power > 0.0 {
+        // Filter the persistent area shadow in the third visibility lane.
+        // Keep a successful one-off backup lamp if a primary was blocked.
+        if c { fallback = local_light(lights.spare, 1.0, diffuse, n, v, roughness, f0); }
+        lights.spare = lights.area;
+        c = unblocked(origin, lights.area, -uv.yx);
+    }
     let mask = vec4f(f32(sunny), f32(a), f32(b), f32(c));
     let receiver = select(1.0, -1.0, z > 63.0 / 64.0) / world.w;
     var visibility = mask;
@@ -1037,12 +1118,12 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let sun = view.sun_rgb.xyz * (cosine * visibility.x);
-    let direct = sun * (diffuse + direct_specular(n, v, view.sun_direction.xyz, roughness, vec3f(f0)))
+    let direct = fallback + sun * (diffuse + direct_specular(n, v, view.sun_direction.xyz, roughness, vec3f(f0)))
         + local_light(lights.first, visibility.y, diffuse, n, v, roughness, f0)
         + local_light(lights.second, visibility.z, diffuse, n, v, roughness, f0)
         + local_light(lights.spare, visibility.w, diffuse, n, v, roughness, f0);
     let exposure = view.sun_direction.w;
-    let path = gather(pixel, size, receiver, n, roughness, diffuse, water, tile_base);
+    let path = gather(pixel, size, receiver, n, roughness, diffuse, water, tile_base, encoded);
     var indirect = path.radiance * (attenuation * exposure);
     if rr {
         // RR owns temporal accumulation. dlss_inputs only reads the shaded roughness.

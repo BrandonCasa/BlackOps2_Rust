@@ -7,6 +7,7 @@ pub(crate) use lights::Fixture;
 use lights::Lighting;
 pub(super) mod materials;
 pub(crate) mod scene;
+mod temporal;
 
 use super::{
     dlss::{RayReconstruction, history_reset},
@@ -83,6 +84,7 @@ struct TraceStats {
     emissive_lights: emission::Stats,
     completed_frames: u64,
     spatial_denoise: bool,
+    temporal_lighting: temporal::Stats,
     weapon_resolves: u64,
     size: [u32; 2],
     #[serde(flatten)]
@@ -193,7 +195,7 @@ pub(crate) fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> b
         && limits.max_uniform_buffers_per_shader_stage >= 2
         && limits.max_samplers_per_shader_stage >= 1
         && limits.max_storage_buffers_per_shader_stage >= 6
-        && limits.max_sampled_textures_per_shader_stage >= 7
+        && limits.max_sampled_textures_per_shader_stage >= 9
         && limits.max_storage_textures_per_shader_stage >= 1
         && limits.max_color_attachments >= 3
         && limits.max_color_attachment_bytes_per_sample >= 24
@@ -301,21 +303,21 @@ pub(super) struct Pipelines {
     denoise_layout: BindGroupLayout,
     composite: RenderPipeline,
     composite_layout: BindGroupLayout,
+    temporal: temporal::Pipeline,
 }
 
 fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
+    let mut source = super::qa_shader_source("hybrid/trace.wgsl")
+        .unwrap_or_else(|| include_str!("hybrid/trace.wgsl").to_owned());
+    source.push_str(concat!(
+        "\n",
+        include_str!("native_brdf.wesl"),
+        "\n",
+        include_str!("native_projector.wesl")
+    ));
     let module = device.create_and_validate_shader_module(ShaderModuleDescriptor {
         label: Some("Origins hybrid lighting"),
-        source: ShaderSource::Wgsl(
-            concat!(
-                include_str!("hybrid/trace.wgsl"),
-                "\n",
-                include_str!("native_brdf.wesl"),
-                "\n",
-                include_str!("native_projector.wesl")
-            )
-            .into(),
-        ),
+        source: ShaderSource::Wgsl(source.into()),
     });
     let compute = |name| {
         device.create_compute_pipeline(&RawComputePipelineDescriptor {
@@ -360,6 +362,7 @@ fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
         cache: None,
     });
     commands.insert_resource(Pipelines {
+        temporal: temporal::Pipeline::new(&device),
         indirect_layout: indirect.get_bind_group_layout(0).into(),
         indirect,
         trace_layout: trace.get_bind_group_layout(0).into(),
@@ -381,11 +384,48 @@ pub(crate) struct HybridOutput {
     cache: Buffer,
     uniforms: UniformBuffer<TraceView>,
     composite: BindGroup,
+    temporal: Option<temporal::History>,
     clip_from_world: Mat4,
     frame: Option<u32>,
     history_valid: bool,
     emissive_lights: bool,
     pub(super) index: usize,
+}
+
+impl HybridOutput {
+    /// Resolve the lighting using the final SR/RR color. The full-size weapon
+    /// material pass reuses the source depth and color immediately afterwards.
+    pub(super) fn after_reconstruction(
+        &mut self,
+        pipelines: &Pipelines,
+        device: &RenderDevice,
+        ctx: &mut RenderContext,
+        result: &TextureView,
+        color: &NativeSceneColor,
+        depth: &ViewDepthStencilTexture,
+        velocity: &TextureView,
+    ) -> Option<&TextureView> {
+        if !self.rendered {
+            return None;
+        }
+        let history = self
+            .temporal
+            .as_mut()
+            .filter(|h| h.needs_reconstruction())?;
+        history.resolve(
+            device,
+            ctx.command_encoder(),
+            &pipelines.temporal,
+            self.index,
+            result,
+            &self.hdr.default_view,
+            &color.image.default_view,
+            depth.attachment.depth_stencil_views().depth_only_view()?,
+            &color.gbuffer.as_ref()?.normal.default_view,
+            Some(velocity),
+        );
+        Some(&history.output.default_view)
+    }
 }
 
 fn allocate(
@@ -409,6 +449,7 @@ fn allocate(
             dimension: TextureDimension::D2,
             format: TextureFormat::Rgba16Float,
             usage: TextureUsages::STORAGE_BINDING
+                | TextureUsages::COPY_SRC
                 | TextureUsages::TEXTURE_BINDING
                 | TextureUsages::RENDER_ATTACHMENT,
             #[cfg(feature = "renzora")]
@@ -449,6 +490,7 @@ fn allocate(
         cache,
         uniforms: default(),
         composite,
+        temporal: None,
         clip_from_world: Mat4::IDENTITY,
         frame: None,
         history_valid: false,
@@ -525,11 +567,44 @@ fn prepare(
         if let Some(jitter) = jitter {
             jitter.jitter_projection(&mut projection, size.as_vec2());
         }
-        let matrix = projection * view.world_from_view.to_matrix().inverse();
+        let view_from_world = view.world_from_view.to_matrix().inverse();
+        let matrix = projection * view_from_world;
+        let stage = temporal::Stage::new(sr.is_some(), rr.is_some());
+        let lens = temporal::Camera::new(view);
+        let temporal = super::RenderFeature::TemporalLighting.enabled();
         let valid = out.rendered
             && out.emissive_lights == emission.enabled
             && out.frame == Some(frame.0.wrapping_sub(1))
+            && out.temporal.is_some() == temporal
+            && out
+                .temporal
+                .as_ref()
+                .is_none_or(|h| h.continuous(stage, &lens))
             && !history_reset((sr, rr));
+        if temporal {
+            let display = camera.physical_target_size.unwrap_or(size);
+            let settings = temporal::Frame {
+                #[cfg(feature = "dev-tools")]
+                frame: frame.0,
+                stage,
+                lens,
+                size,
+                display,
+                clip: view.clip_from_view * view_from_world,
+                jitter: jitter.map_or(Vec2::ZERO, |j| j.offset),
+            };
+            temporal::prepare(
+                out,
+                settings,
+                valid,
+                &device,
+                &queue,
+                &mut textures,
+                &pipelines,
+            );
+        } else {
+            out.temporal = None;
+        }
         out.emissive_lights = emission.enabled;
         let sun = scene.sun_position;
         let mut uniforms = TraceView {
@@ -722,6 +797,8 @@ pub(super) fn trace(
             &pipelines.denoise_layout,
             &BindGroupEntries::with_indices((
                 (1, out.uniforms.binding().unwrap()),
+                (3, &color.image.default_view),
+                (5, &gbuffer.albedo.default_view),
                 (14, out.samples.as_entire_binding()),
                 (15, raw.as_entire_binding()),
             )),
@@ -747,13 +824,37 @@ pub(super) fn trace(
         padded,
         8,
     );
+    let index = out.index;
+    let out = &mut *out;
+    let mut composite = &out.composite;
+    if let Some(history) = &mut out.temporal {
+        if history.needs_reconstruction() {
+            // Keep the exact untraced image, including refractive opaque surfaces.
+            // The normal snapshot used for water predates those draws.
+            history.save_reference(encoder, &color.image.texture);
+        } else {
+            history.resolve(
+                &device,
+                encoder,
+                &pipelines.temporal,
+                index,
+                &out.hdr.default_view,
+                &out.hdr.default_view,
+                &color.image.default_view,
+                depth,
+                &gbuffer.normal.default_view,
+                None,
+            );
+            composite = &history.composite;
+        }
+    }
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("Origins hybrid to source transparency"),
         color_attachments: &[Some(color.attachment())],
         ..default()
     });
     pass.set_pipeline(&pipelines.composite);
-    pass.set_bind_group(0, &out.composite, &[]);
+    pass.set_bind_group(0, composite, &[]);
     pass.set_viewport(0., 0., size.x as f32, size.y as f32, 0., 1.);
     pass.draw(0..3, 0..1);
     #[cfg(feature = "dev-tools")]
@@ -763,6 +864,7 @@ pub(super) fn trace(
             let mut state = TRACES.lock().unwrap();
             state.completed_frames += 1;
             state.spatial_denoise = spatial_denoise;
+            state.temporal_lighting.enabled = super::RenderFeature::TemporalLighting.enabled();
             state.size = size.to_array();
             state.scene = stats;
         });

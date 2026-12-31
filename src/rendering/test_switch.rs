@@ -6,6 +6,7 @@
 #[cfg_attr(feature = "dev-tools", serde(rename_all = "snake_case"))]
 pub(crate) enum RenderFeature {
     ContactShadows,
+    TemporalLighting,
     EmissiveLights,
     MuzzleEffects,
     FilmBloom,
@@ -26,6 +27,7 @@ impl RenderFeature {
     fn flag(self) -> &'static std::sync::atomic::AtomicBool {
         use std::sync::{OnceLock, atomic::AtomicBool};
         static CONTACT: OnceLock<AtomicBool> = OnceLock::new();
+        static TEMPORAL: OnceLock<AtomicBool> = OnceLock::new();
         static EMISSIVE: OnceLock<AtomicBool> = OnceLock::new();
         static MUZZLE: OnceLock<AtomicBool> = OnceLock::new();
         static BLOOM: AtomicBool = AtomicBool::new(true);
@@ -33,6 +35,7 @@ impl RenderFeature {
         static BLADE: AtomicBool = AtomicBool::new(true);
         let (flag, name) = match self {
             Self::ContactShadows => (&CONTACT, "ORIGINS_CONTACT_SHADOWS"),
+            Self::TemporalLighting => (&TEMPORAL, "ORIGINS_TEMPORAL_LIGHTING"),
             Self::EmissiveLights => (&EMISSIVE, "ORIGINS_EMISSIVE_LIGHTS"),
             Self::MuzzleEffects => (&MUZZLE, "ORIGINS_MUZZLE_EFFECTS"),
             Self::FilmBloom => return &BLOOM,

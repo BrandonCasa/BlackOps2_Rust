@@ -157,6 +157,44 @@ fn emitted(uv: vec2f) -> vec3f {
             let glow = sample_layer(front, p).rgb * s[3].rgb;
             return glow * sample_layer(back, p).r * mask * s[3].a * c.z;
         }
+        case 19u: {
+            let s = params.source;
+            let frame = noise(floor(params.time * 10.0) * 0.1 + s[2].w);
+            let flicker = mix(s[2].z, s[2].y, frame);
+            let heat = sample_layer(front, scroll(uv, c.ww, s[1].xy));
+            let ember = sample_layer(middle, scroll(uv, s[2].xx, s[1].zw));
+            let glow = heat * ember * sample_layer(back, uv);
+            return glow.rgb * glow.a * (6.0 * flicker * flicker * s[3].x);
+        }
+        case 20u: {
+            let s = params.source;
+            let cue = params.cues[3];
+            let delta = sample_layer(back, uv).r - cue.x;
+            let reveal = smoothstep(-0.03, 0.03, delta);
+            let edge = 1.0 - smoothstep(-0.06, 0.06, delta);
+            let tint = mix(c.yzw, s[1].rgb, cue.y);
+            let pulse = 0.5 + 0.5 * sin(params.time * s[4].x);
+            let diffuse = sample_layer(middle, uv).rgb * sample_layer(front, uv).rgb;
+            return (diffuse * mix(1.0, s[3].w, pulse) + edge * tint) * reveal * c.x;
+        }
+        case 21u: {
+            // The warp redistributes a small area of the tile. Integrate its
+            // diffuse and moving sparkle contributions in unwarped UV space.
+            let cue = params.cues[0];
+            let glow = sample_layer(front, uv);
+            var color = glow.rgb;
+            if cue.x > 0.0 {
+                let s = params.source;
+                let diffuse = sample_layer(middle, uv).rgb;
+                let luma = dot(diffuse, vec3f(0.3, 0.59, 0.11));
+                let sparkle = sample_layer(back, scroll(uv, s[1].zz, s[1].xy));
+                let highlight = mix(vec3f(luma * luma * s[2].y), sparkle.rgb,
+                                    uv.y * uv.y * uv.y * sparkle.a);
+                color = mix(diffuse, highlight, cue.x);
+            }
+            return color * glow.a * c.z * cue.y;
+        }
+        case 22u: { return sample_layer(front, uv).rgb * c.x; }
         default: {
             if params.program == 8u && params.cues[0].z < c.w { return vec3f(0); }
             var glow = sample_layer(front, uv);

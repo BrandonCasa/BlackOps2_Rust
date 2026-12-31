@@ -552,7 +552,12 @@ fn render_native_transparent(
     // MP solid gear is queued with glass but still writes depth. Only shade
     // surfaces added since the opaque resolve, preserving existing contacts.
     if let Some(contacts) = contacts {
-        contacts.draw(color, world.resource::<PipelineCache>(), &mut ctx, ContactPass::Late);
+        contacts.draw(
+            color,
+            world.resource::<PipelineCache>(),
+            &mut ctx,
+            ContactPass::Late,
+        );
     }
 }
 
@@ -1028,6 +1033,8 @@ fn encode_scene(
             &ViewDepthStencilTexture,
             Option<&super::dlss::DlssInputs>,
             Option<&PreparedContacts>,
+            Option<&mut super::hybrid::HybridOutput>,
+            Option<&bevy::core_pipeline::prepass::ViewPrepassTextures>,
         ),
         With<NativeRenderView>,
     >,
@@ -1038,10 +1045,13 @@ fn encode_scene(
     >,
     models: super::native_model::ModelOrderedRenderer,
     encoded: Option<ResMut<NativeEncodedScene>>,
+    device: Res<RenderDevice>,
+    hybrid_pipelines: Option<Res<super::hybrid::Pipelines>>,
+    native_pipeline: Res<NativeFramePipeline>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepared, view, color, depth, dlss, contacts) = view.into_inner();
+    let (target, prepared, view, color, depth, dlss, contacts, hybrid, prepass) = view.into_inner();
     let Some(mut encoded) = encoded else { return };
     let pass = if let Some(encode) = &prepared.encode {
         let Some(inputs) = dlss.filter(|inputs| inputs.rendered_input.is_some()) else {
@@ -1083,6 +1093,25 @@ fn encode_scene(
     let Some((pipeline, bind_group, weapon)) = pass else {
         return;
     };
+    let stabilized = (|| {
+        let hybrid = hybrid?.into_inner();
+        let velocity = &prepass?.motion_vectors.as_ref()?.texture.default_view;
+        let lit = hybrid.after_reconstruction(
+            hybrid_pipelines.as_deref()?,
+            &device,
+            &mut ctx,
+            target.main_texture_view(),
+            color,
+            depth,
+            velocity,
+        )?;
+        Some(device.create_bind_group(
+            "Stabilized scene to native film",
+            &cache.get_bind_group_layout(&native_pipeline.output_layout),
+            &BindGroupEntries::sequential((lit, target.main_texture_other_view())),
+        ))
+    })();
+    let bind_group = stabilized.as_ref().unwrap_or(bind_group);
     if weapon.is_some() {
         // DLSS consumed the source color and depth. Reuse both full-size
         // attachments to evaluate the visible weapon materials at display density.
