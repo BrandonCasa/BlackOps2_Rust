@@ -54,7 +54,9 @@ def _check_state(state, page, held):
     assert state["menu"]["page"] == page and state["launch"] is None
     menu = page != "Playing"
     board = held and not menu
-    assert ui["scoreboard"] == held and ui["blocked"] == menu, ui
+    # The HUD reports effective GameInput. The open menu clears gameplay
+    # input even while the test driver continues to hold the score key.
+    assert ui["scoreboard"] == board and ui["blocked"] == menu, ui
     assert len(ui["boards"]) == int(board), ui
     assert ui["layers"] >= 2 and ui["hidden"] == (ui["layers"] if menu or board else 0), ui
     return _board(state) if board else None
@@ -188,7 +190,13 @@ def validate(game):
         evidence["menu_clock"] = [first["rules"]["remaining"], running["rules"]["remaining"]]
     finally:
         game.pause(True)
+    # Resume without reissuing the hold. The same board must reappear,
+    # proving that opening the menu masked the key rather than releasing it.
+    menu.choose("Resume")
+    resumed = capture("resume-held", held=True)
+    assert resumed["match_ui"]["boards"] == first["match_ui"]["boards"]
     game.call("scoreboard", held=False)
+    menu.back("Match Menu")
     menu.choose("Leave Match")
     capture("confirm-leave", "Leave Match?")
     menu.choose("Cancel")

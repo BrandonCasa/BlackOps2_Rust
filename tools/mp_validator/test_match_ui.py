@@ -50,12 +50,24 @@ class MatchUiTests(unittest.TestCase):
         ui["blocked"] = True
         with self.assertRaises(AssertionError):
             _check_state(state, "Match Menu", True)
-        ui["boards"].clear()
-        _check_state(state, "Match Menu", True)
         ui["scoreboard"] = False
+        with self.assertRaises(AssertionError):
+            _check_state(state, "Match Menu", True)
+        boards = ui["boards"]
+        ui["boards"] = []
+        _check_state(state, "Match Menu", True)
         _check_state(state, "Match Menu", False)
+        ui["scoreboard"] = True
+        with self.assertRaises(AssertionError):
+            _check_state(state, "Match Menu", True)
         state["menu"]["page"] = "Playing"
         ui["blocked"] = False
+        with self.assertRaises(AssertionError):
+            _check_state(state, "Playing", True)
+        ui["boards"] = boards
+        _check_state(state, "Playing", True)
+        ui["scoreboard"] = False
+        ui["boards"] = []
         with self.assertRaises(AssertionError):
             _check_state(state, "Playing", False)
         ui["hidden"] = 0
