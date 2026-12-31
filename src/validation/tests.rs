@@ -415,6 +415,80 @@ fn capture_acknowledges_only_an_installed_png_and_never_overwrites_a_file() {
 }
 
 #[test]
+fn transition_capture_starts_with_the_step_and_orders_late_gpu_completions() {
+    use bevy::diagnostic::FrameCount;
+    use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+
+    let folder = tempfile::tempdir().unwrap();
+    let mut world = session();
+    world.insert_resource(State::new(GameState::Paused));
+    {
+        let mut c = world.resource_mut::<Controller>();
+        c.report = folder.path().to_owned();
+        c.inspect_frame = true;
+        c.paused = true;
+    }
+    let arm = json!({"session":1,"id":5,"action":{"op":"capture","name":"pan","after_command":6}});
+    remote_command(In(Some(arm)), &mut world).unwrap();
+    control(&mut world);
+    capture::next_frame(&mut world);
+    assert!(capture::armed_for(&world, (1, 6)));
+    assert!(!capture::armed_for(&world, (1, 7)));
+    assert_eq!(world.query::<&Screenshot>().iter(&world).count(), 0);
+
+    // Supply the completed step receipt that finish_frame publishes before extraction.
+    remote_command(In(Some(command(6, "step"))), &mut world).unwrap();
+    capture::next_frame(&mut world);
+    assert!(capture::armed_for(&world, (1, 6)));
+    world.resource_mut::<Controller>().tick = 1;
+    executed(&mut world, (1, 6));
+    let mut shots = Vec::new();
+    for frame in 90..94 {
+        world.insert_resource(FrameCount(frame));
+        capture::next_frame(&mut world);
+        let mut pending = world.query_filtered::<Entity, With<Screenshot>>();
+        let fresh: Vec<_> = pending
+            .iter(&world)
+            .filter(|id| !shots.contains(id))
+            .collect();
+        assert_eq!(fresh.len(), 1);
+        shots.push(fresh[0]);
+    }
+    assert!(!world.contains_resource::<capture::Burst>());
+    world.insert_resource(FrameCount(111));
+    for entity in shots.into_iter().rev() {
+        assert_eq!(
+            world.resource::<Controller>().receipts[&(1, 5)].phase,
+            Phase::Accepted
+        );
+        world.trigger(ScreenshotCaptured {
+            entity,
+            image: Image::default(),
+        });
+        world.flush();
+    }
+    let receipt = &world.resource::<Controller>().receipts[&(1, 5)];
+    assert_eq!(receipt.executed_tick, Some(1));
+    for i in 0..4 {
+        let image = &receipt.after["frames"][i];
+        assert_eq!(image["frame"], 90 + i);
+        assert_eq!(image["tick"], 1);
+        assert!(folder.path().join(format!("pan-{i:02}.png")).exists());
+    }
+}
+
+#[test]
+fn transition_capture_cannot_arm_the_wrong_request_or_a_live_match() {
+    let mut world = session();
+    assert!(capture::request(&mut world, (1, 5), "pan", Some(6)).is_err());
+    world.resource_mut::<Controller>().paused = true;
+    assert!(capture::request(&mut world, (1, 5), "pan", Some(6)).is_err());
+    world.resource_mut::<Controller>().inspect_frame = true;
+    assert!(capture::request(&mut world, (1, 5), "pan", Some(7)).is_err());
+    assert!(!world.contains_resource::<capture::Burst>());
+}
+
+#[test]
 fn late_movie_controls_are_ignored_after_the_runner_releases_input() {
     let mut controller = Controller::new(0, default(), 1, 1);
     controller.request_pause_toggle();

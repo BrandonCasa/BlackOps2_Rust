@@ -275,7 +275,7 @@ mod tests {
         assert!(delta.abs_diff_eq(turn(25, 4), 1e-4));
         let controls = world.resource::<ControlSettings>();
         let tuning = crate::assets::Tuning::default();
-        let (yaw, pitch) = controls.turn(&tuning, 0., delta, 0., 0.);
+        let (yaw, pitch) = controls.turn(&tuning, crate::weapons::SightZoom::HIP, delta, 0., 0.);
         assert!(yaw < 0. && pitch > 0.);
         let walk = tuning.physics.wish_velocity(
             world.resource::<GameInput>().movement,

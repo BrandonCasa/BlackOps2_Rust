@@ -1,26 +1,28 @@
 //! Options shared by the Zombies pause menu and multiplayer front end.
 use super::{ControlSettings, PressMode};
-use crate::assets::Tuning;
+use crate::{assets::Tuning, weapons::SightZoom};
 use bevy::prelude::*;
 
 impl ControlSettings {
     // Scripted aiming inverts this exact scale to produce mouse deltas.
-    pub(crate) fn mouse_scale(&self, tuning: &Tuning, ads: f32) -> Vec2 {
+    pub(crate) fn mouse_scale(&self, tuning: &Tuning, zoom: SightZoom) -> Vec2 {
         let hip = tuning.mouse_sensitivity * self.sensitivity;
-        let aimed = tuning.ads_mouse_sensitivity * self.ads_sensitivity;
-        let scale = hip.lerp(aimed, ads).max(f32::MIN_POSITIVE);
+        // Match motion at the centre of the screen. Apply the player's ADS
+        // multiplier gradually, without changing the hip setting or input lag.
+        let gain = 1_f32.lerp(self.ads_sensitivity, zoom.progress);
+        let scale = (hip * zoom.tangent_ratio * gain).max(f32::MIN_POSITIVE);
         Vec2::new(scale, if self.invert_mouse_y { -scale } else { scale })
     }
 
     pub(crate) fn turn(
         &self,
         tuning: &Tuning,
-        ads: f32,
+        zoom: SightZoom,
         mouse: Vec2,
         yaw: f32,
         pitch: f32,
     ) -> (f32, f32) {
-        let next = Vec2::new(yaw, pitch) - mouse * self.mouse_scale(tuning, ads);
+        let next = Vec2::new(yaw, pitch) - mouse * self.mouse_scale(tuning, zoom);
         let limit = 85_f32.to_radians();
         if next.is_finite() {
             (next.x, next.y.clamp(-limit, limit))
@@ -133,16 +135,23 @@ fn mouse_and_scripted_turns_agree_through_aim_and_inversion() {
         };
         for i in 0..=60 {
             let ads = i as f32 / 60.;
-            let scale = controls.mouse_scale(&tuning, ads);
+            let zoom = SightZoom {
+                progress: ads,
+                tangent_ratio: 0.15_f32.powf(ads),
+            };
+            let scale = controls.mouse_scale(&tuning, zoom);
             assert_eq!(scale.y.is_sign_negative(), invert_mouse_y);
             assert!(scale.x > 0.);
             let desired = Vec2::new(0.025, -0.01);
-            let (yaw, pitch) = controls.turn(&tuning, ads, -desired / scale, 0., 0.);
+            let (yaw, pitch) = controls.turn(&tuning, zoom, -desired / scale, 0., 0.);
             assert!(Vec2::new(yaw, pitch).abs_diff_eq(desired, 1e-7));
         }
-        let (_, pitch) = controls.turn(&tuning, 0., Vec2::splat(50000.), 0., 0.);
+        let (_, pitch) = controls.turn(&tuning, SightZoom::HIP, Vec2::splat(50000.), 0., 0.);
         assert_eq!(pitch.abs(), 85_f32.to_radians());
-        assert_eq!(controls.turn(&tuning, 1., Vec2::NAN, 1., -0.5), (1., -0.5));
+        assert_eq!(
+            controls.turn(&tuning, SightZoom::HIP, Vec2::NAN, 1., -0.5),
+            (1., -0.5)
+        );
     }
 }
 

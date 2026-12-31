@@ -340,6 +340,13 @@ fn install_controller(app: &mut App, mut controller: Controller) {
             state::observe.run_if(in_state(GameState::Playing)),
         )
         .add_systems(Last, finish_frame)
+        .add_systems(
+            Last,
+            capture::next_frame
+                .after(finish_frame)
+                .after(bevy::diagnostic::update_frame_count)
+                .run_if(resource_exists::<capture::Burst>),
+        )
         .add_systems(Update, state::overlay);
 }
 pub(crate) fn owns_input(world: &World) -> bool {
@@ -549,6 +556,7 @@ fn validate_request(world: &World, request: &Request) -> Result<(), String> {
                 | Command::StartAt { .. }
                 | Command::Loadout { .. }
                 | Command::Range { .. }
+                | Command::AudioProbe { .. }
                 | Command::Assist { .. }
                 | Command::Teleport { .. }
                 | Command::SpawnChoice { .. }
@@ -616,6 +624,7 @@ fn control(world: &mut World) {
                         request.action,
                         Command::Loadout { .. }
                             | Command::Range { .. }
+                            | Command::AudioProbe { .. }
                             | Command::Teleport { .. }
                             | Command::SpawnChoice { .. }
                             | Command::RobotChoice { .. }

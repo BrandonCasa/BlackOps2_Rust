@@ -297,6 +297,43 @@ impl WeaponInventory {
     }
 }
 
+/// The camera and raw look input use the same instantaneous focal length.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SightZoom {
+    pub progress: f32,
+    pub tangent_ratio: f32,
+}
+
+impl SightZoom {
+    pub const HIP: Self = Self {
+        progress: 0.,
+        tangent_ratio: 1.,
+    };
+
+    fn new(hip: f32, target: f32, progress: f32) -> Self {
+        if progress <= 0. || !(0.01..179.).contains(&target) {
+            return Self::HIP;
+        }
+        let ratio = (target.to_radians() * 0.5).tan() / (hip.to_radians() * 0.5).tan();
+        // Interpolate log magnification. A long scope then takes equal
+        // fractions of the remaining zoom instead of snapping at the end.
+        Self {
+            progress,
+            tangent_ratio: ratio.powf(progress),
+        }
+    }
+
+    fn curve(ads: f32, windows: [f32; 2]) -> f32 {
+        // Short authored windows concentrate the zoom near shoulder contact.
+        // One reversible curve prevents a jump if the player releases aim
+        // midway, even on scopes with a zero-length zoom-in window.
+        let bias = 1. - (0.5 * (windows[0] + windows[1])).clamp(0., 1.);
+        let t = ads.clamp(0., 1.);
+        let u = t - bias * t * (1. - t);
+        u * u * (3. - 2. * u)
+    }
+}
+
 #[derive(Component, Clone)]
 pub struct WeaponInventory {
     slots: [Option<OwnedWeapon>; 4],
@@ -321,7 +358,6 @@ pub struct WeaponInventory {
     zoom_level: usize,
     stored_staff: BTreeMap<WeaponId, AmmoSnapshot>,
     staff_ammo: BTreeMap<WeaponId, (String, u32, u32)>,
-    ads_leaving: bool,
     ads_requested: bool,
     spread_amount: f32,
     spread_angles: Option<Vec2>,
@@ -354,7 +390,6 @@ impl Default for WeaponInventory {
             zoom_level: 0,
             stored_staff: BTreeMap::new(),
             staff_ammo: BTreeMap::new(),
-            ads_leaving: false,
             ads_requested: false,
             spread_amount: 0.,
             spread_angles: None,
@@ -578,36 +613,38 @@ impl WeaponInventory {
             .or(definition.mechanics.ads_sight.as_ref())
     }
     pub fn ads_zoom(&self, mechanics: &crate::origins::content::WeaponMechanics) -> f32 {
-        let fraction = mechanics.ads_zoom_fraction[usize::from(self.ads_leaving)];
-        if fraction <= 0. {
-            return if self.ads >= 1. { 1. } else { 0. };
-        }
-        ((self.ads - (1. - fraction)) / fraction).clamp(0., 1.)
+        SightZoom::curve(self.ads, mechanics.ads_zoom_fraction)
     }
     pub(crate) fn native_ads_requested(&self) -> bool {
         self.ads_requested
     }
-    pub fn ads_fov(&self, hip_vertical: f32, definition: &WeaponDefinition) -> f32 {
-        let mechanics = &definition.mechanics;
-        let horizontal = |vertical: f32| 2. * (vertical.to_radians() * 0.5).tan().atan2(0.75);
-        let hip = horizontal(hip_vertical);
-        let aimed = horizontal(self.effective_ads_fov(definition));
-        let zoom = definition
+    fn sight_zoom(&self, hip_vertical: f32, definition: &WeaponDefinition) -> SightZoom {
+        let progress = definition
             .attachments
             .get(self.attachment())
             .and_then(|a| a.ads_zoom_fraction)
             .map_or_else(
-                || self.ads_zoom(mechanics),
-                |fractions| {
-                    let fraction = fractions[usize::from(self.ads_leaving)];
-                    if fraction <= 0. {
-                        if self.ads >= 1. { 1. } else { 0. }
-                    } else {
-                        ((self.ads - (1. - fraction)) / fraction).clamp(0., 1.)
-                    }
-                },
+                || self.ads_zoom(&definition.mechanics),
+                |windows| SightZoom::curve(self.ads, windows),
             );
-        2. * (((hip + (aimed - hip) * zoom) * 0.5).tan() * 0.75).atan()
+        SightZoom::new(hip_vertical, self.effective_ads_fov(definition), progress)
+    }
+
+    pub(crate) fn look_zoom(&self, hip_vertical: f32, weapons: &[WeaponDefinition]) -> SightZoom {
+        if self.ads <= 0. {
+            return SightZoom::HIP;
+        }
+        self.definition(weapons).map_or(SightZoom::HIP, |weapon| {
+            self.sight_zoom(hip_vertical, weapon)
+        })
+    }
+
+    pub fn ads_fov(&self, hip_vertical: f32, definition: &WeaponDefinition) -> f32 {
+        if self.ads <= 0. {
+            return hip_vertical.to_radians();
+        }
+        let zoom = self.sight_zoom(hip_vertical, definition);
+        2. * ((hip_vertical.to_radians() * 0.5).tan() * zoom.tangent_ratio).atan()
     }
     pub fn set_reload_duration_scale(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0. && scale <= 1. {
@@ -752,7 +789,6 @@ impl WeaponInventory {
         self.shots_in_run = 0;
         self.ads = 0.;
         self.ads_requested = false;
-        self.ads_leaving = false;
     }
     pub(crate) fn restore_offhand(&mut self, seconds: f32) {
         self.cancel_action();

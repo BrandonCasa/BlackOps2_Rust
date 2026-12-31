@@ -81,7 +81,6 @@ impl WeaponInventory {
             && !intent.melee
             && intent.slot.is_none();
         if aiming != self.ads_requested {
-            self.ads_leaving = !aiming;
             emissions.push(WeaponEmission::Ads {
                 weapon: definition.id.clone(),
                 aiming,

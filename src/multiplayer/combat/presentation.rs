@@ -187,7 +187,7 @@ fn setup(
     ));
 }
 
-fn vertical_fov(horizontal: f32, aspect: f32) -> f32 {
+pub(super) fn vertical_fov(horizontal: f32, aspect: f32) -> f32 {
     2. * ((horizontal.to_radians() * 0.5).tan() / aspect.max(0.01)).atan()
 }
 

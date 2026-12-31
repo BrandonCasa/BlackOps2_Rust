@@ -216,6 +216,74 @@ fn sample_audio(
     }
 }
 
+// The range probe samples already-submitted mixer controls, never PCM.
+fn audio_probe(world: &mut World) -> Value {
+    use crate::audio::{Channel, PlayingSound, SemanticPlayback, SoundFade, SoundSource};
+    let listener = world
+        .query_filtered::<&GlobalTransform, (
+            With<crate::rendering::GameCamera>,
+            With<bevy::audio::SpatialListener>,
+        )>()
+        .single(world)
+        .ok()
+        .map(GlobalTransform::translation);
+    let mut loops = 0;
+    let mut voices = Vec::new();
+    let mut query = world.query::<(
+        Entity,
+        &PlayingSound,
+        &SemanticPlayback,
+        &Transform,
+        Option<&SoundFade>,
+    )>();
+    for (entity, sound, playback, pose, fade) in query.iter(world) {
+        if playback.accepted && sound.looping {
+            loops += 1;
+        }
+        if sound.channel != Channel::Music
+            && !matches!(
+                sound.alias.as_str(),
+                "zmb_spawn_powerup"
+                    | "zmb_spawn_powerup_loop"
+                    | "zmb_double_point_loop"
+                    | "zmb_points_loop_off"
+            )
+        {
+            continue;
+        }
+        let owner = match sound.source {
+            SoundSource::Entity { entity, .. } => Some(entity.to_bits()),
+            SoundSource::World(_) => None,
+        };
+        #[cfg(not(feature = "renzora"))]
+        let mix = playback.voice_snapshot();
+        #[cfg(feature = "renzora")]
+        let mix: Option<Value> = None;
+        voices.push(json!({
+            "id":entity.to_bits(), "alias":sound.alias, "owner":owner,
+            "accepted":playback.accepted, "looping":sound.looping, "mix":mix,
+            "position":pose.translation.to_array(),
+            "fade":fade.map(|f| json!({"out":f.out, "remaining":f.remaining, "duration":f.duration})),
+        }));
+    }
+    let effects = world.resource::<crate::powerups::PowerupEffects>();
+    json!({
+        "listener":listener.map(|p|p.to_array()), "voices":voices, "accepted_loops":loops,
+        "room":world.resource::<crate::environment::weather::Weather>().ambient_room,
+        "exclusive":world.resource::<crate::audio::MusicOverride>().0.map(Entity::to_bits),
+        "fire_sale":effects.fire_sale, "double_points":effects.double_points
+    })
+}
+
+fn sample_mobility(value: &mut Value, motion: Option<&crate::movement::Mobility>) {
+    if let Some(motion) = motion {
+        value["diving"] = json!(motion.dive.is_some());
+        value["sliding"] = json!(motion.dive.is_some_and(|d| d.slide_remaining.is_some()));
+        value["recovery"] = json!(motion.recovery);
+        value["since_dive"] = json!(motion.since_dive);
+    }
+}
+
 fn sample_input(
     mut controller: ResMut<Controller>,
     player: Query<(
@@ -226,6 +294,7 @@ fn sample_input(
         &crate::movement::SprintState,
         &crate::environment::TerrainMotion,
         Option<&crate::movement::platforms::PlatformSupport>,
+        Option<&crate::movement::Mobility>,
     )>,
     game: Option<Res<crate::assets::GameDefinition>>,
     session: Res<crate::gameplay::Session>,
@@ -234,7 +303,7 @@ fn sample_input(
         return;
     };
     let key = (request.session, request.id);
-    let (Some(game), Ok((inventory, player, pose, life, sprint, terrain, support))) =
+    let (Some(game), Ok((inventory, player, pose, life, sprint, terrain, support, motion))) =
         (game, player.single())
     else {
         return;
@@ -252,6 +321,7 @@ fn sample_input(
                 "health": life.current(), "max_health": life.maximum(),
                 "feet": feet.to_array(), "grounded": player.grounded,
                 "crouched": player.crouched, "prone": player.prone,
+                "height": player.height, "eye_height": player.eye_height, "yaw": player.yaw,
                 "velocity": player.velocity.to_array(), "sprinting": sprint.sprinting,
                 "goo_contact": terrain.goo_contact && player.grounded,
                 "platform": support.and_then(|s| s.entity).map(Entity::to_bits),
@@ -260,6 +330,7 @@ fn sample_input(
                 "sprint_remaining": sprint.remaining,
             }
         });
+        sample_mobility(&mut receipt.after["player"], motion);
     }
 }
 
@@ -323,7 +394,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         let owned: Vec<_> = inventory.owned().map(|(slot, weapon)| {
             json!({"slot": slot, "id": weapon.definition.0, "magazine": weapon.magazine})
         }).collect();
-        let player = json!({
+        let mut player = json!({
             "entity": entity.to_bits(), "position": t.translation.to_array(),
             "feet": feet.to_array(), "eye": (feet + Vec3::Y * p.eye_height).to_array(),
             "height": p.height, "crouched": p.crouched, "prone": p.prone,
@@ -335,6 +406,11 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             "perks":world.get::<crate::perks::PerkInventory>(entity).map(|v| &v.owned),
             "weapon": inventory.active().map(|w| &w.definition.0),
         });
+        sample_mobility(&mut player, world.get::<crate::movement::Mobility>(entity));
+        if let Some(sprint) = world.get::<crate::movement::SprintState>(entity) {
+            player["sprinting"] = json!(sprint.sprinting);
+            player["sprint_remaining"] = json!(sprint.remaining);
+        }
         (Some(player), firing)
     }).unwrap_or_default();
     let enemies:Vec<_>=world.query::<(Entity,&crate::enemies::Zombie,&Transform,&Vitality,Option<&crate::rounds::SpawnZone>,Option<&crate::generators::GeneratorDefender>,Option<&crate::hit_regions::Hitboxes>,Option<&InheritedVisibility>,Has<crate::hit_regions::SkeletalReady>)>().iter(world).map(|(e,z,t,h,zone,defender,boxes,visibility,ready)| {
@@ -457,6 +533,9 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     let mut result = json!({"session":world.resource::<crate::session::SessionId>().0,"seed":c.seed,"game_state":format!("{:?}",world.resource::<State<GameState>>().get()),"ready":matches!(world.resource::<State<GameState>>().get(),GameState::Playing|GameState::Paused)&&player.is_some(),"control":{"owned":c.owns_input(),"paused":c.paused,"aborted":c.aborted,"failure":c.failure,"tick":c.tick,"simulation_seconds":c.simulation_seconds,"label":c.label,"queued":c.queue.len(),"active":c.active.as_ref().map(|(r,n)|json!({"id":r.id,"remaining":n})),"god":c.god},"player":player,"round":{"number":session.round,"pending":session.pending,"points":session.points},"interaction":{"target":focus.target.map(Entity::to_bits),"accepted":focus.accepted,"prompt":focus.prompt,"rejection":focus.rejection.map(|r|format!("{r:?}"))},"enemies":enemies,"targets":targets,"evidence":c.evidence});
     result["process_id"] = json!(std::process::id());
     result["receipt_batches"] = json!(true);
+    if c.inspect_frame {
+        result["control"]["capture_frames"] = json!(super::capture::FRAMES);
+    }
     if let Some(mut firing) = firing {
         firing["shots"] = json!(session.shots);
         if let Some(trace) = world.get_resource::<WeaponTrace>()
@@ -487,14 +566,21 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             .collect::<Vec<_>>());
         result["firing"] = firing;
     }
-    if let Ok(camera) = world
-        .query_filtered::<&Transform, With<crate::rendering::GameCamera>>()
+    if let Ok((camera, projection)) = world
+        .query_filtered::<(&Transform, Option<&Projection>), With<crate::rendering::GameCamera>>()
         .single(world)
     {
-        result["camera"] = json!({"position":camera.translation.to_array(), "forward":camera.forward().to_array()});
+        result["camera"] = json!({"position":camera.translation.to_array(),
+            "forward":camera.forward().to_array(), "up":camera.up().to_array()});
+        if let Some(Projection::Perspective(lens)) = projection {
+            result["camera"]["vertical_fov_degrees"] = json!(lens.fov.to_degrees());
+        }
     }
     result["ragdolls"] = ragdolls(world);
     result["loaded_blades"] = crate::presentation::ballistic_knife::inspect(world);
+    if super::range::audio_enabled(world) {
+        result["audio_probe"] = audio_probe(world);
+    }
     if world.resource::<super::Controller>().inspecting_frame() {
         result["muzzle"] = crate::native_fx::shooting::inspect(world);
     }

@@ -251,7 +251,10 @@ pub(crate) fn look(
     };
     (player.yaw, player.pitch) = settings.turn(
         &definition.tuning,
-        inventory.ads,
+        inventory.look_zoom(
+            crate::rendering::BASE_FOV_DEGREES,
+            &definition.content.weapons,
+        ),
         delta,
         player.yaw,
         player.pitch,

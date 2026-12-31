@@ -138,7 +138,8 @@ fn look(
     };
     (view.0.yaw, view.0.pitch) = settings.turn(
         &game.tuning,
-        s.inventory.ads,
+        s.inventory
+            .look_zoom(crate::rendering::BASE_FOV_DEGREES, &game.content.weapons),
         delta,
         view.0.yaw,
         view.0.pitch,

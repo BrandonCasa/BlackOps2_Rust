@@ -116,7 +116,12 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             if state != GameState::Paused || !world.resource::<Controller>().paused {
                 return Err("Rendering comparisons require a paused validator session".into());
             }
-            feature.set(*enabled);
+            if feature.enabled() != *enabled {
+                feature.set(*enabled);
+                if !matches!(feature, crate::rendering::RenderFeature::FilmBloom) {
+                    crate::rendering::reset_history(world);
+                }
+            }
             Ok(true)
         }
         Command::Pause => {
@@ -301,8 +306,27 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             }
             Ok(true)
         }
-        Command::Range { targets, close } => {
+        Command::AudioProbe { distance_m } => {
             require_playing(state)?;
+            let after = super::range::audio_pickup(world, request.session, *distance_m)?;
+            world
+                .resource_mut::<Controller>()
+                .receipts
+                .get_mut(&key)
+                .ok_or("Missing audio probe receipt")?
+                .after = after;
+            Ok(true)
+        }
+        Command::Range { targets, close } => {
+            // A disocclusion probe retires its foreground actor at a frozen
+            // pose. All other range controls still require live gameplay.
+            let reveal = state == GameState::Paused
+                && targets.is_empty()
+                && !*close
+                && super::capture::armed_for(world, key);
+            if !reveal {
+                require_playing(state)?;
+            }
             let after = super::range::stage(world, request.session, targets, *close)?;
             let mut controller = world.resource_mut::<Controller>();
             let receipt = controller
@@ -371,8 +395,11 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             }
             Ok(true)
         }
-        Command::Capture { name } => {
-            super::capture::request(world, key, name)?;
+        Command::Capture {
+            name,
+            after_command,
+        } => {
+            super::capture::request(world, key, name, *after_command)?;
             Ok(false)
         }
         Command::Quit => {
@@ -704,7 +731,8 @@ pub(super) fn look_delta(world: &mut World, target: Vec3) -> Vec2 {
     let settings = world.resource::<crate::input::ControlSettings>();
     let maximum = std::f32::consts::FRAC_PI_2 / 60.;
     let delta = Vec2::new(dy, dp).clamp(Vec2::splat(-maximum), Vec2::splat(maximum));
-    -delta / settings.mouse_scale(&game.tuning, inventory.ads)
+    let zoom = inventory.look_zoom(crate::rendering::BASE_FOV_DEGREES, &game.content.weapons);
+    -delta / settings.mouse_scale(&game.tuning, zoom)
 }
 
 pub(super) fn protect_player(

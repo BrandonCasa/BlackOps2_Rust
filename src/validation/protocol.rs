@@ -69,6 +69,9 @@ pub(super) enum Command {
         #[serde(default)]
         close: bool,
     },
+    AudioProbe {
+        distance_m: f32,
+    },
     SpawnChoice {
         candidate: usize,
     },
@@ -84,6 +87,8 @@ pub(super) enum Command {
     },
     Capture {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_command: Option<u64>,
     },
     NeuralRendering {
         enabled: bool,
@@ -154,6 +159,11 @@ impl Command {
             Self::Teleport { feet } if !feet.iter().all(|n| n.is_finite()) => {
                 return Err("Teleport coordinates must be finite".into());
             }
+            Self::AudioProbe { distance_m }
+                if *distance_m != 0. && !(2.0..=40.).contains(distance_m) =>
+            {
+                return Err("Expected an audio pickup at 2–40 meters or zero to collect".into());
+            }
             Self::Range { targets, close }
                 if targets.len() > 2
                     || (*close && !targets.is_empty())
@@ -163,7 +173,7 @@ impl Command {
                     "Expected at most two finite target positions or an empty close".into(),
                 );
             }
-            Self::Capture { name }
+            Self::Capture { name, .. }
                 if name.is_empty()
                     || name.len() > 80
                     || !name

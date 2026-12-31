@@ -217,23 +217,35 @@ fn look(
     settings: Res<ControlSettings>,
     battle: Res<Battle>,
     blocked: Option<Res<InputBlocked>>,
-    mut player: Query<(&mut Player, &WeaponInventory, &Mobility), DevicePawn>,
+    config: Res<crate::multiplayer::MatchConfig>,
+    camera: Query<&Projection, With<super::CombatCamera>>,
+    mut player: Query<
+        (
+            &mut Player,
+            &WeaponInventory,
+            &Mobility,
+            Option<&super::Soldier>,
+        ),
+        DevicePawn,
+    >,
 ) {
     let delta = std::mem::take(&mut input.look);
     if blocked.is_some_and(|menu| menu.0) {
         input.clear();
         return;
     }
-    let Ok((mut player, inventory, mobility)) = player.single_mut() else {
+    let Ok((mut player, inventory, mobility, soldier)) = player.single_mut() else {
         return;
     };
-    (player.yaw, player.pitch) = settings.turn(
-        &battle.tuning,
-        inventory.ads,
-        delta,
-        player.yaw,
-        player.pitch,
-    );
+    let zoom = match (soldier, camera.single()) {
+        (Some(soldier), Ok(Projection::Perspective(lens))) if soldier.status.remote.is_none() => {
+            let hip = super::presentation::vertical_fov(config.fov, lens.aspect_ratio);
+            inventory.look_zoom(hip.to_degrees(), &soldier.weapons)
+        }
+        _ => crate::weapons::SightZoom::HIP,
+    };
+    (player.yaw, player.pitch) =
+        settings.turn(&battle.tuning, zoom, delta, player.yaw, player.pitch);
     player.yaw = mobility.view_yaw(player.yaw);
 }
 
@@ -317,7 +329,7 @@ mod tests {
             tick: 0,
         };
         let settings = ControlSettings::default();
-        let scale = settings.mouse_scale(&battle.tuning, 0.);
+        let scale = settings.mouse_scale(&battle.tuning, crate::weapons::SightZoom::HIP);
         let mut mobility = Mobility::default();
         mobility.mantle = serde_json::from_str(
             r#"{"start":[0,0,0],"top":[0,1.3,-1],"elapsed":0.2,"seconds":0.8}"#,
@@ -332,6 +344,7 @@ mod tests {
             ))
             .id();
         world.insert_resource(battle);
+        world.init_resource::<crate::multiplayer::MatchConfig>();
         world.insert_resource(settings);
         world.init_resource::<GameInput>();
         for (turn, expected) in [(105_f32, 60.), (10., 60.), (-10., 50.)] {

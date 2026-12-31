@@ -1026,3 +1026,23 @@ fn instant_aim_is_finite_even_when_no_time_has_elapsed() {
         assert_eq!(inventory.ads, if ads { 1. } else { 0. });
     }
 }
+#[test]
+fn magnification_is_continuous_and_reversible_including_zero_window_scopes() {
+    for (hip, target, windows) in [
+        (55., 51., [0.6, 0.4]),
+        (58.7, 38.5, [0.5, 0.4]),
+        (55., 3.75, [0., 0.05]),
+    ] {
+        let ratio = |tick| {
+            let progress = super::SightZoom::curve(tick as f32 / 60., windows);
+            super::SightZoom::new(hip, target, progress).tangent_ratio
+        };
+        assert_eq!(ratio(0), 1.);
+        for tick in 1..=60 {
+            assert!(ratio(tick) < ratio(tick - 1));
+            assert!(ratio(tick - 1) / ratio(tick) < 1.12);
+        }
+        let visible = 2. * ((hip.to_radians() * 0.5).tan() * ratio(60)).atan();
+        assert!((visible.to_degrees() - target).abs() < 1e-4);
+    }
+}
