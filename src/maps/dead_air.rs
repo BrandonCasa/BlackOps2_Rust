@@ -3,6 +3,9 @@ pub(crate) mod broadcast;
 mod catwalks;
 pub(crate) mod pulse;
 pub(crate) mod stage;
+mod theatre;
+mod ward;
+mod wings;
 
 use super::{MapId, Power};
 use crate::{
@@ -45,7 +48,13 @@ const RELAYS: [Vec3; 3] = [deck(-19., -10.), deck(0., -16.), deck(19., -10.)];
 const CONSOLE: Vec3 = deck(0., 3.2);
 const PACK: Vec3 = deck(0., -3.1);
 const BOX_SIZE: Vec3 = Vec3::new(2.2, 0.72, 1.0);
-const BOXES: [Vec3; 3] = [deck(20.5, 18.9), deck(-20.5, 18.9), deck(10., -18.9)];
+const BOXES: [Vec3; 5] = [
+    deck(20.5, 18.9),
+    deck(-20.5, 18.9),
+    deck(10., -18.9),
+    Vec3::new(-42., wings::RISE, 18.9),
+    Vec3::new(42., -wings::RISE, 18.9),
+];
 const PERKS: [(&str, Vec3, f32); 5] = [
     ("perk.quick_revive", deck(-11., 12.2), 0.),
     ("perk.speed_cola", deck(11., 12.2), 0.),
@@ -206,6 +215,22 @@ pub(crate) fn configure(game: &mut GameDefinition) {
         },
     );
 
+    for (side, id, price) in [
+        (-1., "weapon.thompson_zm", 1500),
+        (1., "weapon.galil_zm", 2000),
+    ] {
+        place(
+            id,
+            Vec3::new(49.95 * side, 1.36 - side * wings::RISE, -6.),
+            side * FRAC_PI_2,
+            InteractionAction::Weapon {
+                weapon: WeaponId(id.into()),
+                price,
+                ammo_price: None,
+            },
+        );
+    }
+
     // Choose a cast member independently from the open riser, as in native rounds.
     for actor in content.enemies.iter().filter(|e| e.family == "german") {
         if game
@@ -235,6 +260,13 @@ pub(crate) fn configure(game: &mut GameDefinition) {
             deck(side * 3., -12.),
             deck(side * 15., 4.5),
             deck(side * 6., -4.5),
+            deck(side * 27., 0.),
+            deck(side * 30., 15.),
+            deck(side * 30., -15.),
+            deck(side * 42., 7.5),
+            deck(side * 42., -7.5),
+            deck(side * 52.5, -13.5),
+            deck(side * 52.5, 13.5),
         ] {
             game.access.spawns.push(SpawnDefinition {
                 id: format!("riser.{}", game.access.spawns.len()),
@@ -261,6 +293,7 @@ fn structures() -> impl Iterator<Item = (Vec3, Vec3)> {
     .chain(BUILDINGS.map(|p| (p, Vec3::new(6., 4.6, 5.))))
     .chain(CARGO.map(|p| (p, Vec3::new(3., 1.65, 2.))))
     .chain(RELAYS.map(|p| (p, Vec3::new(0.6, 2.2, 0.6))))
+    .chain([-1., 1.].into_iter().flat_map(wings::obstacles))
 }
 
 pub(crate) fn collision(commands: &mut Commands) {
@@ -280,11 +313,19 @@ pub(crate) fn collision(commands: &mut Commands) {
     // Clip only actors above the rail so shots pass out over the ocean.
     for (y, height, contents) in [(0.56, 1.12, 1), (2.16, 2.08, 0x30000)] {
         for sign in [-1., 1.] {
+            let wing_y = y - sign * wings::RISE;
             solid(
-                Vec3::new(sign * 23.92, y, 0.),
+                Vec3::new(sign * (wings::EDGE - 0.08), wing_y, 0.),
                 Vec3::new(0.24, height, 40.),
                 contents,
             );
+            for z in [-19.92, 19.92] {
+                solid(
+                    Vec3::new(sign * 42., wing_y, z),
+                    Vec3::new(24., height, 0.24),
+                    contents,
+                );
+            }
             solid(
                 Vec3::new(0., y, sign * 19.92),
                 Vec3::new(48., height, 0.24),
@@ -297,8 +338,36 @@ pub(crate) fn collision(commands: &mut Commands) {
         Vec3::new(33., 3.2, 0.24),
         0x30000,
     );
-    for (base, size) in structures() {
+    for side in [-1., 1.] {
+        solid(
+            Vec3::new(42. * side, -side * wings::RISE - 0.5, 0.),
+            Vec3::new(24., 1., 40.),
+            1,
+        );
+    }
+    for (base, size) in structures().chain([-1., 1.].into_iter().flat_map(wings::overhead)) {
         solid(base + Vec3::Y * (size.y / 2.), size, 1);
+    }
+    for side in [-1., 1.] {
+        for (z, width, lower, upper, contents) in [
+            (0., 40., -1., 0., 1),
+            (-19.92, 0.24, 0., 1.12, 1),
+            (19.92, 0.24, 0., 1.12, 1),
+            (-19.92, 0.24, 1.12, 3.2, 0x30000),
+            (19.92, 0.24, 1.12, 3.2, 0x30000),
+        ] {
+            let hull = wings::incline(side, z, width, lower, upper);
+            commands.spawn((
+                MapRoot,
+                WorldCollider,
+                WorldContents(contents),
+                world_collision_layers(contents),
+                SurfaceFlags(13 << 20),
+                RigidBody::Static,
+                Collider::convex_hull(&hull).expect("graded approach"),
+                Transform::IDENTITY,
+            ));
+        }
     }
     catwalks::collision(commands);
 }
@@ -359,7 +428,7 @@ fn routes(content: &mut crate::origins::ContentCatalog, zone: ZoneId) {
     let mut grid = std::collections::BTreeMap::new();
     content.navigation_nodes.clear();
     content.navigation_links.clear();
-    for x in -15..=15 {
+    for x in -35..=35 {
         for z in -12..=12 {
             let Some(point) = catwalks::lane(deck(x as f32 * 1.5, z as f32 * 1.5)) else {
                 continue;
@@ -525,6 +594,47 @@ mod tests {
         world.entity_mut(model).insert(Visibility::Hidden);
         world.run_system_once(box_collision).unwrap();
         assert!(world.get::<Collider>(site).is_none());
+    }
+
+    #[test]
+    fn both_venues_have_continuous_floors_and_four_clear_exits() {
+        use avian3d::prelude::SpatialQuery;
+        let mut app = test_support::fixed_physics_app();
+        app.world_mut()
+            .run_system_once(|mut commands: Commands| collision(&mut commands))
+            .unwrap();
+        app.update();
+        app.update();
+        app.world_mut()
+            .run_system_once(|query: SpatialQuery| {
+                let solids = crate::environment::solids([]);
+                for side in [-1., 1.] {
+                    // Walk the full axis from the original deck through the front
+                    // and rear doors to the fuse rail, then cross both side exits.
+                    for i in 0..=120 {
+                        let x = side * (23. + i as f32 * 0.25);
+                        let point = Vec3::new(x, wings::floor(x), 0.);
+                        let hit = query
+                            .cast_ray(point + Vec3::Y * 2., Dir3::NEG_Y, 3., false, &solids)
+                            .unwrap();
+                        assert!(
+                            (hit.distance - 2.).abs() < 0.01 && hit.normal.y > 0.9,
+                            "bad floor at {point:?}"
+                        );
+                    }
+                    let center = Vec3::new(42. * side, 1.6 - side * wings::RISE, 0.);
+                    for dir in [Dir3::X, Dir3::NEG_X, Dir3::Z, Dir3::NEG_Z] {
+                        let reach = if dir.x == 0. { 17. } else { 11. };
+                        assert!(
+                            query.cast_ray(center, dir, reach, true, &solids).is_none(),
+                            "blocked door {center:?} {dir:?}"
+                        );
+                    }
+                    let ceiling = query.cast_ray(center, Dir3::Y, 6., false, &solids).unwrap();
+                    assert!((ceiling.distance - 4.4).abs() < 0.01);
+                }
+            })
+            .unwrap();
     }
 
     #[test]

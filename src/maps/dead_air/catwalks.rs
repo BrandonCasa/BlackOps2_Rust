@@ -20,7 +20,9 @@ pub(super) fn height(x: f32) -> f32 {
 }
 
 pub(super) fn lane(p: Vec3) -> Option<Vec3> {
-    if p.z >= FRONT {
+    if p.x.abs() >= 24. {
+        Some(p.with_y(super::wings::floor(p.x)))
+    } else if p.z >= FRONT {
         Some(p.with_y(height(p.x)))
     } else if p.z > FRONT - 0.55 && p.x.abs() < HALF + RUN + 0.55 {
         None

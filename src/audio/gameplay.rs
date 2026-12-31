@@ -279,7 +279,7 @@ fn reset_trigger_audio(mut state: ResMut<TriggerAudio>, mut score: ResMut<score:
 
 fn map_underscore(map: MapId, room: &str) -> &'static str {
     match map {
-        MapId::Origins => "mus_underscore_default",
+        MapId::Origins | MapId::DeadAir => "mus_underscore_default",
         MapId::TranZit => "mus_transit_underscore",
         MapId::DieRise => "mus_highrise_underscore",
         MapId::Buried if room.starts_with("buried_mansion_") => "mus_underscore_hauntedhouse",

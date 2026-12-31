@@ -3,6 +3,8 @@
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+mod props;
+
 const GLOW: u32 = 0x1000000;
 const IRON: u32 = 0x1c292e;
 const PAINT: u32 = 0x405563;
@@ -27,7 +29,13 @@ impl Model {
         mesh
     }
 
-    fn add(&mut self, mut piece: Mesh, position: Vec3, rotation: Quat, paint: u32) {
+    pub(in crate::maps::dead_air) fn add(
+        &mut self,
+        mut piece: Mesh,
+        position: Vec3,
+        rotation: Quat,
+        paint: u32,
+    ) {
         piece.transform_by(Transform::from_translation(position).with_rotation(rotation));
         let mut tint = color(paint).to_linear().to_f32_array();
         tint[3] = if paint & GLOW != 0 { 0. } else { 1. };
@@ -61,7 +69,13 @@ impl Model {
         self.add(
             Cylinder::new(radius, a.distance(b))
                 .mesh()
-                .resolution(if radius > 0.4 { 32 } else { 12 })
+                .resolution(if radius > 0.4 {
+                    32
+                } else if radius > 0.085 {
+                    12
+                } else {
+                    8
+                })
                 .build(),
             (a + b) * 0.5,
             Quat::from_rotation_arc(Vec3::Y, (b - a).normalize()),
@@ -80,6 +94,7 @@ impl Model {
         self.add(
             Torus::new(radius - width, radius + width)
                 .mesh()
+                .major_resolution(if radius < 0.36 { 16 } else { 32 })
                 .minor_resolution(6)
                 .build(),
             center,
@@ -169,14 +184,10 @@ impl Model {
 pub(super) fn deck() -> Model {
     let mut m = Model::default();
     m.panel(Vec3::NEG_Y * 0.38, Vec3::new(48., 0.76, 40.), PAINT);
-    for (normal, span, offset) in [
-        (Vec3::X, 20, 24.),
-        (Vec3::NEG_X, 20, 24.),
-        (Vec3::Z, 24, 20.),
-        (Vec3::NEG_Z, 24, 20.),
-    ] {
+    for normal in [Vec3::Z, Vec3::NEG_Z] {
+        let span = 24;
         let along = Vec3::Y.cross(normal);
-        let edge = normal * (offset - 0.08);
+        let edge = normal * 19.92;
         let half = along * span as f32;
         for (y, width, c) in [
             (0.12, 0.24, IRON),
@@ -224,7 +235,7 @@ pub(super) fn deck() -> Model {
                 m.add(
                     Cuboid::new(0.108, 0.018, 0.74).into(),
                     tip,
-                    Quat::from_rotation_y(FRAC_PI_2 * normal.x.abs() + sign * 0.54),
+                    Quat::from_rotation_y(sign * 0.54),
                     CREAM,
                 );
             }
@@ -241,7 +252,7 @@ pub(super) fn deck() -> Model {
         );
         for side in [-1., 1.] {
             // Outboard capstans, their hawsers still trailing into the swell.
-            let seat = Vec3::new(25.2 * sign, -0.12, 15. * side);
+            let seat = Vec3::new(18. * sign, -0.12, 21.42 * side);
             m.panel(seat, Vec3::new(2.64, 0.42, 2.96), IRON);
             m.tube(seat, seat + Vec3::Y * 1.55, 0.54, COPPER);
             for row in 0..8 {
@@ -302,6 +313,7 @@ pub(super) fn deck() -> Model {
             m.wire(anchor, Vec3::new(side * 0.8, 17.95, z * 0.8), 2.6);
         }
     }
+    props::deck(&mut m);
     m
 }
 
@@ -348,6 +360,7 @@ pub(super) fn cargo() -> Model {
             );
         }
     }
+    props::cargo(&mut m);
     m
 }
 
@@ -679,6 +692,7 @@ pub(super) fn station(center: Vec3) -> Model {
     } else {
         m.tube(Vec3::Y * 4.42, Vec3::Y * 5.31, 0.45, COPPER);
     }
+    props::station(&mut m, center, normal, accent);
     m
 }
 
@@ -749,6 +763,7 @@ pub(super) fn mast() -> Model {
         );
     }
     m.tube(Vec3::Y * 30., Vec3::Y * 31., 0.15, RED | GLOW);
+    props::mast(&mut m);
     m
 }
 

@@ -107,6 +107,15 @@ fn clearance(p: vec2<f32>, half_size: vec2<f32>) -> f32 {
 
 fn contact(p: vec2<f32>) -> f32 {
     let q = abs(p);
+    if q.x > 24. {
+        let pylon = clearance(q - vec2<f32>(27., 9.), vec2<f32>(1.5, 1.8));
+        let yard = clearance(vec2<f32>(abs(q.x - 41.25) - 5.25, q.y - 15.), vec2<f32>(1.8, 1.5));
+        let stage = clearance(vec2<f32>(abs(q.x - 42.) - 4.5, q.y - 5.25), vec2<f32>(1.65, 2.25));
+        let wall_x = clearance(vec2<f32>(abs(q.x - 41.25) - 8.25, q.y - 6.75), vec2<f32>(0.2, 3.75));
+        let wall_z = clearance(vec2<f32>(abs(q.x - 42.) - 5.625, q.y - 10.5), vec2<f32>(2.625, 0.2));
+        let edge = min(min(wall_x, wall_z), min(min(stage, yard), pylon));
+        return 1. - 0.78 * exp(-1.9 * edge);
+    }
     let mast = clearance(q, vec2<f32>(2.5));
     let stations = clearance(q - vec2<f32>(11., 9.), vec2<f32>(3., 2.5));
     let boxes = vec2<f32>(1.5, 1.);
@@ -138,8 +147,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
             let worn = mix(vec3<f32>(0.65, 0.38, 0.27), vec3<f32>(1.27), smoothstep(0.04, 0.72, stain));
             var paint = s.material.base_color.rgb * worn;
             let footprint = length(fwidth(uv));
-            if p.y <= 0.035 && p.y >= -0.01 && s.N.y > 0.95 {
-                let wet = smoothstep(0.39, 0.66, noise(uv * 0.86) + 0.1 * stain);
+            let q = abs(p.xz);
+            let floor_y = -sign(p.x) * 2.4 * clamp((q.x - 24.) / 6., 0., 1.);
+            let level = p.y - floor_y;
+            // Fade the weather at each of the four openings. The ceiling
+            // screens the room from direct skylight. Keep practical lights,
+            // enamel signs and the brass aisle trim readable in the dark.
+            let inside = min(8.25 - abs(q.x - 41.25), 10.5 - q.y);
+            let shade = smoothstep(-0.14, 1.35, inside) * (1. - smoothstep(5.95, 6.18, level));
+            let pool = distance(vec2<f32>(abs(q.x - 42.), q.y), vec2<f32>(4.5, 5.25));
+            let lamp = exp(-0.33 * pool * pool);
+            let glow = select(vec3<f32>(1., 0.26, 0.085), vec3<f32>(0.06, 0.68, 0.76), p.x > 0.);
+            paint *= mix(vec3<f32>(1.), vec3<f32>(0.28) + glow * (0.12 + lamp * 0.88), shade);
+            if level <= 0.04 && level >= -0.012 && s.N.y > 0.91 {
+                let wet = smoothstep(0.39, 0.66, noise(uv * 0.86) + 0.1 * stain) * (1. - 0.88 * shade);
                 s.material.perceptual_roughness = mix(0.47, 0.18, wet);
                 let groove = abs(fract(uv / 2.) - 0.5);
                 let plate = 1. - smoothstep(0.491, 0.499, max(groove.x, groove.y));
@@ -156,20 +177,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
                 paint *= 1. + small * (0.29 * lip - 0.69 * recess + 1.12 * stud);
                 let sheen = 0.26 * wet * pow(1. - abs(s.V.y), 4.);
                 s.material.emissive = vec4<f32>(MIST * sheen, 0.);
-                occlusion = contact(uv);
+                occlusion = contact(p.xz);
             } else if abs(s.N.y) < 0.1 && dist < 18. {
                 let rain = noise(p.xz * 11. + vec2<f32>(0.25, -0.37) * p.y);
                 let rust = (1. - smoothstep(0.14, 0.39, rain)) * (1. - smoothstep(10., 18., dist));
                 paint *= mix(vec3<f32>(1.), vec3<f32>(1.12, 0.65, 0.39), rust);
             }
+            let flicker = 1. - shade * 0.48 * smoothstep(0.84, 0.97, noise(vec2<f32>(floor(t * 13.), floor(p.x * 0.2))));
             s.material.base_color = vec4<f32>(paint, 1.);
-            s.material.emissive += vec4<f32>(0.29 * light * in.color.rgb, 0.);
+            s.material.emissive += vec4<f32>(0.29 * light * flicker * in.color.rgb, 0.);
         }
         s.material.perceptual_roughness = material_roughness(s.material.perceptual_roughness, s.N);
         let lit = apply_pbr_lighting(s).rgb;
         let sky = vec3<f32>(0.025, 0.039, 0.063) * (0.58 + 0.38 * s.N.y);
         let reflected = s.material.base_color.rgb * sky * (1. + 4. * flash);
-        let mist = 1. - exp(-0.00029 * dist * dist);
+        let mist = 1. - exp(-0.00021 * dist * dist);
         let color = mix((lit + reflected) * occlusion, MIST, mist);
         out.color = vec4<f32>(sqrt(max(vec3<f32>(0.), color)), 1.);
         @if(DA_VIEWMODEL) {

@@ -1,5 +1,8 @@
 //! Dead Air's set, built once per session. Opaque meshes share the multiplayer
 //! equipment pass convention so they depth-test against the native actors.
+mod evacuation;
+mod horizon;
+mod quay;
 pub(super) mod rig;
 
 use super::broadcast::Signal;
@@ -169,6 +172,7 @@ fn tune_sky(
 enum Motion {
     Spin(Vec3),
     Adrift,
+    Breach(f32),
     Suspended,
 }
 
@@ -177,6 +181,16 @@ fn sweep(time: Res<Time>, mut moving: Query<(&Motion, &mut Transform)>) {
     for (motion, mut pose) in &mut moving {
         match *motion {
             Motion::Spin(speed) => pose.rotate(Quat::from_scaled_axis(speed * time.delta_secs())),
+            Motion::Breach(phase) => {
+                let wave = t * 0.55 + phase;
+                pose.translation.y = -8.6 + 2.8 * wave.sin();
+                pose.rotation = Quat::from_euler(
+                    EulerRot::XYZ,
+                    0.32 * wave.cos(),
+                    0.15 * phase.sin(),
+                    0.16 * (wave * 1.3).cos(),
+                );
+            }
             Motion::Adrift => {
                 pose.translation.y = -1.23 + (t * 1.2).sin() * 0.33;
                 pose.rotation = Quat::from_euler(
@@ -284,7 +298,39 @@ fn assemble(
     for &center in &super::CARGO {
         place("Freight", cargo.clone(), center, None);
     }
-    let port = Vec3::new(34., 0., -9.);
+    for side in [-1., 1.] {
+        place(
+            if side < 0. {
+                "Orpheum"
+            } else {
+                "Isolation ward"
+            },
+            meshes.add(super::wings::hall(side).build()),
+            Vec3::ZERO,
+            None,
+        );
+        place(
+            "Sloping approach",
+            meshes.add(super::wings::apron(side).build()),
+            Vec3::ZERO,
+            None,
+        );
+        for end in [-1., 1.] {
+            place(
+                "Service pier",
+                meshes.add(quay::dock(side, end).build()),
+                Vec3::ZERO,
+                None,
+            );
+        }
+        place(
+            "Evacuation line",
+            meshes.add(evacuation::line(side).build()),
+            Vec3::ZERO,
+            None,
+        );
+    }
+    let port = Vec3::new(32., 0., -30.);
     place("Derrick 09", meshes.add(rig::crane().build()), port, None);
     place(
         "Slung container",
@@ -298,10 +344,37 @@ fn assemble(
         Vec3::new(-4., -1.23, 37.),
         Some(Motion::Adrift),
     );
+    let rock = Vec3::new(-70., 0., -3.);
+    place(
+        "Fog station",
+        meshes.add(horizon::headland().build()),
+        rock,
+        None,
+    );
+    place(
+        "Fresnel light",
+        meshes.add(horizon::fresnel().build()),
+        rock + Vec3::Y * 17.3,
+        Some(Motion::Spin(Vec3::Y * 0.84)),
+    );
+    let arm = meshes.add(horizon::arm().build());
+    for (x, z, phase) in [
+        (64., -14., 0.),
+        (61., -3., 1.7),
+        (66., 6., 2.4),
+        (62., 17., 0.7),
+    ] {
+        place(
+            "Breach",
+            arm.clone(),
+            Vec3::new(x, -8., z),
+            Some(Motion::Breach(phase)),
+        );
+    }
     let repeater = meshes.add(rig::repeater().build());
     for (x, z, yaw) in [
         (-35., -53., 0.4),
-        (62., 12., 1.2),
+        (74., 17., 1.2),
         (-54., 31., 2.1),
         (18., 52., 2.7),
     ] {
@@ -355,6 +428,27 @@ fn assemble(
                 rig::zone_color(center),
             );
         }
+    }
+    // Keep the centre aisles legible while the wings identify themselves
+    // from the deck through distinct pools of light at their entrances.
+    for (x, z, rgb) in [
+        (-37.5, -5.25, 0xff9349),
+        (-37.5, 5.25, 0xff9e42),
+        (-45., -5.25, 0xfa3643),
+        (-45., 5.25, 0xff4e46),
+        (-42., 0., 0xffbf58),
+        (-31., 0., 0xff6647),
+        (37.5, -5.25, 0xff295e),
+        (37.5, 5.25, 0x50ffae),
+        (46.5, -5.25, 0x39caea),
+        (46.5, 5.25, 0xffab55),
+        (42., 0., 0x82fcff),
+        (31., 0., 0x30eed4),
+    ] {
+        lamp(
+            Vec3::new(x, 3.7 + super::wings::floor(x), z),
+            Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+        );
     }
     for x in [-2.8, 2.8] {
         for z in [-2.8, 2.8] {

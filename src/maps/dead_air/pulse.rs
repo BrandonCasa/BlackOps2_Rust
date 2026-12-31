@@ -3,6 +3,7 @@
 use super::{
     catwalks::PULSE,
     stage::{self, Surface, rig::Model},
+    wings,
 };
 use crate::{
     GameState,
@@ -22,8 +23,8 @@ use bevy::prelude::*;
 use bevy_pbr::MeshMaterial3d;
 
 pub(super) const FUSES: [Vec3; 3] = [
-    Vec3::new(-23.59, 1.23, -5.),
-    Vec3::new(23.59, 1.23, -5.),
+    Vec3::new(-53.59, wings::RISE + 1.23, 6.),
+    Vec3::new(53.59, 1.23 - wings::RISE, 6.),
     Vec3::new(-8., 1.23, -19.54),
 ];
 
@@ -273,7 +274,21 @@ fn hardware(
 
     let mut line = Model::default();
     for y in [0.07, 0.43, 0.82] {
-        line.panel(Vec3::Y * y, Vec3::new(47.6, 0.035, 0.12), 0x13effea);
+        line.panel(Vec3::Y * y, Vec3::new(48., 0.035, 0.12), 0x13effea);
+        for side in [-1., 1.] {
+            let h = y - side * wings::RISE;
+            line.beam(
+                Vec3::new(24. * side, y, 0.),
+                Vec3::new(30. * side, h, 0.),
+                0.065,
+                0x13effea,
+            );
+            line.panel(
+                Vec3::new(41.9 * side, h, 0.),
+                Vec3::new(23.8, 0.035, 0.12),
+                0x13effea,
+            );
+        }
     }
     commands
         .entity(*beam)
