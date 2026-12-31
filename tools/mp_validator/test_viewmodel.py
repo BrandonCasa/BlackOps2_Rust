@@ -25,6 +25,25 @@ class PixelTests(unittest.TestCase):
         image.save(path)
         return path
 
+    def test_pistol_comparison_returns_to_the_same_authored_idle_phase(self):
+        clip = "viewmodel_fn57_dw_right_idle"
+        path = self.root / "multiplayer/arsenal/manifest.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"clips": {clip: {"seconds": 10.}}}), encoding="utf-8")
+        game = Mock(asset_root=self.root, hz=60)
+        wait, period = vm._pistol_wait(game, {"tick": 6450}, {"tick": 6828})
+        self.assertEqual(wait, 222)
+        self.assertEqual(6828 + wait - 6450, period * game.hz)
+        self.assertEqual(vm._pistol_wait(game, {"tick": 0}, {"tick": 540}), (60, 10.))
+        path.write_text(json.dumps({"clips": {clip: {"seconds": 8.}}}), encoding="utf-8")
+        self.assertEqual(vm._pistol_wait(game, {"tick": 0}, {"tick": 378}), (102, 8.))
+        actor = {"local": True, "hands": [{"clip": clip, "seek": .86, "weight": 1.}]}
+        state = {"arsenal": {"actors": [actor]}}
+        self.assertEqual(vm._pistol_idle(state), .86)
+        actor["hands"][0]["weight"] = .2
+        with self.assertRaisesRegex(AssertionError, "dual pistol idle"):
+            vm._pistol_idle(state)
+
     def test_muzzle_requires_a_transient_core_and_directional_warm_jets(self):
         state = {"players": [{"id": 0, "local": True, "camera_position": [0, 0, 0],
                               "yaw": 0., "pitch": 0., "ads": 0.}],
@@ -96,12 +115,26 @@ class PixelTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "left pistol"):
                 vm._pistols(bare, pair("missing", left, "gold"))
 
+    def test_scope_overlay_requires_a_clear_aperture_and_contrasting_crosshair(self):
+        frame = Image.new("L", (800, 450), 72)
+        frame.paste(130, (410, 140, 505, 300))
+        hip = self.save("hip", frame)
+        frame.paste(0, (0, 0, 212, 450))
+        frame.paste(0, (588, 0, 800, 450))
+        with self.assertRaisesRegex(AssertionError, "crosshair"):
+            vm._sniper(hip, self.save("no-mark", frame), hip)
+        frame.paste(0, (300, 223, 500, 227))
+        scope = self.save("scope", frame)
+        self.assertGreater(min(vm._sniper(hip, scope, hip)["crosshair_contrast"]), 50)
+        with self.assertRaisesRegex(AssertionError, "edge"):
+            vm._sniper(hip, scope, scope)
+
     def test_aiming_mark_and_housing_cannot_substitute_for_scene_detail(self):
         def fixture(name, lens=False, obstruction=None):
             frame = Image.new("RGB", (320, 180))
             for y in range(0, 180, 4):
                 value = 180 if y % 8 else 80
-                if lens:
+                if lens and name != "empty":
                     value //= 2
                 frame.paste((value, value, value), (0, y, 320, y + 4))
                 if obstruction:
@@ -114,6 +147,12 @@ class PixelTests(unittest.TestCase):
 
         scene = fixture("scene")
         self.assertEqual(vm._lens(fixture("clear", True), scene)["right"]["matched"], 1)
+        opening = fixture("empty", True)
+        with self.assertRaisesRegex(AssertionError, "glass response"):
+            vm._lens(opening, scene)
+        with self.assertRaisesRegex(AssertionError, "lens materials"):
+            vm._lens(opening, scene, lenses=0, expected=1)
+        self.assertEqual(vm._lens(opening, scene, lenses=0)["right"]["edge_gain"], 1.)
         for obstruction in ("flat", "inverted"):
             with self.subTest(obstruction=obstruction), self.assertRaisesRegex(AssertionError, "scene edges"):
                 vm._lens(fixture(obstruction, True, obstruction), scene)

@@ -123,6 +123,15 @@ def _playback(peer, replica, event, previous=None):
     return counts
 
 
+def _sockets(shots):
+    """Every remote launch needs the firing model's real world-space muzzle."""
+    for index, shot in enumerate(shots, 1):
+        for slot, data in shot["playback"].items():
+            if data is not None:
+                expected = sum(s["owner"] != int(slot) for s in shots[:index])
+                assert data["remote_sockets"] == expected, (index, slot, expected, data)
+
+
 def _fire(server, peers, slot, point, weapon, label, target=None):
     client = peers[slot]
     aim = _look(_survivor(server.state(), slot)["eye"], point)
@@ -160,22 +169,51 @@ def _fire(server, peers, slot, point, weapon, label, target=None):
         result["playback"][peer_slot] = _playback(peer, replica, event)
         if target is None:
             assert math.dist(result["origin"], received["origin"]) < .025, received
+    if target is None:
+        _sockets([result])
     return result
+
+
+def _grip(actor):
+    assert actor["weapon"] == GUN and not actor["local"], actor
+    grip = actor["grip"]
+    assert grip and grip["weapon"] == GUN, ("Missing the remote Sliquifier hand pose", actor)
+    assert 0 <= grip["grip_error_m"] < .018 and 0 <= grip["trigger_error_m"] < .040, grip
+    assert 0 <= grip["socket_angle_deg"] < 1., grip
+    muzzle = grip["muzzle"]
+    assert muzzle and len(muzzle) == 3 and all(math.isfinite(v) for v in muzzle), grip
+    assert .1 < math.dist(muzzle, actor["eye"]) < 2., (muzzle, actor["eye"])
+    return grip
+
+
+def _remote_pose(peer, state, name):
+    remote = next((p for p in state["players"] if p.get("weapon") == GUN and not p["local"]), None)
+    if remote is None or "grip" not in remote:
+        peer.save(name, state)
+        return None
+    # Give transforms and the independently animated remote model a few
+    # render frames to apply the paused host's latest movement snapshot.
+    sample = peer.wait(lambda s: s["frame"] >= state["frame"] + 3)
+    peer.save(name, sample)
+    return _grip(_survivor(sample, remote["id"]))
 
 
 def _view(peer, name, *, wet):
     def ready(state):
         gel = state.get("renderer", {}).get("gel", {})
         pools = state["ordnance"]["pools"]
+        local = next((p for p in state["players"] if p["local"]), None)
+        if not local or abs(local["pitch"] - _look(local["eye"], TARGET)["pitch"]) >= .002:
+            return False
         return (len(state["players"]) == 2 and all(p["rig_ready"] for p in state["players"])
                 and len(pools) == int(wet) and (not wet or pools[0]["radius"] > 1.50)
                 and gel.get("draws_per_frame") == gel.get("pools") == int(wet)
                 and (not wet or gel.get("completed_frames", 0) > 0))
 
     state = peer.wait(ready, timeout=60)
-    peer.save(name, state)
+    grip = _remote_pose(peer, state, name)
     local, = [p for p in state["players"] if p["local"]]
-    return local, peer.screenshot(name)
+    return local, peer.screenshot(name), grip
 
 
 def _coverage(clean, wet):
@@ -221,7 +259,7 @@ def _cross(server, peers, slot, point, *, wet):
     yaw = _look(START, TARGET)["yaw"]
     _place(server, peer, slot, START, TARGET)
     start = server.state()["ordnance"] if wet else None
-    prior, playback = {}, {}
+    prior, playback, grip = {}, {}, None
     if wet:
         for observer, other in peers.items():
             before = other.wait(lambda s: s["ordnance"]["tick"] >= start["tick"] - 2)
@@ -258,17 +296,20 @@ def _cross(server, peers, slot, point, *, wet):
             replica = _replicated(other, slot, p, observer == slot)
             assert replica["goo_contact"], replica
             observed = other.wait(lambda s: step in s["ordnance"]["events"])
-            other.save(label, observed)
             playback[observer] = _playback(other, observed, step, prior[observer])
             if observer != slot:
-                other.wait(lambda s: _survivor(s, slot)["rig_ready"])
+                ready = other.wait(lambda s: _survivor(s, slot)["rig_ready"])
+                grip = _remote_pose(other, ready, label)
                 other.screenshot(f"crossing_{slot}")
+            else:
+                other.save(label, observed)
         stopped = _survivor(server.step(54), slot)
         assert not stopped["goo_contact"] and _distance(point, stopped["position"]) > 1.524, stopped
     else:
         assert speed < .75 * entry, (actor, p)
     return dict(slot=slot, wet=wet, entry=entry, coast=speed, entry_position=actor["position"],
-                step=step if wet else None, playback=playback, start_tick=state["tick"], end_tick=coast["tick"])
+                step=step if wet else None, playback=playback, grip=grip,
+                start_tick=state["tick"], end_tick=coast["tick"])
 
 
 def _damage(server, peers, pistol, goo):
@@ -343,7 +384,8 @@ def validate(start_game, log_dir):
         spread = server.step(54)
         assert spread["ordnance"]["shots"] == 1 and len(spread["ordnance"]["pools"]) == 1
         assert abs(spread["ordnance"]["pools"][0]["radius"] - 1.524) < .03
-        coverage = {slot: _coverage(clean[slot], _view(peer, "floor_wet", wet=True)) for slot, peer in peers.items()}
+        wet_views = {slot: _view(peer, "floor_wet", wet=True) for slot, peer in peers.items()}
+        coverage = {slot: _coverage(clean[slot], wet_views[slot]) for slot in peers}
         _watch(bob, b, side)
         wet_a = _cross(server, peers, a, floor["origin"], wet=True)
         _watch(alice, a, _side_view(server, alice, a))
@@ -353,7 +395,11 @@ def validate(start_game, log_dir):
             assert _distance(baseline["entry_position"], wet["entry_position"]) < .08, (baseline, wet)
             assert wet["coast"] - baseline["coast"] > 1.5, (baseline, wet)
         damage = _damage(server, peers, b, a)
+        grips = dict(clean=clean[b][2], wet=wet_views[b][2], crossing=wet_a["grip"])
+        assert not any(grips.values()) or all(grips.values()), grips
         result = dict(clients=2, shots=[floor, damage["hurt"], damage["killed"]], visible_fraction=coverage,
-                      movement=[*dry, wet_a, wet_b], assisted=["Host stages player positions and grants Alice the Sliquifier"])
+                      grips=grips, movement=[*dry, wet_a, wet_b],
+                      assisted=["Host stages player positions and grants Alice the Sliquifier"])
+        _sockets(result["shots"])
         server.save("evidence", result)
         return result

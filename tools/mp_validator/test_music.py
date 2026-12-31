@@ -16,7 +16,7 @@ class MusicTests(unittest.TestCase):
     def test_synthetic_fixture_contains_only_silence_and_is_removed(self):
         with music.silent_library() as path:
             self.assertEqual(json.loads((path / "cues.json").read_bytes()),
-                             dict.fromkeys(music.ALIASES, "silence.wav"))
+                             dict.fromkeys(music.LIBRARY, "silence.wav"))
             self.assertFalse((path / "missing").exists())
             with wave.open(str(path / "silence.wav"), "rb") as source:
                 self.assertEqual(source.getnframes(), 16000)
@@ -54,7 +54,41 @@ class MusicTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "outgoing"):
             music._history(rows)
 
-    def test_music_suite_runs_two_visible_isolated_profiles_without_inheriting_user_music(self):
+    def test_passive_receipts_require_order_no_drops_monotonic_clocks_and_no_denials(self):
+        rows = [dict(index=i, real=i, simulation=i, music={"failures": 0}) for i in range(3)]
+        samples = [{"music": {"receipts": rows}}]
+        self.assertEqual(music._receipts(samples), rows)
+        for key, value in (("index", 7), ("real", -1), ("simulation", 4), ("music", {"failures": 1})):
+            saved = rows[1][key]
+            rows[1][key] = value
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                music._receipts(samples)
+            rows[1][key] = saved
+        with self.assertRaisesRegex(AssertionError, "Missing passive"):
+            music._receipts([])
+
+    def test_two_rounds_use_started_sinks_and_the_five_second_simulation_clock(self):
+        cues = ["Loading", "Play", "Play", "Countdown", "Halftime", "Play", "Play"]
+        rows = [dict(ready=i > 0, real=i * 3., simulation=(0, 0, 0, 10, 12, 17, 17)[i],
+                     game=1, round=(0, 1, 1, 1, 1, 2, 2)[i], cue=cues[i],
+                     phase="Intermission" if i == 4 else "Playing",
+                     music=dict(selected=alias, playing=True, gain=.32, started=i+1,
+                                requested="mus_load_mp_nuketown_2020" if not i else alias,
+                                outgoing=["mus_load", .18] if i == 1 else None))
+                for i, alias in enumerate(music.ROUND_CUES)]
+        self.assertEqual(music._handoff(rows)["intermission_seconds"], 5)
+        for key, value in (("phase", "Intermission"), ("simulation", 16), ("round", 1),
+                           ("game", 2), ("cue", "Halftime")):
+            saved = rows[5][key]
+            rows[5][key] = value
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                music._handoff(rows)
+            rows[5][key] = saved
+        rows[5]["music"]["started"] = 7
+        with self.assertRaisesRegex(AssertionError, "Skipped"):
+            music._handoff(rows)
+
+    def test_music_suite_runs_three_visible_isolated_profiles_without_inheriting_user_music(self):
         seen = []
 
         def observe(game, enabled):
@@ -63,8 +97,10 @@ class MusicTests(unittest.TestCase):
             self.assertNotIn("ORIGINS_MP_BACKGROUND", game.env)
             self.assertEqual(game.env["LOCALAPPDATA"], str(game.profile))
             self.assertEqual(game.env["ORIGINS_MP_PAUSE"], "1")
+            self.assertEqual(game.env["ORIGINS_MP_MUSIC_TRACE"], "1")
             self.assertNotIn("--headless", game.args)
-            self.assertEqual(game.args[game.args.index("--score-limit") + 1], "10" if enabled else "1")
+            self.assertEqual(game.args[game.args.index("--mode") + 1], ("tdm", "tdm", "dom")[len(seen)])
+            self.assertEqual(game.args[game.args.index("--score-limit") + 1], ("10", "1", "200")[len(seen)])
             seen.append((directory, game.profile, enabled))
             return {}
 
@@ -74,6 +110,6 @@ class MusicTests(unittest.TestCase):
                 patch.object(Game, "state", return_value={}), patch("music.validate", side_effect=observe):
             launch.return_value.returncode = 0
             self.assertEqual(main(["--exe", __file__, "--log-dir", tmp, "--suite", "music"]), 0)
-            self.assertEqual([row[2] for row in seen], [True, False])
-            self.assertNotEqual(seen[0][1], seen[1][1])
+            self.assertEqual([row[2] for row in seen], [True, False, True])
+            self.assertEqual(len({row[1] for row in seen}), 3)
             self.assertFalse(seen[0][0].exists())

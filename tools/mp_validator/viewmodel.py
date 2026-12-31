@@ -1,6 +1,8 @@
 """Compare rendered first-person equipment with the scene at the same paused tick."""
 
+import json
 import math
+from statistics import median
 
 from arsenal import equip, gun, loadout, variant
 from arsenal_visual import local_rig
@@ -92,18 +94,21 @@ def _detail(lens, scene, box):
     reference = hidden.getchannel("G").tobytes()
     mark = [r > 110 and r - max(g, b) > 35 for r, g, b in zip(red, green, blue)]
     assert sum(mark) < len(mark) * .35, "Aiming mark covers most of the sample"
-    edges = matched = 0
+    gains = []
     for i in range(width * (height - gap)):
         j = i + width * gap
         contrast = reference[j] - reference[i]
         if abs(contrast) < 10 or mark[i] or mark[j]:
             continue
-        edges += 1
-        matched += .25 <= (green[j] - green[i]) / contrast <= 2.5
+        gains.append((green[j] - green[i]) / contrast)
+    edges = len(gains)
+    matched = sum(.25 <= gain <= 2.5 for gain in gains)
     fraction = matched / max(1, edges)
     assert edges > len(mark) * .015 and fraction > .55, (
         f"{matched}/{edges} matching scene edges through lens ({fraction:.2%})")
-    return {"scene_edges": edges, "matched": fraction}
+    changed = sum(abs(a - b) >= 4 and not skip for a, b, skip in zip(green, reference, mark))
+    return {"scene_edges": edges, "matched": fraction, "edge_gain": median(gains),
+            "tinted": changed / (len(mark) - sum(mark))}
 
 
 def _mark(visible, hidden, box=(.482, .47, .518, .53)):
@@ -115,14 +120,60 @@ def _mark(visible, hidden, box=(.482, .47, .518, .53)):
                for r, g, b, original in zip(rgb[::3], rgb[1::3], rgb[2::3], reference[::3])) / (len(rgb) // 3)
 
 
-def _lens(visible, hidden):
+def _lens(visible, hidden, lenses=1, expected=0):
+    assert lenses >= expected, f"Loaded {lenses}/{expected} available lens materials"
     housing = changed_fraction(visible, hidden, (.435, .69, .565, .81))
     assert housing > .2, f"Optic housing missing ({housing:.2%})"
     reticle = _mark(visible, hidden)
     assert .002 < reticle < .50, f"Central aiming mark missing or oversized ({reticle:.2%})"
-    return {"housing": housing, "reticle": reticle,
-            "left": _detail(visible, hidden, (.44, .435, .47, .55)),
-            "right": _detail(visible, hidden, (.53, .435, .56, .55))}
+    result = {"housing": housing, "reticle": reticle, "lens_materials": lenses}
+    for side, box in (("left", (.44, .435, .47, .55)), ("right", (.53, .435, .56, .55))):
+        sample = result[side] = _detail(visible, hidden, box)
+        if lenses:
+            assert .25 <= sample["edge_gain"] < .96 and sample["tinted"] > .20, (
+                f"Missing glass response at {side} window: {sample}")
+    return result
+
+
+def _available_lenses(root, optic):
+    """An MP-only install can lack the shared gloss and specular images."""
+    if not root:
+        return 0
+    count = 0
+    for name in (("acog", "combo") if optic == "dualoptic" else (optic,)):
+        for directory in ("", "levels/tranzit", "levels/dierise", "levels/buried"):
+            base = root / directory
+            path = base / "materials/mc" / f"mtl_t6_attach_optic_{name}_lens.json"
+            if not path.is_file():
+                continue
+            material = json.loads(path.read_bytes())
+            if (material["techniqueSet"] == "mc_sw4_3d_optic_lens_4w47028j"
+                    and all((base / "images" / (t["image"] + ".ktx2")).is_file() for t in material["textures"])):
+                count += 1
+                break
+    return count
+
+
+def _sniper(before, aimed, after):
+    """The DSR's screen overlay replaces the projected meshes only at full ADS."""
+    from PIL import ImageStat
+
+    def mean(path, box):
+        return ImageStat.Stat(_crop(path, box).convert("L")).mean[0]
+
+    for box in ((.03, .35, .21, .60), (.79, .35, .97, .60)):
+        a, b, c = (mean(path, box) for path in (before, aimed, after))
+        assert min(a, c) > 20 and b < 3, f"Scope edge failed to appear or clear: {a}, {b}, {c}"
+    center = ImageStat.Stat(_crop(aimed, (.38, .34, .62, .66)).convert("L"))
+    assert center.mean[0] > 20 and center.stddev[0] > 8, "Scope aperture lost scene detail"
+    contrast = []
+    for left, right in ((.4, .42), (.58, .6)):
+        line = mean(aimed, (left, .498, right, .502))
+        above = mean(aimed, (left, .48, right, .49))
+        below = mean(aimed, (left, .51, right, .52))
+        contrast.append(min(above, below) - line)
+    assert min(contrast) > 18, f"Sniper crosshair indistinct against the scene: {contrast}"
+    return {"scene_contrast": center.stddev[0], "crosshair_contrast": contrast}
 
 
 def _part(state, tag):
@@ -251,6 +302,27 @@ def _camera(state):
     return [*p["position"], *p["camera_position"], p["yaw"], p["pitch"], p["ads"]]
 
 
+def _pistol_idle(state):
+    tracks = [a for a in local_rig(state)["hands"] if a["clip"] == "viewmodel_fn57_dw_right_idle"]
+    assert len(tracks) == 1 and tracks[0]["weight"] > .99, f"Expected dual pistol idle: {tracks}"
+    return tracks[0]["seek"]
+
+
+def _pistol_wait(game, reference, current, settle=60):
+    # Idle is driven by elapsed game time, even across class changes.
+    # Finish the loop instead of comparing two different sway poses.
+    clip = "viewmodel_fn57_dw_right_idle"
+    seconds = 10.  # Installed Five-seven loop when the game resolves the asset root itself.
+    if game.asset_root:
+        manifest = game.asset_root / "multiplayer/arsenal/manifest.json"
+        seconds = json.loads(manifest.read_bytes())["clips"][clip]["seconds"]
+    period = round(seconds * game.hz)
+    assert period > 0 and abs(seconds * game.hz - period) < .01, seconds
+    elapsed = current["tick"] - reference["tick"]
+    wait = settle + (-(elapsed + settle) % period)
+    return wait, seconds
+
+
 def _hidden(game, name, shown):
     """The only difference in each pair should be local equipment visibility."""
     def show(visible):
@@ -272,9 +344,9 @@ def _hidden(game, name, shown):
 class EquipmentCapture:
     """Repeat class changes at a fixed street pose, waiting for visible loaded rigs."""
 
-    def __init__(self, game):
-        self.match = Match(game, "tdm")
-        assert self.match.state["map"] == "mp_nuketown_2020" and self.match.player(self.match.a)["local"]
+    def __init__(self, game, *, match_type=Match, zone="mp_nuketown_2020"):
+        self.match = match_type(game, "tdm")
+        assert self.match.state["map"] == zone and self.match.player(self.match.a)["local"]
         self.images = {}
 
     def ready(self, state):
@@ -293,7 +365,7 @@ class EquipmentCapture:
         game.wait(self.ready, timeout=45)
         match.state = game.step(48)
 
-    def capture(self, name, ticks=60, pair=False, yaw=0., pitch=PITCH, raising=False, **control):
+    def capture(self, name, ticks=60, pair=False, yaw=0., pitch=PITCH, raising=False, scoped=False, **control):
         match, slot, game = self.match, self.match.a, self.match.game
         game.control(slot, pitch=pitch, yaw=yaw, **control)
         step = game.step(ticks)
@@ -306,7 +378,7 @@ class EquipmentCapture:
             assert .05 < player["ads"] < .95, f"{name} did not sample the ADS transition"
         else:
             assert abs(player["ads"] - int(control.get("ads", False))) < .01
-        assert not state["arsenal"]["scope"] and rig["visible"] > 0
+        assert state["arsenal"]["scope"] == scoped and (rig["visible"] == 0) == scoped
         game.save(name, state)
         assert abs(player["yaw"] - yaw) < .0001 and abs(player["pitch"] - pitch) < .0001, (
             f"{name} camera differs from scripted yaw/pitch: {player['yaw']}, {player['pitch']}")
@@ -354,8 +426,9 @@ def validate(game):
         if optic == "reflex":
             hip = capture("reflex-hip", pair=True)
             transition = capture("reflex-raise", ticks=6, raising=True, ads=True)
-        capture(optic, ads=True, pair=True)
-        check(optic, _lens, *pair(optic))
+        aimed = capture(optic, ads=True, pair=True)
+        lenses = local_rig(aimed)["channels"]["lenses"]
+        check(optic, _lens, *pair(optic), lenses, _available_lenses(game.asset_root, optic))
         if optic == "reflex":
             turned = capture("reflex-turn", ads=True, yaw=.17, pair=True)
 
@@ -398,7 +471,10 @@ def validate(game):
 
     for finish in ("none", "gold"):
         camera.use(gun("fiveseven_mp", "dw", camo=finish))
-        state = capture("pistols-" + finish, pair=True)
+        ticks = 60
+        if finish == "gold":
+            ticks, period = _pistol_wait(game, rest, camera.match.state)
+        state = capture("pistols-" + finish, ticks, pair=True)
         rig = local_rig(state)
         sockets = rig["sockets"]
         assert math.dist(sockets["tag_flash_left"], sockets["tag_flash"]) > .10
@@ -406,9 +482,20 @@ def validate(game):
         if finish == "none":
             rest = state
         else:
+            phase_error = abs(math.remainder(_pistol_idle(state) - _pistol_idle(rest), period))
+            assert phase_error < .5 / game.hz, f"Different pistol idle phases by {phase_error:.4f}s"
             assert math.dist(_camera(rest), _camera(state)) < .001
-            for tag in ("tag_flash_left", "tag_flash"):
-                assert math.dist(sockets[tag], local_rig(rest)["sockets"][tag]) < .001, tag
+            errors = {}
+            # View sway rotates both hands as a rigid unit independently
+            # of the idle clip. Compare the mounting triangle in that unit.
+            old = local_rig(rest)["sockets"]
+            for a, b in (("tag_flash_left", "tag_flash"), ("tag_flash", "tag_weapon"),
+                         ("tag_flash_left", "tag_weapon")):
+                key = a + "-" + b
+                errors[key] = abs(math.dist(sockets[a], sockets[b]) - math.dist(old[a], old[b]))
+                assert errors[key] < .001, f"{key} shifted {errors[key]:.5f}m at matched idle"
+            assert sockets["tag_flash_left"][0] < sockets["tag_flash"][0]
+            checks["pistol-alignment"] = {"phase_error_s": phase_error, "socket_errors_m": errors}
     check("dual-pistols", _pistols, pair("pistols-none"), pair("pistols-gold"))
 
     camera.use(gun("knife_ballistic_mp"))
@@ -426,5 +513,12 @@ def validate(game):
         game.step(30)
     states.append(blade("return", 30))
     check("ballistic", _blade, states, start, images["blade-ready"], images["blade-shot"])
+
+    camera.use(gun("dsr50_mp"))
+    capture("sniper-ready")
+    capture("sniper-raising", 8, ads=True, raising=True)
+    capture("sniper-scope", ads=True, scoped=True)
+    capture("sniper-return")
+    check("sniper", _sniper, images["sniper-ready"], images["sniper-scope"], images["sniper-return"])
     assert not failures, failures
     return report

@@ -282,9 +282,12 @@ def main(argv=None):
     parser.add_argument("--log-dir", type=Path, default=ROOT / "target/reports/mp" / time.strftime("%Y%m%d-%H%M%S"))
     suites = ["menu", "maps", "combat", "arsenal", "modes", "network", "zombies",
               "render", "dive", "coop_render", "coop_doors"]
-    visuals = ("hud", "viewmodel", "tracers", "audio_mix", "music", "camo", "contacts", "blade", "an94", "film")
+    visuals = ("hud", "match_ui", "viewmodel", "tracers", "audio_mix", "music", "camo",
+               "camo_light", "contacts", "blade", "an94", "film")
     goo_suites = ("zombies_goo", "zombies_bench")
     parser.add_argument("--suite", nargs="+", choices=[*suites, "mantle", *goo_suites, *visuals])
+    parser.add_argument("--an94-dlss", choices=("off", "default", "ultra_performance", "quality"),
+                        default="off", help="DLSS profile for the AN-94 comparison only (default off)")
     parser.add_argument("--loading-checks", action="store_true",
                         help="Require rendered loading previews to match the map images in the render suite")
     parser.add_argument("--speed", type=int, default=1, metavar="1..50",
@@ -331,6 +334,10 @@ def main(argv=None):
     zones = [entry["id"] for entry in json.loads((ROOT / "gameplay/multiplayer/maps.json").read_bytes())]
     mp_filter = [name for name in options.map or [] if name in zones]
     survival_filter = [name for name in options.map or [] if name in SURVIVAL_MAPS]
+    if "camo_light" in selected:
+        from camo_light import LOCATIONS
+        if options.map and (not mp_filter or not set(mp_filter).issubset(LOCATIONS)):
+            parser.error(f"The camo_light suite supports {', '.join(LOCATIONS)}")
     if "mantle" in selected:
         from mantle import LEDGES, validate as test_mantle
         if options.background:
@@ -377,7 +384,8 @@ def main(argv=None):
         if not result["passed"] and options.stop_on_failure:
             sys.exit(1)
 
-    def local(name, args, test, *params, paused=True, loading_checks=False, overrides=None):
+    def local(name, args, test, *params, paused=True, loading_checks=False, overrides=None,
+              prepare_profile=None):
         speed = None if paused else options.speed
         env = None if paused else {"ORIGINS_VALIDATOR_SPEED": str(speed)}
         if paused and name == "shrp":
@@ -386,8 +394,11 @@ def main(argv=None):
             env = {**(env or {}), **overrides}
 
         def run():
-            with start_game(args, options.log_dir, name=name, paused=paused, env=env,
-                            loading_checks=loading_checks) as game:
+            game = start_game(args, options.log_dir, name=name, paused=paused, env=env,
+                              loading_checks=loading_checks)
+            if prepare_profile:
+                prepare_profile(game.profile)
+            with game:
                 if speed is not None and speed != 1 and game.last.get("speed") != speed:
                     raise RuntimeError(f"Requested {speed}x but BRP reported {game.last.get('speed')!r}. "
                                        "Rebuild with dev-tools to enable acceleration.")
@@ -479,19 +490,31 @@ def main(argv=None):
             from importlib import import_module
             validate = import_module(suite).validate
             args = ["--mp", "--mode", "tdm", "--map", DEFAULT_MAP,
-                    "--bots", "5" if suite == "hud" else "4",
+                    "--bots", "5" if suite in ("hud", "match_ui") else "4",
                     "--score-limit", "300", "--time-limit", "1800"]
             if suite == "music":
                 from music import silent_library
                 with silent_library() as directory:
-                    for enabled, name in ((True, "music"), (False, "music-missing")):
+                    for name, mode, score, duration in (("music", "tdm", "10", "120"),
+                                                        ("music-missing", "tdm", "1", "120"),
+                                                        ("music-rounds", "dom", "200", "12")):
+                        enabled = name != "music-missing"
                         path = directory if enabled else directory / "missing"
-                        local(name, ["--mp", "--mode", "tdm", "--map", DEFAULT_MAP, "--bots", "4",
-                                     "--score-limit", "10" if enabled else "1", "--time-limit", "120"],
-                              validate, enabled, overrides={"ORIGINS_MP_MUSIC_DIR": str(path)})
+                        local(name, ["--mp", "--mode", mode, "--map", DEFAULT_MAP, "--bots", "4",
+                                     "--score-limit", score, "--time-limit", duration],
+                              validate, enabled, overrides={"ORIGINS_MP_MUSIC_DIR": str(path),
+                                                           "ORIGINS_MP_MUSIC_TRACE": "1"})
             elif suite == "an94":
-                local(suite, args, validate, overrides={"ORIGINS_RENDERER": "original",
-                                                       "ORIGINS_MP_BRP_NATIVE_WINDOW": "1"})
+                from an94 import comparison_profile
+                local(suite, args, validate, options.an94_dlss,
+                      prepare_profile=partial(comparison_profile, dlss=options.an94_dlss),
+                      overrides={"ORIGINS_RENDERER": "original", "ORIGINS_MP_BRP_NATIVE_WINDOW": "1"})
+            elif suite == "camo_light":
+                from an94 import comparison_profile
+                for zone in mp_filter or LOCATIONS:
+                    args[args.index("--map") + 1] = zone
+                    local(f"{suite}-{zone}", args, validate, zone, prepare_profile=comparison_profile,
+                          overrides={"ORIGINS_RENDERER": "original", "ORIGINS_MP_BRP_NATIVE_WINDOW": "1"})
             elif suite == "contacts":
                 for mode in ("original", "quality"):
                     env = {"ORIGINS_RENDERER": mode}

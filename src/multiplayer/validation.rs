@@ -8,10 +8,13 @@ use super::{
     zombies::{self, Survival, Survivor},
 };
 use crate::player::Player;
+use crate::upscale::{Dlss, DlssPerfQualityMode, DlssRayReconstructionFeature};
 use bevy::{
     app::FixedMain,
+    camera::MainPassResolutionOverride,
     prelude::*,
     remote::{BrpError, BrpResult, RemoteMethods, RemotePlugin, http::RemoteHttpPlugin},
+    render::{Render, RenderApp, RenderSystems, camera::MipBias, view::ExtractedView},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,6 +26,48 @@ struct Driver {
     frames: u64,
     launch: Option<Value>,
     pause_after_start: bool,
+    scoreboard: Option<bool>,
+}
+
+// A native-size window can still contain an upscaled main pass. Read the
+// effective size and quality from the render camera after DLSS preparation.
+#[derive(Clone, Copy)]
+struct Resolution {
+    output: UVec2,
+    render: UVec2,
+    quality: Option<DlssPerfQualityMode>,
+    reconstruction: bool,
+    mip_bias: f32,
+}
+
+#[derive(Clone, Default, Resource)]
+struct ResolutionProbe(std::sync::Arc<std::sync::Mutex<Option<Resolution>>>);
+
+fn read_resolution(
+    views: Query<
+        (
+            &ExtractedView,
+            Option<&MainPassResolutionOverride>,
+            Option<&Dlss>,
+            Option<&Dlss<DlssRayReconstructionFeature>>,
+            Option<&MipBias>,
+        ),
+        With<crate::rendering::frame::NativeRenderView>,
+    >,
+    probe: Res<ResolutionProbe>,
+) {
+    *probe.0.lock().unwrap() = views.single().ok().map(|(view, size, sr, rr, bias)| {
+        let output = view.viewport.zw();
+        Resolution {
+            output,
+            render: size.map_or(output, |s| s.0),
+            quality: sr
+                .map(|d| d.perf_quality_mode)
+                .or_else(|| rr.map(|d| d.perf_quality_mode)),
+            reconstruction: rr.is_some(),
+            mip_bias: bias.map_or(0., |b| b.0),
+        }
+    });
 }
 
 pub(super) fn intercept() -> bool {
@@ -47,6 +92,14 @@ pub(super) fn install(app: &mut App) {
     let port = address
         .parse()
         .expect("ORIGINS_MP_BRP_PORT must be a port number");
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        let probe = ResolutionProbe::default();
+        render.insert_resource(probe.clone()).add_systems(
+            Render,
+            read_resolution.in_set(RenderSystems::PrepareBindGroups),
+        );
+        app.insert_resource(probe);
+    }
     // Accelerate free play only. Paused BRP steps advance FixedMain manually
     // and must still execute exactly the requested number of ticks.
     app.world_mut()
@@ -57,6 +110,7 @@ pub(super) fn install(app: &mut App) {
         ..default()
     })
     .add_systems(FixedLast, tick.run_if(resource_exists::<LevelReady>))
+    .add_systems(PreUpdate, scoreboard_input.after(crate::input::collect))
     .add_systems(Last, frame)
     .add_plugins((
         RemotePlugin::default()
@@ -76,6 +130,14 @@ pub(super) fn install(app: &mut App) {
         methods.insert(name.clone(), *old.get(&name).unwrap());
     }
     app.insert_resource(methods);
+}
+
+// The scoreboard is a held local UI action, outside the replicated combat
+// controls. Allow presentation tests to hold it across menu transitions.
+fn scoreboard_input(driver: Res<Driver>, input: Option<ResMut<crate::input::GameInput>>) {
+    if let (Some(true), Some(mut input)) = (driver.scoreboard, input) {
+        input.scoreboard = true;
+    }
 }
 
 fn frame(mut driver: ResMut<Driver>, mut launches: MessageReader<Launch>) {
@@ -150,6 +212,17 @@ fn snapshot(world: &mut World) -> Value {
             && world.contains_resource::<crate::input::GameInput>())
     {
         value["renderer"] = crate::rendering::hybrid::inspect();
+        if let Some(probe) = world.get_resource::<ResolutionProbe>()
+            && let Some(resolution) = *probe.0.lock().unwrap()
+        {
+            value["renderer"]["resolution"] = json!({
+                "output": resolution.output,
+                "render": resolution.render,
+                "dlss": resolution.quality.map(|q| format!("{q:?}")).unwrap_or_else(|| "off".into()),
+                "ray_reconstruction": resolution.reconstruction,
+                "mip_bias": resolution.mip_bias,
+            });
+        }
         if let Some(gear) = super::gear_light::inspect(world) {
             value["renderer"]["gear"] = gear;
         }
@@ -168,6 +241,9 @@ fn snapshot(world: &mut World) -> Value {
             value["survival"]["audio"] = audio;
         }
     } else if config.is_some() {
+        if driver.scoreboard.is_some() {
+            value["match_ui"] = menu::inspect_match_ui(world);
+        }
         value["players"] = combat::inspect_players(world);
         value["arsenal"] = super::arsenal::inspect(world);
         value["tracers"] = combat::inspect_trails(world);
@@ -220,6 +296,9 @@ enum Action {
     ZombiesGrant {
         slot: u8,
         weapon: String,
+    },
+    Scoreboard {
+        held: bool,
     },
     Place {
         id: u32,
@@ -344,6 +423,16 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
                 };
             }
         }
+        Action::Scoreboard { held } => {
+            if !world.contains_resource::<MatchRules>()
+                || !world.contains_resource::<LevelReady>()
+                || !world.contains_resource::<menu::InputBlocked>()
+                || !world.contains_resource::<crate::input::GameInput>()
+            {
+                return Err(error("The scoreboard requires a loaded graphical match"));
+            }
+            world.resource_mut::<Driver>().scoreboard = Some(held);
+        }
         Action::ZombiesGrant { slot, weapon } => {
             if !world.contains_resource::<Server>()
                 || world.contains_resource::<Client>()
@@ -437,6 +526,29 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
         }
     }
     Ok(json!({"frame": world.resource::<Driver>().frames}))
+}
+
+#[test]
+fn scoreboard_script_holds_only_the_ui_action_and_releases_to_native_input() {
+    use crate::input::GameInput;
+    let mut app = App::new();
+    app.init_resource::<Driver>()
+        .init_resource::<GameInput>()
+        .add_systems(PreUpdate, scoreboard_input);
+    let request = json!({"action":"scoreboard", "held":true});
+    let denied = command(In(Some(request)), app.world_mut()).unwrap_err();
+    assert!(denied.message.contains("loaded graphical match"));
+    for (script, native, expected) in [
+        (None, false, false),
+        (Some(true), false, true),
+        (Some(false), false, false),
+        (Some(false), true, true),
+    ] {
+        app.world_mut().resource_mut::<GameInput>().scoreboard = native;
+        app.world_mut().resource_mut::<Driver>().scoreboard = script;
+        app.update();
+        assert_eq!(app.world().resource::<GameInput>().scoreboard, expected);
+    }
 }
 
 #[test]

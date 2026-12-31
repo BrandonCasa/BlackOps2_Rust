@@ -27,6 +27,14 @@ def mode_args(mode):
 
 
 class Match:
+    # Default test geometry in Nuketown. Other exported maps need a clear
+    # lane for the scripted respawn duel and separate idle bot locations.
+    duel_origin = (8., -.60, 4.)
+
+    @staticmethod
+    def parked_position(index):
+        return [-36. + 2 * index, -.60, 9.5]
+
     def __init__(self, game, mode):
         self.game = game
         game.pause(True)
@@ -74,7 +82,7 @@ class Match:
         for index, slot in enumerate(self.ids):
             self.game.control(slot)
             if self.player(slot)["health"]:
-                self.game.place(slot, [-36 + 2 * index, -0.60, 9.5])
+                self.game.place(slot, self.parked_position(index))
         self.step(0.35)
 
     def place(self, slot, point, **controls):
@@ -113,8 +121,9 @@ class Match:
         rocket = action == "fire" and weapon in ("smaw_mp", "usrpg_mp", "crossbow_mp")
         distance = {"melee": 1.0, "fire": 15.0 if rocket else 2.5, "lethal": 2.5}[action]
         # Clear, level lane in the exported map. World yaw zero faces -Z.
-        self.place(victim, [8., -0.60, 4. - distance])
-        self.place(attacker, [8., -0.60, 4.])
+        x, y, z = self.duel_origin
+        self.place(victim, [x, y, z - distance])
+        self.place(attacker, [x, y, z])
         pitch = -math.atan2(0.38, distance)
         firing = action == "fire"
         # ADS is the left trigger on dual weapons. Keep both hands idle while aligning.

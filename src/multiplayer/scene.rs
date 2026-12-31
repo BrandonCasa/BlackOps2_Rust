@@ -612,8 +612,14 @@ fn bind_equipment(
                 surface = GearSurface::Glass;
             } else if surface == GearSurface::Solid && weapon.screen_glow {
                 surface = GearSurface::ScreenGlow;
+                // Gear shares Transparent3d. Sort the painted glow after
+                // its solid receiver, which would otherwise overdraw it
+                // because the glow deliberately leaves depth untouched.
+                base.depth_bias = 2.;
             }
-            equipment_culling(&mut base, name, weapon.cull_back, mirrored);
+            if surface != GearSurface::ScreenGlow {
+                equipment_culling(&mut base, name, weapon.cull_back, mirrored);
+            }
             gear.add(ExtendedMaterial {
                 base,
                 extension: NativePass {

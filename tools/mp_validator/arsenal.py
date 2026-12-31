@@ -60,8 +60,8 @@ def equip(match, selection):
     assert match.player(slot)["loadout"] == was, "Class changed before respawn"
     match.duel(match.b, slot)
     match.respawn(slot)
-    match.place(match.b, [-36., -.60, 9.5])
-    match.place(slot, [8., -.60, 4.])
+    match.place(match.b, match.parked_position(0))
+    match.place(slot, list(match.duel_origin))
     match.step(1.5)
     state = match.player(slot)
     assert state["loadout"] == selection, (selection, state)

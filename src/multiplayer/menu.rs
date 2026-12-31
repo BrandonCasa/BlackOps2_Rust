@@ -28,6 +28,8 @@ use bevy::{
 use classes::Slot;
 #[cfg(test)]
 pub(super) use hud::assert_guest_scoreboard;
+#[cfg(feature = "dev-tools")]
+pub(super) use hud::inspect_match_ui;
 use lobby::{Field, LobbyState, MatchOption};
 use profile::PlayerFile;
 use serde::{Deserialize, Serialize};

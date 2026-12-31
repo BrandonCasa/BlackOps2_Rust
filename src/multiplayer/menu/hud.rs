@@ -114,6 +114,46 @@ fn overlay_visibility(
     }
 }
 
+#[cfg(feature = "dev-tools")]
+pub(in crate::multiplayer) fn inspect_match_ui(world: &mut World) -> serde_json::Value {
+    // Read the actual spawned labels in presentation order. Reconstructing the
+    // rows from MatchRules would miss stale boards and duplicated UI roots.
+    fn labels(world: &World, entity: Entity, output: &mut Vec<String>) {
+        if let Some(text) = world.get::<Text>(entity) {
+            output.push(text.0.clone());
+        }
+        if let Some(children) = world.get::<Children>(entity) {
+            for child in children.iter() {
+                labels(world, child, output);
+            }
+        }
+    }
+    let mut boards = Vec::new();
+    for entity in world
+        .query_filtered::<Entity, With<scoreboard::Scoreboard>>()
+        .iter(world)
+    {
+        let mut board = Vec::new();
+        labels(world, entity, &mut board);
+        boards.push(board);
+    }
+    let mut layers = 0;
+    let mut hidden = 0;
+    for visibility in world
+        .query_filtered::<&Visibility, With<HudLayer>>()
+        .iter(world)
+    {
+        layers += 1;
+        hidden += i32::from(*visibility == Visibility::Hidden);
+    }
+    serde_json::json!({
+        "scoreboard": world.resource::<crate::input::GameInput>().scoreboard,
+        "blocked": world.resource::<super::InputBlocked>().0,
+        "selected": world.resource::<MatchConfig>().loadout,
+        "layers": layers, "hidden": hidden, "boards": boards,
+    })
+}
+
 #[derive(Component)]
 enum Readout {
     Clock,
@@ -126,6 +166,31 @@ enum Readout {
     RewardKey(usize),
     Reward(usize),
     Feed(usize),
+}
+
+#[test]
+#[cfg(feature = "dev-tools")]
+fn match_ui_probe_reads_only_live_board_descendants_in_display_order() {
+    let mut world = World::new();
+    world.init_resource::<MatchConfig>();
+    world.init_resource::<super::InputBlocked>();
+    world.init_resource::<crate::input::GameInput>();
+    world.spawn((HudLayer, Visibility::Hidden));
+    world.spawn((HudLayer, Visibility::Inherited));
+    world.spawn(Text::new("unrelated"));
+    let root = world.spawn(scoreboard::Scoreboard).id();
+    let row = world.spawn(ChildOf(root)).id();
+    world.spawn((Text::new("Player"), ChildOf(row)));
+    world.spawn((Text::new("100"), ChildOf(row)));
+    let ui = inspect_match_ui(&mut world);
+    assert_eq!(ui["layers"], 2);
+    assert_eq!(ui["hidden"], 1);
+    assert_eq!(ui["boards"], serde_json::json!([["Player", "100"]]));
+    world.despawn(root);
+    assert_eq!(
+        inspect_match_ui(&mut world)["boards"],
+        serde_json::json!([])
+    );
 }
 
 #[test]

@@ -15,6 +15,7 @@ Dedicated hosts continue to run without a renderer.
 ```powershell
 cargo build --locked --features dev-tools --bin origins
 python tools/mp_validator/runner.py --suite menu
+python tools/mp_validator/runner.py --suite hud match_ui --asset-root target/assets
 python tools/mp_validator/runner.py --suite maps render --map mp_nuketown_2020 mp_raid
 python tools/mp_validator/runner.py --suite dive --asset-root target/assets
 python tools/mp_validator/runner.py --suite mantle --asset-root target/assets
@@ -54,6 +55,8 @@ keep their normal timing. Paused checks such as `dive`, `combat`, `render-weapon
 | Suite | What the check exercises |
 | --- | --- |
 | `menu` | Menu navigation, loadout validation, settings, profile and intercepted launch requests |
+| `hud` | Visible health, ammunition, reload, clock and score readouts during combat |
+| `match_ui` | Visible scoreboard ranks and statistics, match clock under the pause menu, and next-spawn class selection |
 | `maps` | Dedicated map loading, live players, collision, grounding and world bounds |
 | `combat` | Player inputs, weapons, equipment, streaks and autonomous bot play |
 | `arsenal` | Loadout and camo selection, firing, reloading and weapon changes |
@@ -74,6 +77,13 @@ The runner writes `results.json`, per-process logs, state snapshots and requeste
 `target/reports/mp` by default. A failed check exits nonzero. A menu launch receipt verifies the
 selected settings only. Use the appropriate match or network suite to exercise the game itself.
 
+Use a fresh report directory for `match_ui` so its local profile starts on Custom 1.
+It holds the scoreboard through the local input resource, uses normal menu commands
+to queue Custom 3, and checks the MP7 stays equipped until an enemy kill and respawn.
+The test reads the Mk 48 label and ammunition before and after firing. Screenshots
+and BRP snapshots are paired at paused ticks. It also lets the match clock run under
+the open Match Menu. It does not exercise physical input devices.
+
 Run `python tools/mp_validator/runner.py --suite zombies_goo --map dierise --asset-root target/assets --graphical-clients`
 with Pillow and the local map export. The host stages supported positions and equips one
 client with the Sliquifier. The clients send ordinary firing, sprint and release inputs.
@@ -84,6 +94,10 @@ A pistol wound and Sliquifier kill must register on the same live walker.
 See `zombies_goo/server/evidence.json` and each client's floor and crossing images.
 Where available, playback counters measure dispatched effects across three additional
 frames with the host paused. A null playback result means that build lacks counters.
+The observer checks the Sliquifier's right-hand grip at rest and during the crossing.
+The shaft must stay within 18 mm of the hand, the lever within 40 mm of the trigger
+finger and the muzzle within one degree of its animated socket. Null grip records
+in older builds provide no alignment evidence.
 
 Switch to `--suite zombies_bench` to test acquisition. The host positions both clients
 near supported pickups and the bench. Each client carries one part at a time. Both
@@ -109,23 +123,28 @@ for each approach. They check the expected alias, positive gain and the start of
 audio sink, allowing up to eight seconds for loading at each paused checkpoint.
 This verifies engine playback. Judging audibility and the mix requires listening.
 
-The dive check places a local player once, then drives the match with scripted controls at
+The two recorded dives share one initial placement and use scripted controls at
 60 fixed ticks per second. It saves `dive/trace.json` and first-person screenshots for
 sprint, entry, flight, landing, slide, prone and standing. The trace records collider
 height and feet position separately. Each pass checks the MP7 hand animation weights
 and seek times during entry, flight and slide. After recovery it isolates the weapon
 pixels by hiding and restoring only the first-person model at the same paused tick.
 Both directions must produce sprint footsteps, a dive launch and a landing in that order.
+The check measures deceleration through 18 ticks of sliding and 6 ticks of recovery.
+Separate placements test the sprint threshold at 15 and 16 ticks, aiming, releasing
+sprint and reversing direction. Only uninterrupted forward sprinting for 16 ticks
+qualifies in these cases. See `dive/entry.json` for each attempt and its outcome.
 Use `--asset-root` to compare executables against the same exported assets. Reports
 mark unavailable dive, hand or camera checks with `dive_flags: false`, `hand_clips: false`
-or a null camera. Movement audio telemetry is required in both builds.
+or a null camera. Older builds without dive flags omit the timing measurements and
+report `entry: null`. Movement audio telemetry is required in both builds.
 The pixel comparison requires the new viewmodel command. These checks exercise gameplay
 and rendering through BRP. Physical input and animation smoothness need separate testing.
 
 The mantle check runs in visible, paused matches with exported maps and no bots.
 It rejects `--background` and `--arena`. Use `--map` to select one or more of
 `mp_nuketown_2020`, `mp_raid` and `mp_carrier`. Each approach places the player once,
-then uses forward movement and a single jump press. The check measures the climb
+then uses movement and a single jump press. The check measures the climb
 on every fixed tick and releases forward at the end of the climb or after 40 ticks.
 The player must finish standing on the measured ledge at 1.13 m, 1.42 m or 1.37 m
 above the start, respectively. High ledges must trigger the mantle sound. On Raid the
@@ -133,5 +152,8 @@ low ledge must remain an ordinary jump, and the ceiling and player clip must blo
 the climb. All three require a jump sound. The full drop at the player clip also
 requires a landing sound. Each `mantle-<map>` folder
 contains a trace per approach and first-person PNGs with matching BRP snapshots
-at the start, in the air and after settling. This check requires `mantling` and
+at the start, in the air and after settling. A second high climb tests the 60°
+view limit in both directions and its release after landing in `view-limits.json`.
+Raid also compares a forward jump from 57 cm and 64 cm away from the face with
+a backward jump at the ledge in `reach.json`. This check requires `mantling` and
 `camera_position` telemetry from a current dev-tools build.

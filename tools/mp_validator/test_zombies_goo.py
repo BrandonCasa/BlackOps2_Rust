@@ -112,6 +112,32 @@ class CoopGoo(unittest.TestCase):
         with patch.dict(repeated["ordnance"]["playback"], steps=2), self.assertRaises(AssertionError):
             goo._playback(peer, ready, event, previous)
 
+    def test_the_other_player_needs_one_remote_muzzle_binding_for_each_shot(self):
+        shots = [dict(owner=owner, playback={0: dict(remote_sockets=a), 1: dict(remote_sockets=b)})
+                 for owner, a, b in ((0, 0, 1), (1, 1, 1), (0, 1, 2))]
+        goo._sockets(shots)
+        for index, slot in ((0, 1), (1, 0), (2, 1)):
+            with patch.dict(shots[index]["playback"][slot], remote_sockets=0), self.assertRaises(AssertionError):
+                goo._sockets(shots)
+
+    def test_remote_grip_uses_live_hand_and_muzzle_transforms(self):
+        pose = dict(weapon=goo.GUN, grip_error_m=.012, trigger_error_m=.022, socket_angle_deg=.13,
+                    muzzle=[0., 1.35, -.7])
+        actor = dict(id=0, weapon=goo.GUN, local=False, eye=[0., 1.6, 0.], grip=pose)
+        self.assertEqual(goo._grip(actor), pose)
+        for row, changes in ((actor, [dict(grip=None), dict(local=True)]),
+                             (pose, [dict(weapon=goo.PISTOL), dict(grip_error_m=.018), dict(trigger_error_m=.04),
+                                     dict(socket_angle_deg=1.), dict(muzzle=None), dict(muzzle=[0., 1., 8.]),
+                                     dict(muzzle=[float("nan"), 1., 1.])])):
+            for delta in changes:
+                with self.subTest(delta=delta), patch.dict(row, delta), self.assertRaises(AssertionError):
+                    goo._grip(actor)
+        peer = Mock()
+        peer.wait.return_value = dict(frame=20, players=[actor])
+        state = dict(frame=17, players=[dict(actor, grip=None)])
+        self.assertEqual(goo._remote_pose(peer, state, "cross"), pose)
+        self.assertFalse(peer.wait.call_args.args[0](dict(frame=19)))
+
     @patch("zombies_goo._place")
     @patch("zombies_goo._replicated")
     @patch("zombies_goo._advance")

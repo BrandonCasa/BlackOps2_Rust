@@ -26,6 +26,8 @@ TEXT = {
     "clock": (46, 587, 72, 23, 21),
     "health": (70, 661, 102, 23, 18),
     "reload": (1023, 589, 194, 22, 18),
+    "weapon": (1023, 589, 194, 22, 18),
+    "menu_title": (86, 68, 570, 56, 46),
 }
 
 
@@ -190,8 +192,8 @@ class Frame:
         return dict(value=text if valid else None, score=round(score, 3),
                     margin=round(min((c[2] for c in result), default=0), 3))
 
-    def text(self, field, choices):
-        x, y, w, h, size = TEXT[field]
+    def text(self, field, choices, *, bounds=None):
+        x, y, w, h, size = bounds or TEXT[field]
         left, top = self.position(x, y)
         right, bottom = self.position(x + w, y + h)
         width, height = right - left, bottom - top
@@ -204,6 +206,8 @@ class Frame:
                     visible = _ink(rgb) in ("red", "cyan")
                 elif field == "reload":
                     visible = rgb[0] > 130 and 24 < rgb[1] < 150 and rgb[2] < 65
+                elif field == "local_stat":
+                    visible = max(rgb) < 95
                 else:
                     visible = _ink(rgb) == "white"
                 if visible:
@@ -216,7 +220,12 @@ class Frame:
             best = 0.
             for font_size in (pixel_size, pixel_size - 1):
                 mask, tw, th = _text_mask(word, font_size, stride)
-                ox = 6 + (width - tw if field == "reload" else (width - tw) // 2)
+                if field in ("reload", "weapon"):
+                    ox = 6 + width - tw
+                elif field == "menu_title":
+                    ox = 6
+                else:
+                    ox = 6 + (width - tw) // 2
                 oy = 6 + (height - th) // 2
                 for dy in range(-5, 2):
                     shift = ox + (oy + dy) * stride
