@@ -36,6 +36,7 @@ outfits! {
     0 => "mara.glb",
     1 => "ellis.glb",
     2 => "kit.glb",
+    3 => "june.glb",
 }
 
 pub(super) fn install(app: &mut App) {

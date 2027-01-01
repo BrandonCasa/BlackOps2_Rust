@@ -35,6 +35,7 @@ catalogue! {
     RIPTIDE => "riptide.glb",
     CUTLASS => "cutlass.glb",
     MORSE => "morse.glb",
+    HARPOON => "harpoon.glb",
     CORONA => "corona.glb",
     RELAY => "relay.glb",
     SIREN => "siren.glb",
