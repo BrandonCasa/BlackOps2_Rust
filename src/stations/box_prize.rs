@@ -101,7 +101,13 @@ pub(super) fn present(
     unlocks: Res<crate::tablets::TabletProgress>,
     mut boxes: Query<(&mut BoxVisual, &ChildOf)>,
     mut poses: Query<&mut Transform>,
-    bound: Query<(), With<crate::rendering::animated_models::NativeSkinPalette>>,
+    bound: Query<
+        (),
+        Or<(
+            With<crate::rendering::animated_models::NativeSkinPalette>,
+            With<crate::weapons::dead_air::Assembly>,
+        )>,
+    >,
 ) {
     for (mut visual, parent) in &mut boxes {
         let index = visual.index;

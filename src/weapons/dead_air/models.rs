@@ -1,30 +1,85 @@
-//! The emitters ride the animated muzzle joint, so they follow ADS, recoil,
-//! lowering and reloads without a second animation graph.
+//! The same original assemblies serve hands, co-op, the box, rack and upgrade tray.
+//! The embedded scene only supplies the socket hierarchy. Each mechanism is built
+//! in millimetres, with +X down the bore, +Y up and +Z to the player's right.
+mod corona;
+mod cutlass;
+mod foundry;
+mod harpoon;
+mod morse;
+mod motion;
+mod relay;
+mod riptide;
+mod siren;
+mod undertow;
+mod workshop;
 use super::*;
 use crate::maps::dead_air::stage::{Surface, surface, weapon_surface};
 use bevy::ecs::system::EntityCommands;
 use bevy::{
-    camera::visibility::{NoFrustumCulling, RenderLayers},
+    camera::{
+        primitives::{Aabb, MeshAabb},
+        visibility::{NoFrustumCulling, RenderLayers},
+    },
     render::RenderApp,
     world_serialization::WorldInstanceReady,
 };
 #[cfg(feature = "renzora")]
 use bevy::{light as bevy_light, pbr as bevy_pbr};
 use bevy_pbr::MeshMaterial3d;
+pub(crate) use motion::remote;
 use std::{
     collections::HashMap,
     f32::consts::{FRAC_PI_2, TAU},
 };
 
-pub(super) fn install(app: &mut App) {
+use crate::maps::dead_air::stage::rig::Model;
+use workshop::{gauge, sleeve};
+
+const BLUED: u32 = 0x354250 | Model::MACHINED;
+const NICKEL: u32 = 0xacb9bc | Model::MACHINED;
+const BRASS: u32 = 0xcb9044 | Model::MACHINED;
+const RUBBER: u32 = 0x101621 | Model::CERAMIC;
+const BONE: u32 = 0xe4d6b5 | Model::CERAMIC;
+
+const SOCKET_SCENE: &str = concat!(
+    "embedded://",
+    env!("CARGO_PKG_NAME"),
+    "/weapons/dead_air/models/socket.gltf#Scene0"
+);
+
+pub(crate) fn install(app: &mut App) {
     if app.get_sub_app(RenderApp).is_some() {
+        bevy::asset::embedded_asset!(app, "models/socket.gltf");
+        motion::install(app);
         app.add_observer(mount)
             .add_systems(Update, resonate.run_if(in_state(GameState::Playing)));
     }
 }
 
-// Author in millimetres with the bore along +X. Batch each finish into a
-// single mesh even for the two dozen individually wound coil segments.
+pub(super) fn configure(game: &mut GameDefinition, weapon: &mut crate::origins::WeaponDefinition) {
+    use crate::origins::{ContentId, PresentationDefinition};
+    let id = ContentId(format!("{}.assembly", weapon.id.0));
+    game.content.presentations.push(PresentationDefinition {
+        id: id.clone(),
+        scene: Some(SOCKET_SCENE.into()),
+        animations: vec![],
+        sounds: vec![],
+    });
+    weapon.presentation = Some(id.clone());
+    weapon.pickup = Some(id);
+    weapon.native_view_model_index = None;
+    weapon.ads_presentation = None;
+    weapon.dual_weapon = None;
+    weapon.model_parts.clear();
+    weapon.pickup_parts.clear();
+    weapon.world_parts.clear();
+    for sight in weapon.attachments.values_mut() {
+        sight.presentation = None;
+        sight.ads_presentation = None;
+        sight.hide_tags.clear();
+    }
+}
+
 fn tube(radius: f32, length: f32, center: Vec3) -> Mesh {
     Mesh::from(Cylinder::new(radius, length)).transformed_by(
         Transform::from_translation(center).with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
@@ -45,242 +100,274 @@ fn winding(radius: f32, wire: f32, center: Vec3) -> Mesh {
     )
 }
 
-fn induction_coils() -> [Mesh; 3] {
-    let mut steel = tube(23., 138., Vec3::new(-54., 0., 0.));
-    let mut copper = winding(23., 4., Vec3::X * 12.);
-    let mut plasma = winding(24., 2., Vec3::X * 4.);
-    for side in [-1., 1.] {
-        let axis = Vec3::new(0., -9., 44. * side);
-        for x in [-126., -22.] {
-            let brace = Mesh::from(Cuboid::new(15., 26., 42.)).transformed_by(Transform::from_xyz(
-                x,
-                -9.,
-                side * 24.,
-            ));
-            steel.merge(&brace).unwrap();
-            steel.merge(&tube(21., 16., axis + Vec3::X * x)).unwrap();
-            copper.merge(&winding(21., 2., axis + Vec3::X * x)).unwrap();
-        }
-        plasma
-            .merge(&tube(14., 120., axis - Vec3::X * 73.))
-            .unwrap();
-        for i in 0..12 {
-            copper
-                .merge(&winding(
-                    16.,
-                    2.4,
-                    axis + Vec3::X * (-113. + i as f32 * 7.5),
-                ))
-                .unwrap();
-        }
-        steel.merge(&tube(8., 78., axis + Vec3::X * 17.)).unwrap();
-        plasma.merge(&tube(10., 15., axis + Vec3::X * 55.)).unwrap();
-        copper.merge(&tube(6., 14., axis + Vec3::X * 68.)).unwrap();
-    }
-    [steel, copper, plasma]
+#[derive(Component, Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum Group {
+    Body,
+    Bolt,
+    Magazine,
+    Trigger,
+    Pump,
+    Cylinder,
+    Rotor,
+    Catch,
+    Lever,
+    Barrel,
+    Hammer,
+    Cell,
+    Sight,
 }
 
-fn loudspeaker() -> [Mesh; 3] {
-    let mut steel = tube(24., 92., -Vec3::X * 63.);
-    let mut copper = winding(24., 4., -Vec3::X * 105.);
-    let mut plasma = winding(24., 2., -Vec3::X * 95.);
-    // The horn flares downwards to keep the iron sights clear.
-    for i in 0..9 {
-        let t = i as f32 / 8.;
-        let flare = 45. * t * t;
-        let center = Vec3::new(-24. + 100. * t, -flare, 0.);
-        steel.merge(&winding(24. + flare, 7., center)).unwrap();
-        let finish = if i % 3 == 1 { &mut plasma } else { &mut copper };
-        finish.merge(&winding(31. + flare, 2.8, center)).unwrap();
-    }
-    for i in 0..10 {
-        let angle = TAU * i as f32 / 10.;
-        let center = Quat::from_rotation_x(angle) * Vec3::new(-60., 28., 0.);
-        let rib = Mesh::from(Cuboid::new(52., 12., 8.)).transformed_by(
-            Transform::from_translation(center).with_rotation(Quat::from_rotation_x(angle)),
-        );
-        steel.merge(&rib).unwrap();
-        plasma.merge(&tube(3., 9., center - Vec3::X * 26.)).unwrap();
-    }
-    [steel, copper, plasma]
+#[derive(Component)]
+pub(super) struct ActionRoot {
+    pub(super) rig: Entity,
+    pub(super) weapon: WeaponId,
 }
 
-// Three barbed lances fed by a pair of caged pressure cylinders. All
-// dimensions above the bore stay under the KSG's front sight.
-fn trident() -> [Mesh; 3] {
-    let mut steel = tube(21., 143., Vec3::X * -60.);
-    let mut copper = winding(21., 3., Vec3::X * -129.);
-    let mut plasma = winding(21., 2., Vec3::X * -122.);
-    let spike = |base: Vec3, tip: Vec3, radius| {
-        let axis = tip - base;
-        Cone::new(radius, axis.length())
-            .mesh()
-            .resolution(8)
-            .build()
-            .transformed_by(
-                Transform::from_translation((base + tip) * 0.5)
-                    .with_rotation(Quat::from_rotation_arc(Vec3::Y, axis.normalize())),
-            )
-    };
-    for side in [-1., 1.] {
-        let pod = Vec3::new(-73., -24., side * 31.);
-        plasma.merge(&tube(14., 106., pod)).unwrap();
-        for i in 0..6 {
-            let axis = Quat::from_rotation_x(TAU * i as f32 / 6.) * Vec3::Y;
-            steel.merge(&tube(3., 97., pod + axis * 15.)).unwrap();
-        }
-        for dx in [-53., 53.] {
-            let cap = pod + dx * Vec3::X;
-            steel.merge(&tube(19., 18., cap)).unwrap();
-            copper.merge(&winding(18., 2.5, cap)).unwrap();
-        }
-        copper.merge(&winding(16., 2.4, pod)).unwrap();
-        let yoke = Mesh::from(Cuboid::new(24., 23., 68.)).transformed_by(
-            Transform::from_xyz(-14., -13., 31. * side)
-                .with_rotation(Quat::from_rotation_y(0.23 * side)),
-        );
-        steel.merge(&yoke).unwrap();
-    }
-    for prong in [-1., 0., 1.] {
-        let axis = Vec3::new(0., -11., 56. * prong);
-        let length = if prong == 0. { 152. } else { 113. };
-        steel.merge(&tube(13., 38., axis - Vec3::X * 7.)).unwrap();
-        copper
-            .merge(&winding(13., 3.5, axis + Vec3::X * 9.))
-            .unwrap();
-        plasma
-            .merge(&tube(
-                6.,
-                length - 34.,
-                axis + Vec3::X * ((length - 34.) * 0.5),
-            ))
-            .unwrap();
-        let head = axis + Vec3::X * (length - 48.);
-        for x in [22., 29., length - 57.] {
-            copper.merge(&winding(6., 2.5, axis + Vec3::X * x)).unwrap();
-        }
-        copper
-            .merge(&spike(head, head + Vec3::X * 48., 14.))
-            .unwrap();
-        steel.merge(&spike(head, head - Vec3::X * 9., 14.)).unwrap();
-        for side in [-1., 1.] {
-            steel
-                .merge(&spike(
-                    head + Vec3::X * 7. + Vec3::Z * (6. * side),
-                    head - Vec3::X * 21. + Vec3::Z * (21. * side),
-                    6.,
-                ))
-                .unwrap();
-        }
-    }
-    [steel, copper, plasma]
+struct Design {
+    id: &'static str,
+    packed: &'static str,
+    colors: [u32; 2],
+    grip: Vec3,
+    build: fn(bool, u32) -> Vec<(Group, Mesh)>,
 }
 
-#[derive(Component, Clone, Copy, Hash, Eq, PartialEq)]
-enum Emitter {
-    Relay,
-    NineLives,
-    Siren,
-    LastBroadcast,
-    Undertow,
-    Maelstrom,
+// Grip datum is the origin of the hand socket, expressed relative to the
+// muzzle reference. Only this calibration is shared with the player's hands.
+const DESIGNS: [Design; 8] = [
+    Design {
+        id: RIPTIDE,
+        packed: WHITEWATER,
+        colors: [0x37e2ec, 0x89fef7],
+        grip: Vec3::new(-276., -32., 0.),
+        build: riptide::build,
+    },
+    Design {
+        id: CUTLASS,
+        packed: BROADSIDE,
+        colors: [0xff812f, 0xff2941],
+        grip: Vec3::new(-624., -66., 0.),
+        build: cutlass::build,
+    },
+    Design {
+        id: MORSE,
+        packed: MAYDAY,
+        colors: [0x9fef4e, 0xffe334],
+        grip: Vec3::new(-572., -37., 0.),
+        build: morse::build,
+    },
+    Design {
+        id: HARPOON,
+        packed: LEVIATHAN,
+        colors: [0x538aff, 0xbe6eff],
+        grip: Vec3::new(-894., -55., 0.),
+        build: harpoon::build,
+    },
+    Design {
+        id: CORONA,
+        packed: SOLAR_FLARE,
+        colors: [0xff5b1f, 0xffd458],
+        grip: Vec3::new(-304., -58., 0.),
+        build: corona::build,
+    },
+    Design {
+        id: RELAY,
+        packed: NINE_LIVES,
+        colors: [0x2cfde4, 0xbd55ff],
+        grip: Vec3::new(-750., -73., 0.),
+        build: relay::build,
+    },
+    Design {
+        id: SIREN,
+        packed: LAST_BROADCAST,
+        colors: [0xff6325, 0xffd34b],
+        grip: Vec3::new(-754., -22., 0.),
+        build: siren::build,
+    },
+    Design {
+        id: UNDERTOW,
+        packed: MAELSTROM,
+        colors: [0x478eff, 0xff398e],
+        grip: Vec3::new(-371., -55., 0.),
+        build: undertow::build,
+    },
+];
+
+fn design(id: &str) -> Option<(&'static Design, bool)> {
+    DESIGNS
+        .iter()
+        .find(|d| d.id == id || d.packed == id)
+        .map(|d| (d, d.packed == id))
 }
 
-impl Emitter {
-    fn for_weapon(weapon: &WeaponId) -> Option<Self> {
-        Some(match weapon.0.as_str() {
-            RELAY => Self::Relay,
-            NINE_LIVES => Self::NineLives,
-            SIREN => Self::Siren,
-            LAST_BROADCAST => Self::LastBroadcast,
-            UNDERTOW => Self::Undertow,
-            MAELSTROM => Self::Maelstrom,
-            _ => return None,
-        })
-    }
-
-    fn glow(self) -> LinearRgba {
-        match self {
-            Self::Relay => LinearRgba::rgb(0.01, 0.24, 0.23),
-            Self::NineLives => LinearRgba::rgb(0.16, 0.035, 0.3),
-            Self::Siren => LinearRgba::rgb(0.29, 0.055, 0.008),
-            Self::LastBroadcast => LinearRgba::rgb(0.29, 0.19, 0.015),
-            Self::Undertow => LinearRgba::rgb(0.024, 0.074, 0.4),
-            Self::Maelstrom => LinearRgba::rgb(0.27, 0.014, 0.13),
-        }
-    }
+pub(crate) fn is_custom(id: &WeaponId) -> bool {
+    design(&id.0).is_some()
 }
 
-// The same pickup scene also represents the original, unmodified weapon.
-// Identify the display before its model instance is ready.
+pub(super) fn trigger(id: &WeaponId) -> Vec3 {
+    design(&id.0).expect("station hand socket").0.grip
+}
+
+pub(crate) fn accent(id: &str) -> Option<Color> {
+    let (d, up) = design(id)?;
+    let [_, r, g, b] = d.colors[usize::from(up)].to_be_bytes();
+    Some(Color::srgb_u8(r, g, b))
+}
+
+#[derive(Component)]
+struct DisplayWeapon {
+    weapon: WeaponId,
+    carrier: Option<Entity>,
+}
+
 pub(crate) fn decorate(pickup: &mut EntityCommands, weapon: &WeaponId) {
-    if let Some(emitter) = Emitter::for_weapon(weapon) {
-        pickup.insert(emitter);
+    if is_custom(weapon) {
+        pickup.insert(DisplayWeapon {
+            weapon: weapon.clone(),
+            carrier: None,
+        });
     }
 }
 
-type Parts = [(Mesh3d, MeshMaterial3d<Surface>); 3];
+pub(crate) fn carry(model: &mut EntityCommands, weapon: &WeaponId, owner: Entity) -> (Vec3, Vec3) {
+    model.insert(DisplayWeapon {
+        weapon: weapon.clone(),
+        carrier: Some(owner),
+    });
+    motion::grip_points(weapon)
+}
+
+#[derive(Component)]
+pub(crate) struct Carried {
+    pub(crate) owner: Entity,
+    pub(crate) weapon: WeaponId,
+}
+
+#[derive(Component)]
+pub(crate) struct Assembly;
+
+#[derive(Clone)]
+struct Piece {
+    group: Group,
+    mesh: Mesh3d,
+    bounds: Aabb,
+}
+
+struct Pattern {
+    parts: Vec<Piece>,
+    center: f32,
+}
+
+impl Pattern {
+    fn build(design: &Design, up: bool, meshes: &mut Assets<Mesh>) -> Self {
+        let geometry = (design.build)(up, design.colors[usize::from(up)] | Model::PHOSPHOR);
+        let mut left = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        let parts = geometry
+            .into_iter()
+            .map(|(group, mesh)| {
+                // These assemblies are reused on every switch. Cache bounds before
+                // Bevy releases CPU geometry, including for non-culled view parts.
+                let bounds = mesh.get_aabb().expect("machined surfaces have vertices");
+                left = left.min(bounds.center.x - bounds.half_extents.x);
+                right = right.max(bounds.center.x + bounds.half_extents.x);
+                Piece {
+                    group,
+                    mesh: Mesh3d(meshes.add(mesh)),
+                    bounds,
+                }
+            })
+            .collect();
+        Self {
+            parts,
+            center: (left + right) * 0.5,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Workshop {
+    patterns: HashMap<WeaponId, Pattern>,
+    coatings: [Option<MeshMaterial3d<Surface>>; 2],
+}
 
 fn mount(
     event: On<WorldInstanceReady>,
     mut commands: Commands,
     rigs: Query<&crate::presentation::Rig>,
-    pickups: Query<&Emitter>,
+    displays: Query<&DisplayWeapon>,
     children: Query<&Children>,
     names: Query<&Name>,
+    mut poses: Query<&mut Transform>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<Surface>>,
-    mut parts: Local<HashMap<(Emitter, bool), Parts>>,
+    mut surfaces: ResMut<Assets<Surface>>,
+    mut shop: Local<Workshop>,
 ) {
-    let (emitter, held) = if let Ok(rig) = rigs.get(event.entity) {
+    let root = event.entity;
+    let (weapon, held, carrier) = if let Ok(rig) = rigs.get(root) {
         if rig.arms || rig.knife {
             return;
         }
-        let Some(emitter) = Emitter::for_weapon(&rig.weapon) else {
-            return;
-        };
-        (emitter, true)
-    } else if let Ok(emitter) = pickups.get(event.entity) {
-        (*emitter, false)
+        (&rig.weapon, true, None)
+    } else if let Ok(display) = displays.get(root) {
+        (&display.weapon, false, display.carrier)
     } else {
         return;
     };
-
-    let Some(tag) = children.iter_descendants(event.entity).find(|&child| {
-        names
-            .get(child)
-            .is_ok_and(|name| name.as_str() == "tag_flash")
-    }) else {
+    let Some((blueprint, up)) = design(&weapon.0) else {
         return;
     };
-
-    // Reuse the three draw batches across all Mystery Box preview cycles.
-    let pieces = parts.entry((emitter, held)).or_insert_with(|| {
-        let geometry = match emitter {
-            Emitter::Relay | Emitter::NineLives => induction_coils(),
-            Emitter::Siren | Emitter::LastBroadcast => loudspeaker(),
-            Emitter::Undertow | Emitter::Maelstrom => trident(),
-        };
-        let finish = if held { weapon_surface } else { surface };
-        let mut steel = finish(Color::srgb_u8(35, 55, 61));
-        steel.base.metallic = 0.72;
-        let mut copper = finish(Color::srgb_u8(223, 128, 58));
-        copper.base.metallic = 0.84;
-        copper.base.perceptual_roughness = 0.28;
-        let mut plasma = finish(Color::BLACK);
-        plasma.base.emissive = emitter.glow();
-        let mut coatings = [steel, copper, plasma].into_iter();
-        geometry.map(|mesh| {
-            (
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(materials.add(coatings.next().unwrap())),
-            )
+    let joint = |tag: &str| {
+        children
+            .iter_descendants(root)
+            .find(|&e| names.get(e).is_ok_and(|n| n.as_str() == tag))
+    };
+    let (Some(datum), Some(action), Some(brass)) =
+        (joint("datum"), joint("mechanism"), joint("tag_brass"))
+    else {
+        warn!("Incomplete Station 09 socket tree for {}", weapon.0);
+        return;
+    };
+    let finish = shop.coatings[usize::from(held)]
+        .get_or_insert_with(|| {
+            let coating = if held { weapon_surface } else { surface };
+            MeshMaterial3d(surfaces.add(coating(Color::WHITE)))
         })
-    });
-    let local =
-        crate::rendering::world::source_frame().inverse() * Mat4::from_scale(Vec3::splat(0.001));
-    for piece in pieces {
-        let mut part = commands.spawn((ChildOf(tag), piece.clone(), Transform::from_matrix(local)));
+        .clone();
+    let pattern = shop
+        .patterns
+        .entry(weapon.clone())
+        .or_insert_with(|| Pattern::build(blueprint, up, &mut meshes));
+    let pivot = if held || carrier.is_some() {
+        blueprint.grip
+    } else {
+        Vec3::new(pattern.center, -12., 0.)
+    };
+    // The glTF root speaks source inches, its mechanism speaks millimetres.
+    poses.get_mut(datum).expect("weapon datum").translation =
+        Vec3::new(-pivot.x, pivot.z, -pivot.y) / 25.4;
+    poses.get_mut(brass).expect("ejection port").translation =
+        Vec3::new(blueprint.grip.x + 94., 0., 22.);
+    commands.entity(root).insert(Assembly);
+    if held {
+        commands.entity(action).insert(ActionRoot {
+            rig: root,
+            weapon: weapon.clone(),
+        });
+    } else if let Some(owner) = carrier {
+        commands.entity(action).insert(Carried {
+            owner,
+            weapon: weapon.clone(),
+        });
+    }
+    for piece in &pattern.parts {
+        let mut part = commands.spawn((
+            ChildOf(action),
+            piece.group,
+            piece.mesh.clone(),
+            finish.clone(),
+            piece.bounds,
+            Transform::IDENTITY,
+        ));
         if held {
             part.insert((
                 RenderLayers::layer(1),
@@ -289,6 +376,72 @@ fn mount(
             ));
         }
     }
+}
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
+    use crate::rendering::native_model::NativeModelSurface;
+    use serde_json::json;
+    let mut query = world.query_filtered::<(
+        Entity,
+        Option<&crate::presentation::Rig>,
+        Option<&DisplayWeapon>,
+    ), With<Assembly>>();
+    let mut rows = Vec::new();
+    for (entity, rig, display) in query.iter(world) {
+        let weapon = rig
+            .map(|r| &r.weapon)
+            .or_else(|| display.map(|d| &d.weapon));
+        let mut pending = vec![entity];
+        let mut groups = Vec::new();
+        let mut native = 0;
+        let mut visible_native = 0;
+        let mut position = None;
+        let mut visible = false;
+        while let Some(e) = pending.pop() {
+            if let Some(children) = world.get::<Children>(e) {
+                pending.extend(children.iter());
+            }
+            let shown = world
+                .get::<InheritedVisibility>(e)
+                .is_some_and(|shown| shown.get());
+            if world.get::<NativeModelSurface>(e).is_some() {
+                native += 1;
+                visible_native += usize::from(shown);
+            }
+            if world
+                .get::<Name>(e)
+                .is_some_and(|n| n.as_str() == "tag_flash")
+            {
+                position = world
+                    .get::<GlobalTransform>(e)
+                    .map(|p| p.translation().to_array());
+            }
+            let part = if let Some(group) = world.get::<Group>(e) {
+                visible |= shown;
+                format!("{group:?}")
+            } else if world.get::<ActionRoot>(e).is_some() || world.get::<Carried>(e).is_some() {
+                "ActionRoot".into()
+            } else {
+                continue;
+            };
+            if let Some(t) = world.get::<Transform>(e) {
+                groups.push(json!({"part":part,"visible":shown,"translation":t.translation.to_array(),"rotation":t.rotation.to_array()}));
+            }
+        }
+        let hands = rig.map(|r| motion::inspect_hands(world, &r.weapon));
+        let source = world
+            .get::<bevy::world_serialization::WorldAssetRoot>(entity)
+            .and_then(|root| root.0.path())
+            .map(ToString::to_string);
+        rows.push(
+            json!({"rig":entity.to_bits(),"held":rig.is_some(),"weapon":weapon,
+            "visible":visible,"position":position,"source":source,
+            "groups":groups,"hands":hands,"native_surfaces":native,
+            "visible_native_surfaces":visible_native}),
+        );
+    }
+    json!(rows)
 }
 
 // Three ribbons of spray taper into the eye. Only the transform animates,
@@ -330,15 +483,23 @@ fn resonate(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Surface>>,
-    mut waves: Local<HashMap<Emitter, (Mesh3d, MeshMaterial3d<Surface>)>>,
+    mut waves: Local<HashMap<WeaponId, (Mesh3d, MeshMaterial3d<Surface>)>>,
     mut signals: Query<(Entity, Ref<Beacon>, &mut Transform)>,
 ) {
     for (entity, beacon, mut pose) in &mut signals {
         if beacon.is_added() {
-            let kind = Emitter::for_weapon(&beacon.weapon).unwrap();
-            let parts = waves.entry(kind).or_insert_with(|| {
+            let kind = &beacon.weapon;
+            let parts = waves.entry(kind.clone()).or_insert_with(|| {
                 let mut finish = surface(Color::BLACK);
-                finish.base.emissive = kind.glow();
+                finish.base.emissive = match kind.0.as_str() {
+                    RELAY => LinearRgba::rgb(0.01, 0.24, 0.23),
+                    NINE_LIVES => LinearRgba::rgb(0.16, 0.035, 0.3),
+                    SIREN => LinearRgba::rgb(0.29, 0.055, 0.008),
+                    LAST_BROADCAST => LinearRgba::rgb(0.29, 0.19, 0.015),
+                    UNDERTOW => LinearRgba::rgb(0.024, 0.074, 0.4),
+                    MAELSTROM => LinearRgba::rgb(0.27, 0.014, 0.13),
+                    id => accent(id).expect("station effect").to_linear(),
+                };
                 let wave = if beacon.current_radius().is_some() {
                     whirlpool()
                 } else {
@@ -366,18 +527,41 @@ fn resonate(
 }
 
 #[test]
-fn emitters_have_complete_indexed_surfaces() {
-    for mesh in induction_coils()
-        .into_iter()
-        .chain(loudspeaker())
-        .chain(trident())
-        .chain([whirlpool(), signal_wave()])
-    {
-        let n = mesh.count_vertices();
-        assert!(n > 0);
-        assert!(mesh.attributes().all(|(_, values)| values.len() == n));
-        let triangles = mesh.indices().unwrap();
-        assert!(triangles.len().is_multiple_of(3));
-        assert!(triangles.iter().all(|index| index < n));
+fn all_original_receivers_have_separate_indexed_actions() {
+    use bevy::mesh::VertexAttributeValues;
+    let scene: serde_json::Value =
+        serde_json::from_str(include_str!("models/socket.gltf")).unwrap();
+    assert!(scene.get("meshes").is_none() && scene.get("animations").is_none());
+    for design in &DESIGNS {
+        for up in [false, true] {
+            let id = if up { design.packed } else { design.id };
+            let parts = (design.build)(up, design.colors[usize::from(up)] | Model::PHOSPHOR);
+            assert!(parts.len() >= 3, "{id} needs an articulated mechanism");
+            assert!(
+                parts.iter().any(|(g, _)| *g == Group::Body),
+                "{id} has no body"
+            );
+            for (group, mesh) in parts {
+                let n = mesh.count_vertices();
+                assert!(
+                    n > 0 && mesh.attributes().all(|(_, v)| v.len() == n),
+                    "{id} {group:?}"
+                );
+                assert!(
+                    mesh.indices().unwrap().iter().all(|i| i < n),
+                    "{id} {group:?}"
+                );
+                for attribute in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL] {
+                    let Some(VertexAttributeValues::Float32x3(values)) = mesh.attribute(attribute)
+                    else {
+                        panic!("missing surface data {id} {group:?}")
+                    };
+                    assert!(
+                        values.iter().flatten().all(|x| x.is_finite()),
+                        "{id} {group:?}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -14,6 +14,7 @@ use crate::{
 use avian3d::prelude::*;
 use bevy::{prelude::*, world_serialization::WorldInstanceReady};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub(crate) mod dead_air_motion;
 mod eyes;
 mod gibs;
 mod leg_skins;
@@ -1249,6 +1250,7 @@ impl Plugin for EnemyPlugin {
                 PostUpdate,
                 (
                     partial_roots,
+                    dead_air_motion::pose.run_if(resource_exists::<GameDefinition>),
                     wounded_joints.run_if(resource_exists::<GameDefinition>),
                     follow_sockets,
                 )

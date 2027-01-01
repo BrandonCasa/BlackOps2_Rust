@@ -12,7 +12,13 @@ use std::collections::BTreeSet;
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (clear, origins, maps::doors::assemble, mark)
+        (
+            clear,
+            origins,
+            maps::doors::assemble,
+            maps::dead_air::bulkheads::build.run_if(is_dead_air),
+            mark,
+        )
             .chain()
             .run_if(rebuild),
     )
@@ -22,6 +28,10 @@ pub(super) fn install(app: &mut App) {
             .after(SurvivalStep::Simulate)
             .run_if(resource_exists::<LevelReady>),
     );
+}
+
+fn is_dead_air(game: Res<GameDefinition>) -> bool {
+    game.map == MapId::DeadAir
 }
 
 // Keep the marker after the opening animation removes DoorProp. The next

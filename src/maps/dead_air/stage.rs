@@ -2,8 +2,9 @@
 //! equipment pass convention so they depth-test against the native actors.
 mod evacuation;
 mod horizon;
+mod pbr;
 mod quay;
-pub(super) mod rig;
+pub(crate) mod rig;
 
 use super::broadcast::Signal;
 
@@ -44,6 +45,9 @@ pub(crate) struct Storm {
     finish: Finish,
     #[uniform(100)]
     broadcast: Vec2,
+    #[texture(101, dimension = "2d_array")]
+    #[sampler(102)]
+    finishes: Handle<Image>,
 }
 
 impl From<&Storm> for Finish {
@@ -68,6 +72,7 @@ pub(crate) fn surface(color: Color) -> Surface {
         extension: Storm {
             finish: Finish::Metal,
             broadcast: Vec2::ZERO,
+            finishes: pbr::MAPS,
         },
     }
 }
@@ -142,6 +147,7 @@ pub(super) fn install(app: &mut App) {
         });
     }
     bevy::asset::embedded_asset!(app, "stage/storm.wesl");
+    pbr::install(app);
     app.add_plugins(MaterialPlugin::<Surface>::default())
         .insert_resource(GlobalAmbientLight {
             color: Color::srgb_u8(155, 190, 227),
@@ -225,11 +231,13 @@ fn sweep(time: Res<Time>, mut moving: Query<(&Motion, &mut Transform)>) {
     }
 }
 
-fn assemble(
+pub(super) fn assemble(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut surfaces: ResMut<Assets<Surface>>,
+    ink: Res<super::stamps::Ink>,
 ) {
+    rig::markings(&mut commands, &mut meshes, &ink);
     let mut sky = surface(Color::WHITE);
     sky.extension.finish = Finish::Horizon;
     sky.base.cull_mode = Some(bevy::render::render_resource::Face::Front);
@@ -345,6 +353,12 @@ fn assemble(
         );
     }
     let port = Vec3::new(32., 0., -30.);
+    place(
+        "Diving bell recovery",
+        meshes.add(rig::set_dressing::salvage().build()),
+        Vec3::new(-21., 0., -31.),
+        None,
+    );
     place("Derrick 09", meshes.add(rig::crane().build()), port, None);
     place(
         "Slung container",
@@ -444,23 +458,22 @@ fn assemble(
         ));
     };
     for &center in &super::BUILDINGS {
-        // Spill from the weapon rack and the two amber pendants on each
-        // awning. Offset the bulbs just clear of their metal housings.
+        // Spill from the weapon rack and paired cage lamps on each awning.
         lamp(
             center + Vec3::new(-center.x.signum() * 3.48, 1.9, 0.),
             rig::zone_color(center),
-            5600.,
-            3.9,
+            4300.,
+            3.45,
             0.46,
         );
         for sign in [-1., 1.] {
-            for x in [-2.33, 2.33] {
+            for x in [-2.14, 2.14] {
                 lamp(
-                    center + Vec3::new(x, 2.76, sign * 3.06),
-                    Color::srgb_u8(255, 186, 114),
-                    17_000.,
-                    5.8,
-                    0.18,
+                    center + Vec3::new(x, 3.37, sign * 2.865),
+                    Color::srgb_u8(255, 189, 125),
+                    12_900.,
+                    4.35,
+                    0.21,
                 );
             }
         }

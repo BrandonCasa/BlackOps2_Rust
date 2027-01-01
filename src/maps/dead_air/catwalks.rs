@@ -19,6 +19,12 @@ pub(super) fn height(x: f32) -> f32 {
     (1. - (x.abs() - HALF) / RUN).clamp(0., 1.) * HEIGHT
 }
 
+// The gallery is just behind the starting position, but reaching the floor
+// means walking to the end of a ramp, then doubling back around the shutters.
+pub(super) fn across_shutters(a: Vec3, b: Vec3) -> bool {
+    (a.z < FRONT) != (b.z < FRONT) && a.x.abs().max(b.x.abs()) < HALF + RUN
+}
+
 pub(super) fn lane(p: Vec3) -> Option<Vec3> {
     if p.x.abs() >= 24. {
         Some(p.with_y(super::wings::floor(p.x)))

@@ -77,7 +77,14 @@ fn request(
     bodies: Query<(Entity, &ActorRig), (Without<Pending>, Without<Applied>)>,
     actors: Query<(&Zombie, &Wounds)>,
     children: Query<&Children>,
-    meshes: Query<(), With<Mesh3d>>,
+    // The upper skeleton and its socket-mounted gear survive this skin swap.
+    meshes: Query<
+        (),
+        (
+            With<Mesh3d>,
+            Without<crate::maps::dead_air::crew::Equipment>,
+        ),
+    >,
 ) {
     for (root, rig) in &bodies {
         if !rig.primary || !rig.ready || rig.replacement {

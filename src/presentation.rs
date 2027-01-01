@@ -276,7 +276,8 @@ fn spawn_viewmodels(
                 ))
                 .id();
             commands.entity(parent).add_child(root);
-            let knife = (weapon.throwable.is_none() && weapon.mine.is_none())
+            let custom = crate::weapons::dead_air::is_custom(&weapon.id);
+            let knife = (!custom && weapon.throwable.is_none() && weapon.mine.is_none())
                 .then(|| {
                     definition
                         .content
@@ -323,7 +324,12 @@ fn spawn_viewmodels(
                 let Some(scene) = scene else {
                     continue;
                 };
-                let source = RenderOnly.source(&server, scene);
+                let source = if custom && !is_arms {
+                    // This assembly has no skin or animation channels to look up.
+                    Handle::default()
+                } else {
+                    RenderOnly.source(&server, scene)
+                };
                 let rig = commands
                     .spawn((
                         RenderOnly.root(&server, scene),
@@ -367,7 +373,7 @@ fn spawn_viewmodels(
                         },
                     ))
                     .id();
-                if !is_arms && !is_knife && weapon.id.0.ends_with("_upgraded_zm") {
+                if !custom && !is_arms && !is_knife && weapon.id.0.ends_with("_upgraded_zm") {
                     commands.entity(rig).insert(camo::PackCamo);
                 }
                 commands.entity(root).add_child(rig);
@@ -737,6 +743,7 @@ fn rig_ready(
     players: Query<(), With<AnimationPlayer>>,
     meshes: Query<(), With<Mesh3d>>,
     names: Query<&Name>,
+    poses: Query<&Transform>,
     gltfs: Res<Assets<Gltf>>,
     #[cfg(not(feature = "renzora"))] skins: Res<Assets<bevy::gltf::GltfSkin>>,
     #[cfg(not(feature = "renzora"))] nodes: Res<Assets<bevy::gltf::GltfNode>>,
@@ -751,25 +758,36 @@ fn rig_ready(
     rig.sequence = None;
     rig.sockets = [None; 3];
     rig.camera_chain.clear();
-    let source = gltfs.get(&rig.source).expect("Ready viewmodel glTF");
-    #[cfg(feature = "renzora")]
-    let root = source
-        .skins
-        .first()
-        .and_then(|skin| skin.joints.first())
-        .and_then(|&joint| source.nodes.get(joint))
-        .or_else(|| source.nodes.first());
-    #[cfg(not(feature = "renzora"))]
-    let root = source
-        .skins
-        .first()
-        .and_then(|skin| skins.get(skin))
-        .and_then(|skin| skin.joints.first())
-        .and_then(|joint| nodes.get(joint))
-        .or_else(|| source.nodes.first().and_then(|node| nodes.get(node)));
-    let root = root.expect("Viewmodel bind root");
-    rig.bind_rotation = root.transform.rotation;
-    rig.part_root = rig.part.map(|_| root.name.as_str().into());
+    if !rig.arms && crate::weapons::dead_air::is_custom(&rig.weapon) {
+        // The embedded socket scene can finish before an independently requested
+        // glTF file. Its unskinned joint already carries the exact bind basis.
+        rig.bind_rotation = children
+            .iter_descendants(event.entity)
+            .find(|&e| names.get(e).is_ok_and(|n| n.as_str() == "j_gun"))
+            .and_then(|e| poses.get(e).ok())
+            .expect("Station 09 weapon joint")
+            .rotation;
+    } else {
+        let source = gltfs.get(&rig.source).expect("Ready viewmodel glTF");
+        #[cfg(feature = "renzora")]
+        let root = source
+            .skins
+            .first()
+            .and_then(|skin| skin.joints.first())
+            .and_then(|&joint| source.nodes.get(joint))
+            .or_else(|| source.nodes.first());
+        #[cfg(not(feature = "renzora"))]
+        let root = source
+            .skins
+            .first()
+            .and_then(|skin| skins.get(skin))
+            .and_then(|skin| skin.joints.first())
+            .and_then(|joint| nodes.get(joint))
+            .or_else(|| source.nodes.first().and_then(|node| nodes.get(node)));
+        let root = root.expect("Viewmodel bind root");
+        rig.bind_rotation = root.transform.rotation;
+        rig.part_root = rig.part.map(|_| root.name.as_str().into());
+    }
     commands
         .entity(event.entity)
         .insert(avian3d::prelude::CollisionLayers::new(
@@ -1000,23 +1018,34 @@ fn build_graphs(
         };
         let mut complete = true;
         let arms = rig.arms;
+        let custom = crate::weapons::dead_air::is_custom(&rig.weapon);
+        if custom && !arms {
+            rig.prefetched = true;
+            continue;
+        }
         let melee = definition
             .content
             .weapons
             .iter()
             .filter(|w| {
-                arms && matches!(w.mechanics.delivery, crate::origins::WeaponDelivery::Melee)
+                !custom
+                    && arms
+                    && matches!(w.mechanics.delivery, crate::origins::WeaponDelivery::Melee)
             })
             .filter_map(|w| w.animation_actions.get(&WeaponAnimation::Melee));
         let actions = weapon
             .animation_actions
-            .values()
+            .iter()
+            .filter(|(action, _)| {
+                !custom || matches!(action, WeaponAnimation::Idle | WeaponAnimation::AdsEnter)
+            })
+            .map(|(_, clip)| clip)
             .chain(melee)
             .filter_map(|action| action.0.rsplit('.').next());
         let sights = weapon
             .attachments
             .values()
-            .filter(|_| arms)
+            .filter(|_| arms && !custom)
             .filter_map(|a| a.ads_animations.as_ref())
             .flatten()
             .map(String::as_str);
@@ -1285,6 +1314,44 @@ fn animate(
             continue;
         }
         if !rig.ready {
+            continue;
+        }
+        if crate::weapons::dead_air::is_custom(&rig.weapon) {
+            // Station 09 has no weapon clips. The hand skeleton supplies two
+            // static contact poses only. All movement, including the hands'
+            // contact with moving parts, is authored by the mechanism system.
+            if rig.arms {
+                let node = |action| {
+                    let id = weapon.animation_actions.get(&action)?;
+                    rig.nodes.get(id.0.rsplit('.').next()?).copied()
+                };
+                let Some(grip) = node(WeaponAnimation::Idle) else {
+                    continue;
+                };
+                let aim = node(WeaponAnimation::AdsEnter)
+                    .and_then(|aim| Some((aim, assets.duration(aim, &graph)?)));
+                let amount = if aim.is_some() { inventory.ads } else { 0. };
+                player
+                    .play(grip)
+                    .set_weight(1. - amount)
+                    .set_seek_time(0.)
+                    .pause();
+                if let Some((aim, end)) = aim {
+                    player
+                        .play(aim)
+                        .set_weight(amount)
+                        .set_seek_time(end)
+                        .pause();
+                }
+            } else {
+                *visibility = if rig.attached {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+            }
+            rig.playback = Some(WeaponAnimation::Idle);
+            rig.sequence = Some(sequence);
             continue;
         }
         let (mut action, mut shot_seek) = selected.as_ref().map_or_else(

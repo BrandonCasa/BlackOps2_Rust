@@ -1,5 +1,6 @@
 mod cloud;
 pub(crate) mod combat;
+pub(crate) mod dead_air;
 pub(crate) mod decal;
 mod geometry;
 mod impact;
@@ -518,6 +519,7 @@ fn load_catalog(
             effect.elements.retain(|element| element.kind != 11);
         }
         shooting::dead_air_tracers(&mut catalog);
+        dead_air::install(&mut catalog)?;
     }
     let decals = decal::Materials::load(&options.asset_root, &catalog)?;
     if map.assets() != crate::maps::MapId::Origins {

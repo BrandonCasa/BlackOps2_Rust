@@ -291,9 +291,6 @@ impl Options {
         if survival && map.is_some() && map_id.is_none() {
             return Err("Choose a Zombies map for the survival server".into());
         }
-        if map_id == Some(MapId::DeadAir) {
-            return Err("Dead Air is a solo Zombies map. Use --map deadair.".into());
-        }
         let zombies = survival || map_id.is_some();
         if zombies {
             config.map = map_id.unwrap_or_default().key().to_owned();
@@ -636,8 +633,7 @@ mod tests {
 
     #[test]
     fn survival_sessions_are_limited_to_their_own_maps() {
-        assert!(parse("--dedicated zombies --map deadair").is_err());
-        for map in MapId::EXPORTED {
+        for map in MapId::ALL {
             let options = parse(&format!("--dedicated zombies --map {}", map.zone())).unwrap();
             let Launch::Multiplayer(config) = options.selection else {
                 panic!()
@@ -648,6 +644,14 @@ mod tests {
             assert_eq!(lobby.map, map.key());
             assert_eq!(lobby.capacity, 4);
         }
+        let options = parse("--host --map deadair --capacity 4").unwrap();
+        let Launch::Multiplayer(host) = options.selection else {
+            panic!()
+        };
+        let (_, lobby) = host.host_lobby(false).unwrap();
+        assert!(lobby.zombies);
+        assert_eq!(lobby.map, "deadair");
+        assert_eq!(lobby.capacity, 4);
         assert!(parse("--dedicated zombies --map mp_raid").is_err());
         assert!(parse("--host --join 127.0.0.1:49760").is_err());
         assert!(parse("--host --capacity 6 --bots 6").is_err());

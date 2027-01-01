@@ -1,13 +1,23 @@
 //! Station 09. The same deck plan drives the set, collision and walker lanes.
 pub(crate) mod broadcast;
+pub(crate) mod bulkheads;
+pub(crate) mod carrier;
 mod catwalks;
+pub(crate) mod crew;
+pub(crate) mod cast;
+pub(crate) mod fabrication;
+pub(crate) mod frequencies;
+mod lockers;
 pub(crate) mod pulse;
+pub(crate) mod salvage;
+mod stamps;
+pub(crate) mod soundtrack;
 pub(crate) mod stage;
 mod theatre;
 mod ward;
 mod wings;
 
-use super::{MapId, Power};
+use super::MapId;
 use crate::{
     GameState,
     access::{ActorSpawnerDefinition, SpawnDefinition},
@@ -74,9 +84,40 @@ pub(crate) fn poster(server: &AssetServer) -> ImageNode {
     ))
 }
 
+// Network survival starts in Playing. The host owns waves and purchases,
+// and clients construct the same visual shell without any solo systems.
+pub(crate) fn install_coop(app: &mut App) {
+    stage::install(app);
+    stamps::install(app);
+    cast::install(app);
+    crew::install_coop(app);
+    broadcast::install_set(app);
+    app.insert_resource(broadcast::Signal::Tuning([0; 3]))
+        .add_systems(Startup, (stage::assemble, catwalks::build, coop_pack));
+}
+
+fn coop_pack(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetServer>) {
+    let model = crate::assets::native_scene(&game, "p6_zm_tm_packapunch")
+        .expect("Dead Air Pack-a-Punch model");
+    commands.spawn((
+        bevy::world_serialization::WorldAssetRoot(server.load(model.clone())),
+        Transform::from_translation(PACK).with_rotation(Quat::from_rotation_y(PI)),
+        Visibility::Inherited,
+    ));
+}
+
 pub(super) fn install(app: &mut App) {
     install_poster(app);
     stage::install(app);
+    crew::install(app);
+    cast::install(app);
+    bulkheads::install(app);
+    carrier::install(app);
+    stamps::install(app);
+    fabrication::install(app);
+    frequencies::install(app);
+    salvage::install(app);
+    soundtrack::install(app);
     broadcast::install(app);
     pulse::install(app);
     if app.get_sub_app(bevy::render::RenderApp).is_some() {
@@ -91,22 +132,14 @@ pub(super) fn install(app: &mut App) {
             box_collision
                 .after(crate::stations::present_boxes)
                 .run_if(in_state(GameState::Playing)),
-        )
-        .add_systems(
-            OnEnter(GameState::StartingSession),
-            (|mut power: ResMut<Power>| {
-                *power = Power {
-                    on: true,
-                    ..default()
-                };
-            })
-            .in_set(SessionSetup::Prepare),
         );
 }
 
 pub(crate) fn configure(game: &mut GameDefinition) {
     game.map = MapId::DeadAir;
     game.spawn = [0., 0.04, 14.];
+    // The first crewman still has to rise and walk down a lane after this.
+    game.rounds.initial_spawn_seconds = 4.;
     game.yaw = 0.;
     game.spawn_points = vec![game.spawn];
     game.waypoints.clear();
@@ -114,10 +147,18 @@ pub(crate) fn configure(game: &mut GameDefinition) {
     game.additional_scenes.clear();
     game.navigation_zones.clear();
     game.environment = default();
-    game.audio.emitters = vec![crate::audio::EmitterDefinition {
-        alias: "amb_weather_2d_rain_outdoor".into(),
-        position: [0., 0., 0.],
-    }];
+    game.audio.emitters = [
+        ("amb_weather_2d_rain_outdoor", [0., 0., 0.]),
+        ("amb_robot_fans", [-19., 1.5, -10.]),
+        ("zmb_sq_electric_pillar", [0., 3., 0.]),
+        ("amb_light_md", [42., 0.8, -5.]),
+    ]
+    .into_iter()
+    .map(|(alias, position)| crate::audio::EmitterDefinition {
+        alias: alias.into(),
+        position,
+    })
+    .collect();
     game.access = default();
     game.generator_crystals = None;
     game.stations = Some(StationLayout {
@@ -136,6 +177,7 @@ pub(crate) fn configure(game: &mut GameDefinition) {
             .iter()
             .map(|id| WeaponId(format!("weapon.{id}")))
             .chain([RELAY, SIREN, UNDERTOW].map(|id| WeaponId(id.into())))
+            .chain(lockers::RACKS.map(|rack| WeaponId(rack.weapon.into())))
             .collect(),
     });
     crate::weapons::dead_air::install(game);
@@ -175,7 +217,7 @@ pub(crate) fn configure(game: &mut GameDefinition) {
             generator: None,
         });
     };
-    for (id, point, yaw) in PERKS {
+    for (id, point, yaw) in PERKS.into_iter().chain(frequencies::sites()) {
         place(
             id,
             point,
@@ -231,8 +273,23 @@ pub(crate) fn configure(game: &mut GameDefinition) {
         );
     }
 
+    for rack in lockers::RACKS {
+        place(
+            rack.weapon,
+            rack.mount(),
+            if rack.outward() == Vec3::Z { 0. } else { PI },
+            InteractionAction::Weapon {
+                weapon: WeaponId(rack.weapon.into()),
+                price: rack.price,
+                ammo_price: None,
+            },
+        );
+    }
+
     // Choose a cast member independently from the open riser, as in native rounds.
-    for actor in content.enemies.iter().filter(|e| e.family == "german") {
+    for actor in content.enemies.iter_mut().filter(|e| e.family == "german") {
+        // The face is a separate part on j_spine4. Only replace the hat.
+        actor.parts.retain(|part| part.socket != "j_head");
         if game
             .access
             .spawners
@@ -267,6 +324,14 @@ pub(crate) fn configure(game: &mut GameDefinition) {
             deck(side * 42., -7.5),
             deck(side * 52.5, -13.5),
             deck(side * 52.5, 13.5),
+            // Local approaches to the transmitter, stern and outside yards.
+            deck(side * 4.5, 6.),
+            deck(side * 6., 1.5),
+            deck(side * 12., 15.),
+            deck(side * 9., 18.),
+            deck(side * 42., -16.5),
+            deck(side * 42., 16.5),
+            deck(side * 52.5, 0.),
         ] {
             game.access.spawns.push(SpawnDefinition {
                 id: format!("riser.{}", game.access.spawns.len()),
@@ -281,6 +346,19 @@ pub(crate) fn configure(game: &mut GameDefinition) {
         }
     }
     routes(content, zone);
+    frequencies::configure(game);
+    salvage::configure(game);
+    bulkheads::configure(game);
+    soundtrack::configure(game);
+    cast::configure(game);
+}
+
+// All three sections share one open zone. Start with local walks and spread
+// to adjacent lanes as runners arrive, inside the ordinary actor retire radius.
+pub(crate) fn nearby_riser(player: Vec3, spawn: Vec3, round: u32) -> bool {
+    let range = 18. + 1.5 * round.saturating_sub(1).min(8) as f32;
+    (36.0..=range * range).contains(&player.xz().distance_squared(spawn.xz()))
+        && !catwalks::across_shutters(player, spawn)
 }
 
 fn structures() -> impl Iterator<Item = (Vec3, Vec3)> {
@@ -417,6 +495,7 @@ fn routes(content: &mut crate::origins::ContentCatalog, zone: ZoneId) {
     // including the two empty pads that come online during Fire Sale.
     let obstacles: Vec<_> = structures()
         .chain(PERKS.map(|(_, p, _)| (p, Vec3::splat(1.55))))
+        .chain(frequencies::obstacles())
         .chain(BOXES.map(|p| (p, BOX_SIZE)))
         .map(|(p, size)| (p.xz(), size.xz() * 0.5 + Vec2::splat(0.55)))
         .collect();
@@ -498,7 +577,7 @@ mod tests {
     fn deck_replaces_the_donor_and_has_a_complete_loadout() {
         let game = game();
         assert!(game.environment.brush_entities.is_empty());
-        assert!(game.access.doors.is_empty());
+        assert_eq!(game.access.doors.len(), 4);
         assert!(game.content.generators.is_empty());
         let inventory = crate::player::starting_weapons(&game);
         assert_eq!(inventory.active().unwrap().definition.0, "weapon.c96_zm");
@@ -515,7 +594,14 @@ mod tests {
                 }
                 InteractionAction::Perk { perk } => {
                     let p = game.content.perk(perk).unwrap();
-                    assert!(p.presentation.is_some() && p.generator.is_none());
+                    assert!(
+                        p.generator.is_none()
+                            && (p.presentation.is_some()
+                                || (p.machine_shape.is_some() && frequencies::is_custom(&p.id)))
+                    );
+                }
+                InteractionAction::Door { connection, .. } => {
+                    assert!(connection.0.starts_with("station."))
                 }
                 _ => panic!("Donor interaction"),
             }
@@ -709,6 +795,24 @@ mod tests {
                 }
             })
             .unwrap();
+    }
+
+    #[test]
+    fn local_risers_cover_the_deck_without_crossing_the_stern_wall() {
+        let game = game();
+        let start = Vec3::from_array(game.spawn);
+        assert!(!nearby_riser(start, deck(9., 18.), 1));
+        assert!(!nearby_riser(start, deck(42., 7.5), 20));
+        for node in &game.content.navigation_nodes {
+            let p = Vec3::from_array(node.position);
+            let sites = game
+                .access
+                .spawns
+                .iter()
+                .filter(|s| nearby_riser(p, Vec3::from_array(s.position), 1))
+                .count();
+            assert!(sites >= 2, "only {sites} local risers at {p:?}");
+        }
     }
 
     #[test]

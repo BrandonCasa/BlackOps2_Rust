@@ -411,10 +411,16 @@ pub(crate) fn advance(
         let player_feet = pose.translation - Vec3::Y * (player.height * 0.5);
         let travel = player.velocity.with_y(0.) * 0.55;
         let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
+        let round = session.round;
         let mut admission = navigation
             .choose_spawn(&mut session, |spawn| {
                 if !spawn.find_flesh {
                     return true;
+                }
+                if definition.map == crate::maps::MapId::DeadAir
+                    && !crate::maps::dead_air::nearby_riser(player_feet, spawn.position, round)
+                {
+                    return false;
                 }
                 let delta = spawn.position - player_feet;
                 // Prefer outside the forward cone within one second of sprinting.

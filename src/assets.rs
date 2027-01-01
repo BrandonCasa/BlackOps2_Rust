@@ -469,6 +469,19 @@ pub(crate) struct WorldGraphics {
     draws: crate::rendering::world::LoadedWorld,
 }
 
+/// The platform only borrows the export's actor lighting. Loading a whole
+/// world would also place the donor level's geometry under the deck.
+pub(crate) fn platform_lighting(
+    root: &Path,
+    game: &GameDefinition,
+) -> Result<crate::rendering::world::ActorLighting, String> {
+    let data: WorldMetadata = crate::origins::try_read(&root.join(&game.world_metadata))?;
+    if data.zone != game.map.assets().zone() {
+        return Err("Dead Air requires the Origins export".into());
+    }
+    data.draws.actor_lighting(root, data.light_grid, data.fog)
+}
+
 impl WorldGraphics {
     pub(crate) fn load(root: &Path, file: &str, zone: &str) -> Result<Self, String> {
         let metadata: WorldMetadata = crate::origins::try_read(&root.join(file))?;
@@ -569,13 +582,7 @@ pub(crate) fn begin_load(
         info!("Zombies asset root: {}", root.display());
         if map == MapId::DeadAir {
             let game = GameDefinition::load_dead_air(&root)?;
-            let data: WorldMetadata = crate::origins::try_read(&root.join(&game.world_metadata))?;
-            if data.zone != map.assets().zone() {
-                return Err("Dead Air requires the Origins export".into());
-            }
-            let lighting = data
-                .draws
-                .actor_lighting(&root, data.light_grid, data.fog)?;
+            let lighting = platform_lighting(&root, &game)?;
             return Ok((game, LevelGraphics::Platform(Box::new(lighting))));
         }
         let definition = GameDefinition::try_load_from_root(&root)?;

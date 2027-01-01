@@ -26,6 +26,10 @@ struct Frame {
     walkers: HashMap<u32, WalkerFrame>,
     ordnance: ordnance::Ordnance,
     workbench: ordnance::Workbench,
+    // Optional JSON extension for Dead Air only. Legacy maps keep the
+    // existing wire format, including smaller snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    salvage: Option<super::salvage::Team>,
 }
 
 struct SurvivorUpdate<'a> {
@@ -45,6 +49,10 @@ impl Frame {
             || self.intermission < 0.
             || !self.ordnance.valid(game)
             || !self.workbench.valid()
+            || self
+                .salvage
+                .as_ref()
+                .is_some_and(|team| game.map != crate::maps::MapId::DeadAir || !team.valid())
             || self.walkers.len() > game.rounds.ordinary_cap as usize
             || self.walkers.values().any(|w| {
                 !w.position.is_finite()
@@ -370,6 +378,7 @@ fn broadcast(
     frame.over = survival.over;
     frame.ordnance.clone_from(&survival.ordnance);
     frame.workbench.clone_from(&survival.workbench);
+    frame.salvage.clone_from(&survival.salvage);
     if frame.open != access.open {
         frame.open.clone_from(&access.open);
     }
@@ -430,6 +439,7 @@ fn receive_frame(
     survival.over = frame.over;
     survival.ordnance = frame.ordnance;
     survival.workbench = frame.workbench;
+    survival.salvage = frame.salvage;
     if let Some(mut goo) = goo {
         survival.ordnance.project(&mut goo);
     }
@@ -546,7 +556,13 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
         .collect::<Vec<_>>();
     players.sort_unstable_by_key(|p| p["id"].as_u64());
     walkers.sort_unstable_by_key(|p| p["id"].as_u64());
-    json!({"players": players, "walkers": walkers,"ordnance":ordnance::inspect(world)})
+    let mut result =
+        json!({"players": players, "walkers": walkers,"ordnance":ordnance::inspect(world)});
+    if game.map == crate::maps::MapId::DeadAir {
+        result["cast"] = crate::maps::dead_air::cast::inspect(world);
+        result["salvage"] = json!(world.resource::<Survival>().salvage);
+    }
+    result
 }
 
 #[cfg(test)]

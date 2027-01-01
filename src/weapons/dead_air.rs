@@ -1,7 +1,11 @@
 //! Pirate-radio weapons use the normal hitscan path for sights, animation,
-//! ammo and contact. Only their secondary effects are specific to Dead Air.
+//! ammo and contact. The elemental guns discharge once per spent round.
 mod models;
-pub(crate) use models::decorate;
+#[cfg(feature = "dev-tools")]
+pub(crate) use models::inspect;
+pub(crate) use models::{
+    Assembly, Carried, Group, accent, carry, decorate, install as install_models, is_custom, remote,
+};
 
 use crate::{
     GameState,
@@ -9,7 +13,7 @@ use crate::{
     equipment::blast_blocked,
     gameplay::{GameStep, SessionEntity, Zombie},
     life::{LifeState, Vitality},
-    native_fx::shooting::Shot,
+    native_fx::{dead_air as effects, shooting::Shot},
     origins::{DamageCategory, FirePattern, GameDefinition, WeaponId},
     weapons::HitRegion,
 };
@@ -24,6 +28,16 @@ pub(crate) const UNDERTOW: &str = "weapon.undertow_zm";
 const MAELSTROM: &str = "weapon.undertow_upgraded_zm";
 const NINE_LIVES: &str = "weapon.relay_upgraded_zm";
 const LAST_BROADCAST: &str = "weapon.siren_upgraded_zm";
+pub(crate) const RIPTIDE: &str = "weapon.riptide_zm";
+pub(crate) const WHITEWATER: &str = "weapon.riptide_upgraded_zm";
+pub(crate) const CUTLASS: &str = "weapon.cutlass_zm";
+pub(crate) const BROADSIDE: &str = "weapon.cutlass_upgraded_zm";
+pub(crate) const MORSE: &str = "weapon.morse_zm";
+pub(crate) const MAYDAY: &str = "weapon.morse_upgraded_zm";
+pub(crate) const HARPOON: &str = "weapon.harpoon_zm";
+pub(crate) const LEVIATHAN: &str = "weapon.harpoon_upgraded_zm";
+pub(crate) const CORONA: &str = "weapon.corona_zm";
+pub(crate) const SOLAR_FLARE: &str = "weapon.corona_upgraded_zm";
 
 pub(crate) fn install(game: &mut GameDefinition) {
     for (id, name, upgrade, magazine, damage) in [
@@ -33,23 +47,60 @@ pub(crate) fn install(game: &mut GameDefinition) {
         (LAST_BROADCAST, "Last Broadcast", None, 4, 420),
         (UNDERTOW, "Undertow", Some(MAELSTROM), 3, 650),
         (MAELSTROM, "Maelstrom", None, 6, 1300),
+        (RIPTIDE, "Riptide-36", Some(WHITEWATER), 36, 135),
+        (WHITEWATER, "Whitewater", None, 54, 225),
+        (CUTLASS, "Cutlass", Some(BROADSIDE), 7, 210),
+        (BROADSIDE, "Broadside", None, 10, 310),
+        (MORSE, "Morse M4", Some(MAYDAY), 28, 240),
+        (MAYDAY, "Mayday", None, 40, 425),
+        (HARPOON, "Harpoon", Some(LEVIATHAN), 5, 660),
+        (LEVIATHAN, "Leviathan", None, 9, 1380),
+        (CORONA, "Corona", Some(SOLAR_FLARE), 6, 490),
+        (SOLAR_FLARE, "Solar Flare", None, 12, 850),
     ] {
-        let (receiver, discharge, tracer, interval, muzzle) = match id {
+        let (profile, element, tracer, interval, muzzle) = match id {
             RELAY | NINE_LIVES => (
                 "weapon.mp40_zm",
-                "weapon.staff_lightning_zm",
+                Some("weapon.staff_lightning_zm"),
                 RELAY,
                 0.37,
                 3.,
             ),
-            UNDERTOW | MAELSTROM => ("weapon.ksg_zm", "weapon.staff_water_zm", UNDERTOW, 1.2, 6.),
-            _ => ("weapon.m14_zm", "weapon.staff_air_zm", SIREN, 1., 3.),
+            UNDERTOW | MAELSTROM => (
+                "weapon.ksg_zm",
+                Some("weapon.staff_water_zm"),
+                UNDERTOW,
+                1.2,
+                6.,
+            ),
+            SIREN | LAST_BROADCAST => ("weapon.m14_zm", Some("weapon.staff_air_zm"), SIREN, 1., 3.),
+            CORONA | SOLAR_FLARE => (
+                "weapon.python_zm",
+                Some("weapon.staff_fire_zm"),
+                id,
+                0.44,
+                3.5,
+            ),
+            RIPTIDE | WHITEWATER => ("weapon.pdw57_zm", None, id, 0.065, 2.5),
+            CUTLASS | BROADSIDE => ("weapon.870mcs_zm", None, id, 0.19, 2.),
+            MORSE | MAYDAY => ("weapon.scar_zm", None, id, 0.063, 3.),
+            HARPOON | LEVIATHAN => ("weapon.ballista_zm", None, id, 0.22, 4.),
+            _ => unreachable!("unassigned Dead Air weapon"),
         };
-        let mut weapon = game
+        let base = game
             .content
-            .weapon_named(receiver)
-            .expect("Origins receiver")
-            .clone();
+            .weapon_named(profile)
+            .expect("Origins handling profile");
+        // Use the existing ammunition, timing, audio and hand-grip metadata.
+        // Geometry and mechanical motion are built by the station workshop.
+        let source = if element.is_none() && upgrade.is_none() {
+            game.content
+                .weapon(base.upgraded.as_ref().expect("upgrade profile"))
+                .expect("upgraded handling profile")
+        } else {
+            base
+        };
+        let mut weapon = source.clone();
         weapon.id = WeaponId(id.into());
         weapon.name = name.into();
         weapon.localization_key = None;
@@ -60,24 +111,63 @@ pub(crate) fn install(game: &mut GameDefinition) {
         weapon.mechanics.starting_reserve = weapon.reserve;
         weapon.damage = damage;
         weapon.mechanics.minimum_damage = damage;
-        weapon.mechanics.penetration = None;
-        weapon.mechanics.fire = FirePattern::Semi;
-        // The rounds themselves stay bullets for headshots, Double Tap and
-        // Pack-a-Punch. Their secondary discharges carry elemental damage.
         weapon.fire_interval = interval;
         weapon.mechanics.last_fire_seconds = 0.;
-        weapon.effects.flash = game
-            .content
-            .weapon_named(discharge)
-            .expect("Origins discharge")
-            .effects
-            .flash
-            .clone();
+        if let Some(discharge) = element {
+            // Stop on the first contact. The round is still a bullet for
+            // headshots and Double Tap; the secondary effect is elemental.
+            weapon.mechanics.penetration = None;
+            weapon.mechanics.fire = FirePattern::Semi;
+            weapon.effects.flash = game
+                .content
+                .weapon_named(discharge)
+                .expect("Origins discharge")
+                .effects
+                .flash
+                .clone();
+            weapon.effects.shell = None;
+            weapon.effects.last_shell = None;
+            match id {
+                CORONA => {
+                    weapon.mechanics.explosion_radius = 2.4;
+                    weapon.mechanics.explosion_damage = [700, 140];
+                }
+                SOLAR_FLARE => {
+                    weapon.mechanics.explosion_radius = 3.2;
+                    weapon.mechanics.explosion_damage = [1400, 280];
+                }
+                _ => {}
+            }
+        } else {
+            let mechanics = &mut weapon.mechanics;
+            match id {
+                RIPTIDE | WHITEWATER => {
+                    mechanics.damage_range = [9., 25.];
+                    mechanics.minimum_damage = damage / 2;
+                    mechanics.spread = [1.5, 1.25, 1., 0.18];
+                }
+                CUTLASS | BROADSIDE => {
+                    mechanics.pellets = if id == BROADSIDE { 10 } else { 7 };
+                    mechanics.damage_range = [7., 18.];
+                    mechanics.minimum_damage = damage / 8;
+                    mechanics.spread = [8., 6., 5., 3.5];
+                }
+                MORSE | MAYDAY => {
+                    mechanics.fire = FirePattern::Burst { shots: 4 };
+                    mechanics.burst_delay = if id == MAYDAY { 0.12 } else { 0.19 };
+                    mechanics.damage_range = [24., 54.];
+                    mechanics.minimum_damage = damage * 2 / 3;
+                }
+                // Full-power bolt rounds keep receiver penetration, but
+                // reward a lined-up headshot more than a torso hit.
+                HARPOON | LEVIATHAN => {
+                    mechanics.hit_multipliers[HitRegion::Head.native_index()] = 5.;
+                }
+                _ => unreachable!(),
+            }
+        }
         weapon.effects.flash_offset = [muzzle, 0., 0.];
         weapon.effects.tracer = Some(tracer.into());
-        weapon.effects.shell = None;
-        weapon.effects.last_shell = None;
-        game.content.weapons.push(weapon);
 
         if tracer == UNDERTOW {
             game.audio
@@ -88,6 +178,11 @@ pub(crate) fn install(game: &mut GameDefinition) {
             "shot",
             "last_shot",
             "explode",
+            "zoom",
+            "ads_enter",
+            "ads_leave",
+            "melee",
+            "hit",
             "dry_fire",
             "equip",
             "first_equip",
@@ -98,14 +193,16 @@ pub(crate) fn install(game: &mut GameDefinition) {
             "reload_empty",
         ] {
             let (source, cue) = match event {
-                "last_shot" | "shot" => (discharge, "shot"),
-                "explode" => (discharge, event),
-                _ => (receiver, event),
+                "last_shot" | "shot" => (element.unwrap_or(&source.id.0), "shot"),
+                "explode" => (element.unwrap_or(&source.id.0), event),
+                _ => (source.id.0.as_str(), event),
             };
             if let Some(alias) = game.audio.bindings.get(&format!("{source}.{cue}")).cloned() {
                 game.audio.bindings.insert(format!("{id}.{event}"), alias);
             }
         }
+        models::configure(game, &mut weapon);
+        game.content.weapons.push(weapon);
     }
 }
 
@@ -147,8 +244,17 @@ impl Beacon {
 
 type Targets<'w, 's> = Query<'w, 's, (Entity, &'static Transform, &'static Vitality), With<Zombie>>;
 
+pub(crate) fn relay_chain(id: &str) -> Option<(usize, f32, u32)> {
+    match id {
+        RELAY => Some((4, 3.35, 750)),
+        NINE_LIVES => Some((9, 4.5, 1750)),
+        _ => None,
+    }
+}
+
 fn discharge(
     mut commands: Commands,
+    game: Res<GameDefinition>,
     mut shots: MessageReader<Shot>,
     mut beacons: Query<(&Transform, &mut Beacon)>,
     targets: Targets,
@@ -163,13 +269,70 @@ fn discharge(
         let id = shot.weapon.0.as_str();
         if !matches!(
             id,
-            SIREN | LAST_BROADCAST | RELAY | NINE_LIVES | UNDERTOW | MAELSTROM
+            SIREN
+                | LAST_BROADCAST
+                | RELAY
+                | NINE_LIVES
+                | UNDERTOW
+                | MAELSTROM
+                | CORONA
+                | SOLAR_FLARE
         ) {
             continue;
         }
         // Set off the surface so the impact wall won't occlude the entire effect.
         let mut from = point.move_towards(shot.origin, 0.08);
-        if !matches!(id, RELAY | NINE_LIVES) {
+        let blocked = |center, delta, target| {
+            blast_blocked(&query, center, delta, shot.owner, target, |e| {
+                targets.contains(e)
+            })
+        };
+        if matches!(id, CORONA | SOLAR_FLARE) {
+            // An unobstructed hitscan ends at full range, not on a surface.
+            let gun = game.content.weapon(&shot.weapon).expect("Dead Air sidearm");
+            if point.distance(shot.origin) >= gun.mechanics.range - 0.001 {
+                continue;
+            }
+            // A compact flash of heat complements the bullet. No lure,
+            // vortex or overload: only nearby exposed targets take splash.
+            let upgraded = id == SOLAR_FLARE;
+            let radius = gun.mechanics.explosion_radius;
+            let [inner, outer] = gun.mechanics.explosion_damage.map(|damage| damage as f32);
+            for (target, pose, life) in &targets {
+                let delta = pose.translation - from;
+                let fraction = delta.length() / radius;
+                if fraction >= 1.
+                    || life.state() != LifeState::ActorAlive
+                    || blocked(from, delta, target)
+                {
+                    continue;
+                }
+                damage.0.push(Impact {
+                    attacker: shot.owner,
+                    target,
+                    source: ImpactSource::Projectile(shot.weapon.clone()),
+                    category: DamageCategory::Fire,
+                    point: Some(from),
+                    region: HitRegion::None,
+                    amount: (inner + (outer - inner) * fraction).round() as u32,
+                });
+            }
+            effects::corona(
+                &mut commands,
+                from,
+                (shot.origin - point).normalize_or_zero(),
+                upgraded,
+                radius,
+            );
+            crate::audio::binding(
+                &mut commands,
+                &game,
+                &format!("{id}.explode"),
+                crate::audio::SoundSource::World(from),
+            );
+            continue;
+        }
+        let Some((jumps, radius, amount)) = relay_chain(id) else {
             let tide = matches!(id, UNDERTOW | MAELSTROM);
             let beacon = commands
                 .spawn((
@@ -205,13 +368,8 @@ fn discharge(
                 pitch: 0.67,
             });
             continue;
-        }
-
-        let blocked = |center, delta, target| {
-            blast_blocked(&query, center, delta, shot.owner, target, |e| {
-                targets.contains(e)
-            })
         };
+
         for (pose, mut beacon) in &mut beacons {
             let delta = pose.translation - from;
             if delta.length_squared() <= beacon.current_radius().unwrap_or(1.5).powi(2)
@@ -221,11 +379,6 @@ fn discharge(
             }
         }
 
-        let (jumps, radius, amount) = if id == NINE_LIVES {
-            (9, 4.5_f32, 1750)
-        } else {
-            (4, 3.35_f32, 750)
-        };
         // The direct hit and each hop may only strike a given actor once.
         for _ in 0..jumps {
             let mut nearest = None;
@@ -411,7 +564,7 @@ mod tests {
     };
 
     #[test]
-    fn receivers_keep_their_animation_and_upgrade_with_independent_ammo() {
+    fn custom_assemblies_upgrade_with_independent_ammo() {
         let mut game = test_support::armed_game();
         game.audio
             .bindings
@@ -421,6 +574,11 @@ mod tests {
             (RELAY, NINE_LIVES),
             (SIREN, LAST_BROADCAST),
             (UNDERTOW, MAELSTROM),
+            (RIPTIDE, WHITEWATER),
+            (CUTLASS, BROADSIDE),
+            (MORSE, MAYDAY),
+            (HARPOON, LEVIATHAN),
+            (CORONA, SOLAR_FLARE),
         ] {
             let gun = game.content.weapon_named(base).unwrap();
             assert_eq!(gun.upgraded.as_ref().unwrap().0, packed);
@@ -428,10 +586,24 @@ mod tests {
             assert!(upgrade.upgraded.is_none());
             assert!(upgrade.reserve > gun.reserve);
             for weapon in [gun, upgrade] {
-                assert!(weapon.presentation.is_some() && weapon.pickup.is_some());
+                let presentation = game
+                    .content
+                    .presentation(weapon.presentation.as_ref().unwrap())
+                    .unwrap();
+                assert_eq!(weapon.presentation, weapon.pickup);
+                assert!(
+                    presentation
+                        .scene
+                        .as_deref()
+                        .unwrap()
+                        .ends_with("/models/socket.gltf#Scene0")
+                );
+                assert!(weapon.model_parts.is_empty() && weapon.pickup_parts.is_empty());
                 assert!(weapon.staff_tier().is_none());
                 assert_eq!(weapon.category, DamageCategory::Bullet);
                 assert!(weapon.ammo_group.is_none());
+                assert!(weapon.effects.tracer.is_some());
+                assert!(weapon.effects.flash_offset[0] > 0.);
                 assert!(
                     game.audio
                         .bindings
@@ -453,15 +625,101 @@ mod tests {
         }
     }
 
+    #[test]
+    fn morse_completes_one_burst_per_press_while_riptide_keeps_firing() {
+        let mut game = test_support::armed_game();
+        install(&mut game);
+        for id in [MORSE, MAYDAY, RIPTIDE, WHITEWATER] {
+            let gun = game.content.weapon_named(id).unwrap();
+            let mut inventory = WeaponInventory::default();
+            inventory.grant(gun).unwrap();
+            for frame in 0..64 {
+                inventory.tick(
+                    1. / 64.,
+                    WeaponIntent {
+                        pressed: frame == 0,
+                        held: true,
+                        ..default()
+                    },
+                    &game.content.weapons,
+                );
+            }
+            let spent = gun.magazine - inventory.active().unwrap().magazine;
+            if matches!(id, MORSE | MAYDAY) {
+                assert_eq!(spent, 4);
+            } else {
+                assert!(spent >= 15);
+            }
+        }
+    }
+
+    #[test]
+    fn cutlass_trades_range_for_pellets_and_harpoon_keeps_precision_at_distance() {
+        use crate::weapons::damage_at;
+        let mut game = test_support::armed_game();
+        install(&mut game);
+        for (shotgun, rifle) in [(CUTLASS, HARPOON), (BROADSIDE, LEVIATHAN)] {
+            let close = game.content.weapon_named(shotgun).unwrap();
+            let long = game.content.weapon_named(rifle).unwrap();
+            assert!(close.mechanics.shell_reload && close.mechanics.pellets >= 7);
+            assert!(damage_at(close, 18., HitRegion::Torso) * 7 < close.damage);
+            assert!(long.mechanics.penetration.is_some());
+            assert_eq!(damage_at(long, 60., HitRegion::Head), long.damage * 5);
+        }
+    }
+
     fn range() -> App {
         let mut app = test_support::fixed_physics_app();
-        app.insert_resource(test_support::armed_game())
+        let mut game = test_support::armed_game();
+        install(&mut game);
+        app.insert_resource(game)
             .init_resource::<DamageQueue>()
             .add_message::<Shot>()
             .add_message::<crate::actions::Rumble>()
             .add_systems(FixedUpdate, (discharge, undertow, collapse).chain());
         app.update();
         app
+    }
+
+    #[test]
+    fn corona_heat_falls_off_stops_at_walls_and_is_not_duplicated_by_double_tap() {
+        use avian3d::prelude::RigidBody;
+        let mut app = range();
+        let near = zombie(&mut app, 0.5);
+        let far = zombie(&mut app, 2.);
+        let edge = zombie(&mut app, 2.8);
+        zombie(&mut app, -1.5);
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(0.1, 3., 3.),
+            Transform::from_xyz(-1., 0., 0.),
+        ));
+        app.update();
+        for (id, count) in [(CORONA, 2), (SOLAR_FLARE, 3)] {
+            let mut copy = Shot::pulse(
+                Entity::PLACEHOLDER,
+                &WeaponId(id.into()),
+                Vec3::Z,
+                Vec3::ZERO,
+            );
+            copy.muzzle = false;
+            app.world_mut().write_message(copy);
+            fire(&mut app, id);
+            let mut damage = app.world_mut().resource_mut::<DamageQueue>();
+            assert_eq!(damage.0.len(), count);
+            damage
+                .0
+                .sort_by_key(|impact| std::cmp::Reverse(impact.amount));
+            for (hit, expected) in damage.0.drain(..).zip([near, far, edge]) {
+                assert_eq!(hit.target, expected);
+                assert_eq!(hit.category, DamageCategory::Fire);
+                assert_eq!(hit.source.id(), id);
+            }
+        }
+        assert_eq!(
+            app.world_mut().query::<&Beacon>().iter(app.world()).count(),
+            0
+        );
     }
 
     fn zombie(app: &mut App, x: f32) -> Entity {

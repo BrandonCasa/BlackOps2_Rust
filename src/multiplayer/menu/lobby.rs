@@ -425,13 +425,9 @@ impl Menu {
             ],
             Page::ZombieMaps => MapId::ALL
                 .into_iter()
-                .filter(|&id| {
-                    id != MapId::DeadAir
-                        || !matches!(self.parents.last(), Some((Page::ZombieHost, _)))
-                })
                 .map(|id| {
                     row(id.title(), ZombieMap(id)).hint(if id == MapId::DeadAir {
-                        "Solo • Pirate radio survival at sea. Requires the Origins export."
+                        "Solo broadcast quest or four-player survival at sea. Requires the Origins export."
                     } else {
                         "Select this map for your next Zombies game."
                     })
@@ -653,9 +649,6 @@ impl Menu {
             }
             StartZombies | HostZombies => {
                 let id = lobby.zombie;
-                if id == MapId::DeadAir && matches!(action, HostZombies) {
-                    return Err("Dead Air is solo only. Select another map to host.".into());
-                }
                 if !id.root(&lobby.root).join("world.json").is_file() {
                     return Err(format!(
                         "Export {} with tools/export_assets.ps1 before playing.",

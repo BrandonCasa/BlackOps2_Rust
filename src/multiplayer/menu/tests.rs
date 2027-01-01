@@ -576,7 +576,7 @@ fn pasted_text_respects_the_character_and_utf8_byte_limits() {
 }
 
 #[test]
-fn dead_air_launches_solo_from_the_origins_library() {
+fn dead_air_launches_solo_and_four_player_survival_from_the_origins_library() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("world.json"), "{}").unwrap();
     let mut menu = menu();
@@ -587,5 +587,14 @@ fn dead_air_launches_solo_from_the_origins_library() {
     assert!(matches!(choose(&mut menu, "Play Solo"), Some(Launch::Zombies(id)) if id == "deadair"));
     choose(&mut menu, "Host Zombies");
     choose(&mut menu, "Map");
-    assert!(!menu.rows.iter().any(|r| r.label == "Dead Air"));
+    choose(&mut menu, "Dead Air");
+    let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Start Server") else {
+        panic!("Dead Air unavailable in the host lobby");
+    };
+    assert_eq!(config.map, "deadair");
+    assert_eq!(config.bots, 0);
+    assert!(matches!(
+        config.connection,
+        Connection::Host { capacity: 4, .. }
+    ));
 }

@@ -10,60 +10,41 @@ const BRASS: u32 = 0xc6873c | Model::METAL;
 // The wayfinding boards face the bow and stern. Keep the reverse sides
 // dark so the cross-deck view never shows two sets of directions.
 fn marquee(m: &mut Model, side: f32, end: f32) {
-    let (text, tint) = if side < 0. {
-        ("THEATRE", AMBER)
-    } else {
-        ("WARD", CYAN)
-    };
-    let out = Vec3::X * side;
-    let board = Vec3::new(5.82 * side, 4.29, 6.83 * end);
-    let arm = board + Vec3::Y * 1.21;
-    m.beam(arm - out * 2.3, arm + out * 2.6, 0.135, IRON);
-    m.beam(
-        arm - out * 1.85,
-        arm + out * 2.52 + Vec3::Y * 1.04,
-        0.083,
-        BRASS,
-    );
-    m.beam(
-        arm + out * 2.52 - Vec3::Y * 0.37,
-        arm + out * 2.52 + Vec3::Y * 1.17,
-        0.13,
-        COPPER,
-    );
-    m.panel(board, Vec3::new(4.21, 1., 0.12), TAR);
-    for s in [-1., 1.] {
-        let hinge = board + Vec3::X * s * 1.82;
-        m.tube(hinge, hinge + Vec3::Y * 1.26, 0.06, STEEL);
-        m.panel(
-            board + Vec3::Y * s * 0.52,
-            Vec3::new(4.42, 0.1, 0.22),
-            BRASS,
-        );
-        m.panel(board + Vec3::X * s * 2.12, Vec3::new(0.09, 1., 0.18), BRASS);
-        let face = Vec3::Z * s;
-        let p = board + face * 0.094;
-        if s != end {
-            // Sound baffles, with a single pilot light at the outboard end.
-            for i in -6..=6 {
-                let fin = p + Vec3::X * (i as f32 * 0.258);
-                m.beam(fin - Vec3::Y * 0.286, fin + Vec3::Y * 0.286, 0.071, PAINT);
-            }
-            m.panel(p + out * 1.9, Vec3::new(0.084, 0.58, 0.05), tint | GLOW);
-            continue;
+    let out=Vec3::X*side;
+    let face=Vec3::Z*end;
+    let board=yard::marquee_center(side,end);
+    let arm=board+Vec3::Y*0.964;
+    let foot=arm+out*3.26;
+    let tip=arm-out*1.393;
+    let paint=if side<0. {0x612f28} else {0x254948};
+    // Sheet-web girder cantilevers from the corner stanchion of the roof.
+    m.panel((tip+foot)*0.5,Vec3::new(4.653,0.134,0.024),IRON);
+    for s in [-1.,1.] {
+        m.panel((tip+foot)*0.5+Vec3::Y*s*0.07,Vec3::new(4.673,0.017,0.115),PAINT);
+    }
+    m.tube(foot-Vec3::Y*0.466,foot+Vec3::Y*0.673,0.065,STEEL);
+    m.tube(tip+Vec3::Y*0.073,foot+Vec3::Y*0.558,0.029,STEEL);
+    m.beam(foot-out*1.02,foot-Vec3::Y*0.393,0.065,IRON);
+    m.bevel(board,Vec3::new(2.846,0.674,0.097),0.035,BRASS);
+    m.bevel(board+face*0.042,Vec3::new(2.792,0.624,0.054),0.018,paint);
+    m.panel(board+face*0.068+out*0.911,Vec3::new(0.015,0.548,0.006),CREAM);
+    m.panel(board-face*0.046,Vec3::new(2.778,0.598,0.024),TAR);
+    // Paired conduit hangers double as a rigid weatherproof feed for the
+    // downlights. Both glass lenses stay behind the lip of the reflector.
+    for s in [-1.,1.] {
+        let hinge=board+out*s*1.17;
+        let stem=hinge+Vec3::Y*0.56;
+        m.tube(hinge+Vec3::Y*0.302,hinge+Vec3::Y*0.952,0.021,STEEL);
+        m.tube(hinge+Vec3::Y*0.302,hinge+Vec3::Y*0.386,0.037,IRON);
+        m.tube(hinge+Vec3::Y*0.816,hinge+Vec3::Y*0.897,0.037,IRON);
+        m.panel(hinge-face*0.06,Vec3::new(0.063,0.53,0.039),STEEL);
+        for y in [-0.26,0.26] {
+            yard::rivet(m,board+out*s*1.344+Vec3::Y*y+face*0.069,face,0.013,STEEL);
         }
-        m.sign(
-            text,
-            p - out * 0.47,
-            face,
-            if side < 0. { 0.5 } else { 0.66 },
-            tint,
-        );
-        let tip = p + out * 1.81;
-        m.beam(tip, tip - out * 0.77, 0.071, tint | GLOW);
-        for dy in [-0.3, 0.3] {
-            m.beam(tip, tip - out * 0.33 + Vec3::Y * dy, 0.074, tint | GLOW);
-        }
+        let lamp=stem-out*s*0.449+face*0.237;
+        m.hose([stem,stem-out*s*0.32,lamp+Vec3::Y*0.092,lamp-Vec3::Y*0.059],0.014,IRON);
+        m.bevel(lamp-Vec3::Y*0.078,Vec3::new(0.446,0.076,0.103),0.026,yard::GALVANIZED);
+        m.panel(lamp-Vec3::Y*0.117,Vec3::new(0.388,0.011,0.069),yard::WARM);
     }
 }
 
@@ -613,76 +594,28 @@ fn microphone(m: &mut Model, base: Vec3) {
 
 pub(super) fn station(m: &mut Model, center: Vec3, normal: Vec3, accent: u32) {
     let roof = Vec3::Y * 4.44;
-    // Emergency timber braces across the storm shutter. Keep this detail
-    // on the inner face, opposite the working perk cabinet.
-    let inward = Vec3::NEG_Z * center.z.signum();
-    let shutter = inward * 2.578;
-    for (y, angle, paint) in [
-        (0.69, -0.128, 0x7f4829),
-        (1.36, 0.235, 0xb7783b),
-        (1.95, -0.104, 0x966340),
-    ] {
-        let plank = shutter + Vec3::Y * y;
-        let tilt = Quat::from_rotation_z(center.x.signum() * angle);
-        m.add(Cuboid::new(2.946, 0.172, 0.057).into(), plank, tilt, paint);
-        for end in [-1., 1.] {
-            let bolt = plank + tilt * Vec3::X * 1.342 * end;
-            m.tube(bolt, bolt + inward * 0.042, 0.032, IRON);
-        }
-    }
-    let tilt = Quat::from_rotation_z(center.x.signum() * 0.235);
-    for i in -1..=1 {
-        let cut = shutter + Vec3::Y * 1.36 + tilt * Vec3::X * (i as f32 * 0.15) + inward * 0.024;
-        let scrape = tilt * Vec3::new(0.095, 0.073, 0.);
-        m.beam(cut + scrape, cut - scrape, 0.028, MAROON);
-    }
+    // High-value fittings break the roof silhouette without adding cover.
     // Standby power and gas racks are against the rails, clear of the
     // moving blades, dish and the wire curtain above the booth.
-    for end in [-1., 1.] {
-        battery(m, roof - normal * 1.77 + Vec3::Z * end * 1.69, accent);
-        for i in 0..3 {
-            let foot = roof + normal * (1.92 - 0.54 * i as f32) + Vec3::Z * end * 1.74;
-            cylinder(m, foot, if i == 1 { MAROON } else { 0x21606a });
+    for end in [-1.,1.] {
+        let service=end*center.x.signum()>0.;
+        if service || center.z>0. {
+            battery(m,roof-normal*1.77+Vec3::Z*end*1.69,accent);
         }
-        for lamp in [-1., 1.] {
-            let fixture = Vec3::new(2.33 * lamp, 3.18, 2.95 * end);
-            m.tube(fixture, fixture - Vec3::Y * 0.17, 0.107, IRON);
-            m.tube(
-                fixture - Vec3::Y * 0.17,
-                fixture - Vec3::Y * 0.26,
-                0.166,
-                AMBER | GLOW,
-            );
-            m.tube(
-                fixture - Vec3::Y * 0.26,
-                fixture - Vec3::Y * 0.29,
-                0.18,
-                TAR,
-            );
+        if !service || center.x<0. {
+            for i in 0..if center.x>0. {2} else {3} {
+                let foot=roof+normal*(1.92-0.54*i as f32)+Vec3::Z*end*1.74;
+                cylinder(m,foot,if i==1 {MAROON} else {0x36575a});
+            }
         }
     }
-    let face = normal * 3.06 + Vec3::Y * 3.78;
-    let (label, tint) = match (center.x < 0., center.z < 0.) {
-        (true, true) => ("RELAY", CYAN),
-        (false, true) => ("SIREN", AMBER),
-        (true, false) => ("M14", GOLD),
-        (false, false) => ("MP40", CREAM),
-    };
-    m.panel(face, Vec3::new(0.106, 0.94, 3.81), TAR);
-    m.sign(label, face + normal * 0.086, normal, 0.53, tint);
-    for end in [-1., 1.] {
-        m.panel(
-            face + Vec3::Y * end * 0.49,
-            Vec3::new(0.18, 0.072, 3.97),
-            BRASS,
-        );
-        let drop = face + Vec3::Z * end * 1.62;
-        m.beam(
-            drop + Vec3::Y * 0.32,
-            drop - Vec3::Y * 0.32,
-            0.12,
-            tint | GLOW,
-        );
+    let face=normal*3.06+Vec3::Y*3.78;
+    m.bevel(face,Vec3::new(0.119,0.725,3.406),0.038,TAR);
+    for s in [-1.,1.] {
+        m.panel(face+Vec3::Y*s*0.345,Vec3::new(0.16,0.041,3.39),BRASS);
+        for y in [-0.222,0.222] {
+            yard::rivet(m,face+normal*0.059+Vec3::Z*s*1.567+Vec3::Y*y,normal,0.024,STEEL);
+        }
     }
     if center.z > 0. {
         if center.x > 0. {

@@ -325,8 +325,7 @@ struct StaffGlow {
     active: Option<(Entity, u32)>,
 }
 
-#[cfg_attr(test, derive(Clone))]
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct TracerDefinition {
     pub(crate) kind: String,
     material: String,
@@ -334,12 +333,12 @@ pub(crate) struct TracerDefinition {
     pub(crate) speed: f32,
     pub(crate) beam_length: f32,
     pub(crate) beam_width: f32,
-    screw_radius: f32,
-    screw_distance: f32,
+    pub(super) screw_radius: f32,
+    pub(super) screw_distance: f32,
     pub(crate) fade_time: f32,
     pub(crate) fade_scale: f32,
     tex_repeat_rate: f32,
-    colors: [[f32; 4]; 5],
+    pub(super) colors: [[f32; 4]; 5],
 }
 
 pub(crate) fn origins_tracers() -> BTreeMap<String, TracerDefinition> {
@@ -651,6 +650,11 @@ fn shots(
         let flash_pose = socket_pose(flash, &poses, effects.flash_offset);
         if let (Some(effect), Some(tag), Some(_pose)) = (muzzle, flash, flash_pose) {
             let _emitter = viewmodel_fx(&mut commands, effect, tag, effects.flash_offset, 1.);
+            // The workshop guns keep their receiver's gas, smoke and shell
+            // effects. Their coloured muzzle ports ride the very same tag.
+            if catalog.contains(&shot.weapon.0) {
+                viewmodel_fx(&mut commands, &shot.weapon.0, tag, effects.flash_offset, 1.);
+            }
             #[cfg(feature = "dev-tools")]
             commands
                 .entity(_emitter)

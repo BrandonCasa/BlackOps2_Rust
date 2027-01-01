@@ -368,7 +368,19 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         MapId::DieRise => dierise::inspect(world, result),
         MapId::TranZit => tranzit::inspect(world, result),
         MapId::Buried => buried::inspect(world, result),
-        MapId::Origins | MapId::DeadAir => return,
+        MapId::DeadAir => {
+            result["crew"] = dead_air::crew::inspect(world);
+            result["cast"] = dead_air::cast::inspect(world);
+            result["soundtrack"] = dead_air::soundtrack::inspect(world);
+            result["bulkheads"] = dead_air::bulkheads::inspect(world);
+            result["carrier"] = dead_air::carrier::inspect(world);
+            result["frequencies"] = dead_air::frequencies::inspect(world);
+            result["fabrication"] = dead_air::fabrication::inspect(world);
+            result["salvage"] = dead_air::salvage::inspect(world);
+            result["weapon_assemblies"] = crate::weapons::dead_air::inspect(world);
+            return;
+        }
+        MapId::Origins => return,
     }
     if let Ok((inventory, lethal, tactical)) = world
         .query_filtered::<(

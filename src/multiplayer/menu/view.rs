@@ -712,7 +712,13 @@ impl Screen<'_> {
                 }
                 parent.spawn((rect(649., 481., 535., 70.), BackgroundColor(DARK)));
                 if zombie == crate::maps::MapId::DeadAir {
-                    self.right(parent, "SOLO", 20., ORANGE, rect(1066., 505., 95., 32.));
+                    self.right(
+                        parent,
+                        "1-4 PLAYERS",
+                        20.,
+                        ORANGE,
+                        rect(1009., 505., 152., 32.),
+                    );
                 }
                 self.text(
                     parent,

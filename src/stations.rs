@@ -1324,7 +1324,12 @@ pub(crate) fn interact(
                     .as_ref()
                     .is_some_and(|power| !power.local(pose.translation))
                 {
-                    focus.prompt = "Turn on the power first".into();
+                    focus.prompt = if definition.map == crate::maps::MapId::DeadAir {
+                        "Align the three dishes to power Pack-a-Punch"
+                    } else {
+                        "Turn on the power first"
+                    }
+                    .into();
                     focus.rejection = Some(InteractionRejection::NoPower);
                     return;
                 }
@@ -1350,7 +1355,14 @@ pub(crate) fn interact(
                         d.upgraded.as_ref()
                     }
                 }) else {
-                    focus.prompt = "This weapon cannot be Pack-a-Punched".into();
+                    focus.prompt = if definition.map == crate::maps::MapId::DeadAir
+                        && current.is_some_and(|d| d.id.0.ends_with("_upgraded_zm"))
+                    {
+                        "Already upgraded"
+                    } else {
+                        "This weapon cannot be Pack-a-Punched"
+                    }
+                    .into();
                     focus.rejection = Some(InteractionRejection::Unavailable);
                     return;
                 };
@@ -1450,12 +1462,12 @@ pub(crate) fn interact(
 }
 
 #[test]
-fn dead_air_wonder_weapons_roll_and_pack_independently() {
+fn dead_air_custom_weapons_roll_and_pack_independently() {
     use crate::{
         equipment::{GrenadeInventory, TacticalInventory},
         life::PlayerLethalPolicy,
         test_support,
-        weapons::dead_air::{RELAY, SIREN, UNDERTOW},
+        weapons::dead_air::{CORONA, CUTLASS, HARPOON, MORSE, RELAY, RIPTIDE, SIREN, UNDERTOW},
     };
     use bevy::ecs::system::RunSystemOnce;
 
@@ -1465,6 +1477,11 @@ fn dead_air_wonder_weapons_roll_and_pack_independently() {
         (RELAY, SIREN, "Nine Lives"),
         (SIREN, RELAY, "Last Broadcast"),
         (UNDERTOW, RELAY, "Maelstrom"),
+        (RIPTIDE, CUTLASS, "Whitewater"),
+        (CUTLASS, RIPTIDE, "Broadside"),
+        (MORSE, HARPOON, "Mayday"),
+        (HARPOON, MORSE, "Leviathan"),
+        (CORONA, UNDERTOW, "Solar Flare"),
     ] {
         let mut world = World::new();
         let mut inventory = WeaponInventory::default();

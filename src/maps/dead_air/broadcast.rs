@@ -12,7 +12,7 @@ use crate::{
     gameplay::{GameStep, Session, SessionEntity, Zombie},
     hud::native::{NativeText, SafeAnchor, rect},
     life::{LifeState, Vitality},
-    maps::{Activated, UseMap, UseSite, sound},
+    maps::{Activated, Power, UseMap, UseSite, sound},
     player::Player,
     rounds::Gait,
     session::SessionSetup,
@@ -46,6 +46,10 @@ pub(super) enum Signal {
 
 #[derive(Component)]
 struct Console;
+
+pub(super) fn install_set(app: &mut App) {
+    app.add_systems(Startup, models::build);
+}
 
 pub(super) fn install(app: &mut App) {
     jammer::install(app);
@@ -112,6 +116,7 @@ fn rush(
 fn harvest(
     mut commands: Commands,
     mut signal: ResMut<Signal>,
+    power: Res<Power>,
     mut session: ResMut<Session>,
     mut deaths: MessageReader<EnemyDeath>,
     zombies: Query<&Transform, With<Zombie>>,
@@ -142,14 +147,7 @@ fn harvest(
                 } else {
                     sound(&mut commands, "zmb_squest_elec_switch", tip);
                 }
-                if charges == [CHARGE; 3] {
-                    *signal = Signal::Ready;
-                    if let Ok(mut site) = console.single_mut() {
-                        site.prompt("go live and summon the horde", 0.65);
-                    }
-                } else {
-                    *signal = Signal::Tuning(charges);
-                }
+                *signal = Signal::Tuning(charges);
             }
             Signal::Live(n)
                 if CONSOLE.xz().distance_squared(position.xz()) <= TOWER_RADIUS * TOWER_RADIUS =>
@@ -171,6 +169,20 @@ fn harvest(
             }
             Signal::Shield(n) if n < CHARGE => *signal = Signal::Shield(n + 1),
             _ => {}
+        }
+    }
+    // Ring kills count while the dishes are dark. The last lock can come
+    // after the last kill, so arm the console even on a tick without deaths.
+    if power.on
+        && (power.is_changed() || signal.is_changed())
+        && let Signal::Tuning(charges) = *signal
+        && let Ok(mut site) = console.single_mut()
+    {
+        if charges == [CHARGE; 3] {
+            *signal = Signal::Ready;
+            site.prompt("go live and summon the horde", 0.65);
+        } else if power.is_changed() {
+            site.hint("Charge all three relays first");
         }
     }
 }
@@ -214,7 +226,7 @@ fn shield(
 
 fn setup(mut commands: Commands, mut signal: ResMut<Signal>) {
     *signal = Signal::Tuning([0; 3]);
-    let mut site = UseSite::new("Charge all three relays first");
+    let mut site = UseSite::new("Link all three dishes first");
     site.hint = true;
     commands.spawn((
         SessionEntity,
@@ -232,21 +244,21 @@ pub(crate) fn hud(parent: &mut ChildSpawnerCommands) {
     parent
         .spawn((
             SafeAnchor::left(24.),
-            rect(24., 24., 270., 56.),
-            BackgroundColor(Color::srgba(0.01, 0.04, 0.06, 0.68)),
+            rect(24., 12., 221., 42.),
+            BackgroundColor(Color::srgba(0.01, 0.04, 0.06, 0.50)),
             Pickable::IGNORE,
         ))
         .with_children(|panel| {
             panel.spawn((
                 Frequency,
-                NativeText::new("", 20.),
-                rect(14., 6., 252., 44.),
+                NativeText::new("", 16.),
+                rect(10., 3., 210., 36.),
                 Pickable::IGNORE,
             ));
             panel.spawn((
                 Meter,
                 BackgroundColor(Color::NONE),
-                rect(0., 0., 4., 56.),
+                rect(0., 0., 3., 42.),
                 Pickable::IGNORE,
             ));
         });
@@ -257,6 +269,7 @@ struct Meter;
 
 fn readout(
     signal: Res<Signal>,
+    carrier: Option<Res<super::carrier::Carrier>>,
     mut labels: Query<&mut NativeText, With<Frequency>>,
     mut meters: Query<&mut BackgroundColor, With<Meter>>,
 ) {
@@ -264,34 +277,39 @@ fn readout(
     let Ok(mut text) = labels.single_mut() else {
         return;
     };
-    if !signal.is_changed() && !text.is_added() {
+    if !signal.is_changed() && !text.is_added() && !carrier.as_ref().is_some_and(|c| c.is_changed())
+    {
         return;
     }
     let amber = Color::srgb_u8(255, 177, 68);
     let cyan = Color::srgb_u8(60, 255, 211);
-    let (label, color) = match *signal {
-        Signal::Tuning([w, n, e]) => (
-            format!(
-                "TURBINE {w}/{CHARGE}   UPLINK {n}/{CHARGE}   SONAR {e}/{CHARGE}\nKill zombies in the amber rings"
+    let (label, color) = if let Some(objective) = carrier.and_then(|c| c.objective()) {
+        (objective, amber)
+    } else {
+        match *signal {
+            Signal::Tuning([w, n, e]) => (
+                format!(
+                    "WEST {w}/{CHARGE}    N {n}/{CHARGE}    EAST {e}/{CHARGE}\nKill in amber rings"
+                ),
+                amber,
             ),
-            amber,
-        ),
-        Signal::Ready => (
-            "SIGNAL LOCKED   /   3 OF 3\nUse the console at the central tower".into(),
-            amber,
-        ),
-        Signal::Live(n) => (
-            format!("ON AIR   /   {n} OF {DEFENSE}\nKill zombies in the red tower ring"),
-            Color::srgb_u8(255, 66, 54),
-        ),
-        Signal::Shield(CHARGE) => (
-            "ARC SHIELD   /   READY\nStuns zombies as they close in".into(),
-            cyan,
-        ),
-        Signal::Shield(n) => (
-            format!("ARC SHIELD   /   {n} OF {CHARGE}\nKill zombies to recharge"),
-            cyan,
-        ),
+            Signal::Ready => (
+                "SIGNAL LOCKED   /   3 OF 3\nUse the tower console".into(),
+                amber,
+            ),
+            Signal::Live(n) => (
+                format!("ON AIR   /   {n} OF {DEFENSE}\nKill zombies in the red tower ring"),
+                Color::srgb_u8(255, 66, 54),
+            ),
+            Signal::Shield(CHARGE) => (
+                "ARC SHIELD   /   READY\nStuns zombies as they close in".into(),
+                cyan,
+            ),
+            Signal::Shield(n) => (
+                format!("ARC SHIELD   /   {n} OF {CHARGE}\nKill zombies to recharge"),
+                cyan,
+            ),
+        }
     };
     text.value = label;
     if let Ok(mut meter) = meters.single_mut() {
@@ -307,7 +325,7 @@ pub(crate) fn scoreboard(parent: &mut ChildSpawnerCommands) {
         (
             "01   /   TUNE IN",
             format!(
-                "Kill {CHARGE} zombies per ring\nat Turbine, Uplink and\nSonar to tune the signal."
+                "Link dishes west to east.\nKill {CHARGE} zombies per ring\nto tune the signal."
             ),
             Color::srgb_u8(255, 177, 68),
         ),
@@ -412,15 +430,53 @@ mod tests {
         app.update();
     }
 
-    #[test]
-    fn only_ring_kills_tune_relays_and_the_broadcast_reward_recharges_anywhere() {
+    fn broadcast(powered: bool) -> App {
         let mut app = App::new();
         app.init_resource::<Session>()
+            .insert_resource(Power {
+                on: powered,
+                ..default()
+            })
             .insert_resource(Signal::Tuning([0; 3]))
             .add_message::<EnemyDeath>()
             .add_message::<Activated>()
             .add_systems(Startup, setup)
             .add_systems(Update, (transmit, shield, harvest, rush).chain());
+        app
+    }
+
+    #[test]
+    fn precharged_rings_wait_for_power_and_arm_without_another_kill() {
+        let mut app = broadcast(false);
+        for relay in RELAYS {
+            kills(&mut app, relay, CHARGE);
+        }
+        let world = app.world_mut();
+        let console = world
+            .query_filtered::<Entity, With<Console>>()
+            .single(world)
+            .unwrap();
+        let site = world.get::<UseSite>(console).unwrap();
+        assert!(site.hint && site.prompt.contains("dishes"));
+        let pending = world.resource::<Session>().pending;
+        world.write_message(Activated(console));
+        app.update();
+        assert_eq!(
+            *app.world().resource::<Signal>(),
+            Signal::Tuning([CHARGE; 3])
+        );
+        app.world_mut().resource_mut::<Power>().on = true;
+        app.update();
+        let world = app.world();
+        assert_eq!(*world.resource::<Signal>(), Signal::Ready);
+        assert_eq!(world.resource::<Session>().pending, pending);
+        let site = world.get::<UseSite>(console).unwrap();
+        assert!(site.enabled && !site.hint && site.prompt.contains("go live"));
+    }
+
+    #[test]
+    fn only_ring_kills_tune_relays_and_the_broadcast_reward_recharges_anywhere() {
+        let mut app = broadcast(true);
         kills(
             &mut app,
             relay_ring(RELAYS[0]) + Vec3::Z * (RADIUS + 0.1),

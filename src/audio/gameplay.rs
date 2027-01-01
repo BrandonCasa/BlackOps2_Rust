@@ -1330,11 +1330,11 @@ fn world(
     }
     if round_started {
         if !state.raid && !score.ghost_round() {
-            emit(
-                &mut commands,
-                "mus_zombie_round_start",
-                SoundSource::World(position),
-            );
+            let cue = (session.round == 1)
+                .then(|| game.audio.bindings.get("round.opening"))
+                .flatten()
+                .map_or("mus_zombie_round_start", String::as_str);
+            emit(&mut commands, cue, SoundSource::World(position));
         }
         state.round = session.round;
     }

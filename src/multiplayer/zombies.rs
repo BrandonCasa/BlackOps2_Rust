@@ -4,6 +4,7 @@ mod display;
 mod encounters;
 mod ordnance;
 mod replication;
+mod salvage;
 mod survivors;
 #[cfg(test)]
 mod tests;
@@ -77,7 +78,15 @@ impl Survivor {
             PlayerLethalPolicy::DownWithEligibleTeammate,
         )
         .expect("Invalid player health");
-        let position = Vec3::from_array(game.spawn) + Vec3::Y * (profile.standing_height * 0.5);
+        let spawn = match game.map {
+            MapId::DeadAir => game
+                .spawn_points
+                .get(self.id as usize)
+                .copied()
+                .unwrap_or(game.spawn),
+            _ => game.spawn,
+        };
+        let position = Vec3::from_array(spawn) + Vec3::Y * (profile.standing_height * 0.5);
         (
             self,
             Input(Control::looking(game.yaw, 0.)),
@@ -135,6 +144,7 @@ pub(super) struct Survival {
     serial: u32,
     ordnance: ordnance::Ordnance,
     workbench: ordnance::Workbench,
+    salvage: Option<salvage::Team>,
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -147,18 +157,17 @@ enum SurvivalStep {
 
 pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Result<(), String> {
     let map = MapId::parse(&config.map).ok_or("Unknown Zombies map")?;
-    if map == MapId::DeadAir {
-        return Err("Dead Air is solo only".into());
-    }
     let root = map.root(&config.asset_root);
-    if !root.join("collision-bevy.glb").is_file() {
+    if map != MapId::DeadAir && !root.join("collision-bevy.glb").is_file() {
         return Err(format!(
             "Export {} before starting a match. Missing collision-bevy.glb",
             map.title()
         ));
     }
     let client = app.world().contains_resource::<Client>();
-    let game = if headless {
+    let game = if map == MapId::DeadAir {
+        GameDefinition::load_dead_air(&root)
+    } else if headless {
         GameDefinition::load_headless_survival(&root, !client)
     } else {
         GameDefinition::try_load_from_root(&root)
@@ -180,7 +189,12 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
     if headless {
         app.insert_resource(LevelReady);
     } else {
-        super::scene::survival(app, &root, &game);
+        super::scene::survival(app, &root, &game)?;
+        if map == MapId::DeadAir {
+            crate::maps::dead_air::install_coop(app);
+            crate::weapons::dead_air::install_models(app);
+            salvage::install(app);
+        }
         display::install(app);
     }
     app.insert_resource(LaunchOptions { asset_root: root })
@@ -210,6 +224,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
                 encounters::rounds,
                 survivors::movement,
                 survivors::interact,
+                salvage::tick.run_if(|game: Res<GameDefinition>| game.map == MapId::DeadAir),
                 survivors::shoot,
                 ordnance::advance,
                 crate::navigation::refresh,

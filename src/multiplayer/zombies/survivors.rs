@@ -119,6 +119,7 @@ pub(super) fn movement(
 }
 
 enum Purchase {
+    Pack,
     Door {
         connection: ContentId,
         price: u32,
@@ -141,8 +142,18 @@ pub(super) struct PurchaseSites(Vec<Site>);
 
 impl FromWorld for PurchaseSites {
     fn from_world(world: &mut World) -> Self {
-        let content = &world.resource::<GameDefinition>().content;
+        let game = world.resource::<GameDefinition>();
+        let content = &game.content;
         let mut sites = Vec::new();
+        if game.map == crate::maps::MapId::DeadAir
+            && let Some(layout) = &game.stations
+        {
+            sites.push(Site {
+                point: Vec3::from_array(layout.pack.position) + Vec3::Y,
+                reach_squared: 2.1_f32.powi(2),
+                purchase: Purchase::Pack,
+            });
+        }
         for site in &content.interactions {
             let purchase = match &site.action {
                 InteractionAction::Door { connection, price } => Purchase::Door {
@@ -256,6 +267,28 @@ pub(super) fn interact(
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, action)) = closest else { continue };
         match action {
+            Purchase::Pack => {
+                // Replace the active slot atomically on the host. A shared
+                // tray could otherwise hand a deposit to a different player.
+                let Some(upgrade) = survivor
+                    .inventory
+                    .definition(&content.weapons)
+                    .and_then(|gun| gun.upgraded.as_ref())
+                    .and_then(|id| content.weapon(id))
+                    .filter(|gun| gun.mechanics.delivery == WeaponDelivery::Hitscan)
+                else {
+                    survivor.prompt.push_str("No upgrade available");
+                    continue;
+                };
+                write!(survivor.prompt, "Pack-a-Punch  {}  [5000]", upgrade.name).unwrap();
+                let slot = survivor.inventory.active_slot();
+                if pressed
+                    && survivor.points >= 5000
+                    && survivor.inventory.replace(slot, upgrade).is_ok()
+                {
+                    survivor.points -= 5000;
+                }
+            }
             Purchase::Gun {
                 index,
                 price,
@@ -389,6 +422,7 @@ pub(super) fn shoot(
                 let limit = solid.map_or(range, |hit| hit.distance);
                 let target = ordnance::nearest(&enemies, origin, direction, limit);
                 let end = origin + *direction * target.map_or(limit, |(_, _, hit)| hit.distance);
+                let mut secondary = Vec::new();
                 if source.is_none()
                     && let Some(gun) = weapon
                 {
@@ -408,34 +442,57 @@ pub(super) fn shoot(
                             .ordnance
                             .impact(&shot, None, end, hit.normal, material);
                     }
+                    if target.is_some() || solid.is_some() {
+                        secondary = survival.ordnance.discharge(
+                            &shot,
+                            gun,
+                            origin,
+                            end,
+                            target.map(|(entity, ..)| entity),
+                            &spatial,
+                            &enemies,
+                        );
+                    }
                     source = Some(shot);
                 }
-                let Some((entity, walker_id, hit)) = target else {
-                    continue;
-                };
-                let amount = weapon.map_or(game.tuning.melee_damage, |gun| {
-                    weapons::damage_at(gun, hit.distance, hit.region)
+                let direct = target.map(|(entity, walker, hit)| ordnance::Hit {
+                    entity,
+                    walker,
+                    point: end,
+                    region: hit.region,
+                    amount: weapon.map_or(game.tuning.melee_damage, |gun| {
+                        weapons::damage_at(gun, hit.distance, hit.region)
+                    }),
                 });
-                let Ok(damage) = ResolvedDamage::new(amount) else {
-                    continue;
-                };
-                let Ok((_, _, _, _, mut life)) = enemies.get_mut(entity) else {
-                    continue;
-                };
-                let points = match life.apply(damage) {
-                    Ok(DamageOutcome::ActorDied { .. }) => {
-                        if let Some(shot) = &source {
-                            survival.ordnance.kill(shot, walker_id, end, 0);
+                // Resolve the bullet first to preserve headshot credit. A
+                // lethal direct hit cannot award a second kill for the splash.
+                for hit in direct.into_iter().chain(secondary) {
+                    let Ok(damage) = ResolvedDamage::new(hit.amount) else {
+                        continue;
+                    };
+                    let Ok((_, _, pose, _, mut life)) = enemies.get_mut(hit.entity) else {
+                        continue;
+                    };
+                    let points = match life.apply(damage) {
+                        Ok(DamageOutcome::ActorDied { .. }) => {
+                            if let Some(shot) = &source {
+                                survival.ordnance.kill(shot, hit.walker, hit.point, 0);
+                            }
+                            commands.entity(hit.entity).despawn();
+                            survival.remaining = survival.remaining.saturating_sub(1);
+                            survivor.kills = survivor.kills.saturating_add(1);
+                            let round = survival.round;
+                            let bounty = survival
+                                .salvage
+                                .as_mut()
+                                .map_or(0, |team| team.kill(round, hit.region, pose.translation));
+                            game.tuning.zombie_kill_points(hit.region, weapon.is_none()) + bounty
                         }
-                        commands.entity(entity).despawn();
-                        survival.remaining = survival.remaining.saturating_sub(1);
-                        survivor.kills = survivor.kills.saturating_add(1);
-                        game.tuning.zombie_kill_points(hit.region, weapon.is_none())
-                    }
-                    Ok(DamageOutcome::Hurt { .. }) => game.tuning.combat_points[0],
-                    _ => 0,
-                };
-                survivor.points = survivor.points.saturating_add(points);
+                        Ok(DamageOutcome::Hurt { .. }) => game.tuning.combat_points[0],
+                        _ => 0,
+                    };
+                    survivor.points = survivor.points.saturating_add(points);
+                }
             }
         }
     }

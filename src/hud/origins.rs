@@ -148,6 +148,8 @@ fn setup(
         .with_children(|parent| {
             if game.map == MapId::DeadAir {
                 crate::maps::dead_air::broadcast::hud(parent);
+                crate::maps::dead_air::fabrication::hud(parent);
+                crate::maps::dead_air::salvage::hud(parent);
             }
             parent.spawn((RoundMarks, SafeAnchor::left(0.), rect(0., 624., 192., 96.)));
             if game.map == MapId::Buried {
@@ -474,7 +476,9 @@ fn update(
             }
             Field::Points => session.points.to_string(),
             Field::Character => {
-                let names = if game.map.assets() == MapId::Origins {
+                let names = if game.map == MapId::DeadAir {
+                    crate::maps::dead_air::cast::NAMES
+                } else if game.map.assets() == MapId::Origins {
                     ["Dempsey", "Nikolai", "Richtofen", "Takeo"]
                 } else {
                     ["Russman", "Stuhlinger", "Misty", "Marlton"]

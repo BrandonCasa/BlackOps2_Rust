@@ -94,6 +94,9 @@ fn setup(
             Pickable::IGNORE,
         ))
         .with_children(|canvas| {
+            if game.map == MapId::DeadAir {
+                crate::maps::dead_air::salvage::hud(canvas);
+            }
             let marks = if game.map == MapId::Origins {
                 "chalkmarks_hellcatraz"
             } else {
@@ -384,7 +387,12 @@ fn refresh(
             }
             Field::Name(slot) => {
                 if let Some((s, _)) = seats[slot] {
-                    text.extend(s.name.chars().take(19));
+                    if game.map == crate::maps::MapId::DeadAir {
+                        let role = crate::maps::dead_air::cast::name(slot);
+                        let first = role.trim_start_matches("Dr. ").split_once(' ').unwrap().0;
+                        let _ = write!(text, "{first} / ");
+                    }
+                    text.extend(s.name.chars().take(19_usize.saturating_sub(text.len())));
                 }
             }
             Field::Points(slot) => {

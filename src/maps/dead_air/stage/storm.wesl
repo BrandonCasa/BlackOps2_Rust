@@ -1,6 +1,7 @@
 import package::rendering::native_gbuffer::material_roughness;
 import bevy_pbr::render::{
     forward_io::VertexOutput,
+    mesh_functions::get_world_from_local,
     mesh_view_bindings::{globals, view},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::apply_pbr_lighting,
@@ -8,6 +9,8 @@ import bevy_pbr::render::{
 
 // x selects standby, on air or shield. y is the virtual clock at transition.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> broadcast: vec2<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var finishes: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var finishes_sampler: sampler;
 
 struct Pixel {
     @location(0) color: vec4<f32>,
@@ -168,7 +171,8 @@ fn contact(p: vec2<f32>) -> f32 {
     let stations = clearance(q - vec2<f32>(11., 9.), vec2<f32>(3., 2.5));
     let boxes = vec2<f32>(1.5, 1.);
     let cargo = min(clearance(q - vec2<f32>(18., 0.), boxes), clearance(q - vec2<f32>(6., 15.), boxes));
-    return 1. - 0.84 * exp(-1.72 * min(min(mast, stations), cargo));
+    let bench = clearance(vec2<f32>(q.x - 15., p.y + 19.53), vec2<f32>(0.98, 0.365));
+    return 1. - 0.84 * exp(-min(5.1 * bench, 1.72 * min(min(mast, stations), cargo)));
 }
 
 // The native bloom and film passes decode four times the squared UNORM
@@ -195,6 +199,67 @@ fn deck_lights(p: vec3<f32>, r: vec3<f32>, rough: f32) -> vec3<f32> {
     return signs * (0.44 / (0.48 + blur)) * smoothstep(0.04, 0.22, r.y);
 }
 
+// Surface gradients live in object space, in metres. Explicit derivatives
+// keep the texture footprint continuous as the active projection changes.
+struct Coating {
+    weather: vec4<f32>, // oxidation, rain tracks, moisture, mineral deposits
+    wear: vec2<f32>,    // worn through, cavity occlusion
+    grain: vec2<f32>,   // roughness and value
+    slope: vec3<f32>,
+}
+
+fn plane(
+    uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
+    u: vec3<f32>, v: vec3<f32>, layer: i32, scale: f32,
+    wear_depth: f32, grain_depth: f32, weight: f32,
+) -> Coating {
+    var c: Coating;
+    if weight > 0. {
+        let sky = textureSampleGrad(finishes, finishes_sampler, uv * 0.239, 0, dx * 0.239, dy * 0.239);
+        let offset = 0.024 * sky.rb;
+        let damage = textureSampleGrad(finishes, finishes_sampler, uv * 1.73 + offset, 1, dx * 1.73, dy * 1.73);
+        let micro = textureSampleGrad(finishes, finishes_sampler, uv * scale, layer, dx * scale, dy * scale);
+        let slope = (damage.rg * 2. - 1.) * wear_depth + (micro.rg * 2. - 1.) * grain_depth;
+        c.weather = weight * sky;
+        c.wear = weight * damage.ba;
+        c.grain = weight * micro.ba;
+        c.slope = weight * (slope.x * u + slope.y * v);
+    }
+    return c;
+}
+
+fn coating(
+    point: vec3<f32>, n: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>,
+    layer: i32, scale: f32, wear_depth: f32, grain_depth: f32,
+) -> Coating {
+    let x = vec3<f32>(1., 0., 0.);
+    let y = vec3<f32>(0., 1., 0.);
+    let z = vec3<f32>(0., 0., 1.);
+    // One projection on flat panels. Blend over radiused edges and tubing.
+    let a = max(abs(n) - vec3<f32>(0.24), vec3<f32>(0.));
+    let weights = a * a / max(0.001, dot(a, a));
+    let side = plane(point.zy, dx.zy, dy.zy, z, y, layer, scale, wear_depth, grain_depth, weights.x);
+    let top = plane(point.xz, dx.xz, dy.xz, x, z, layer, scale, wear_depth, grain_depth, weights.y);
+    let face = plane(point.xy, dx.xy, dy.xy, x, y, layer, scale, wear_depth, grain_depth, weights.z);
+    var c: Coating;
+    c.weather = side.weather + top.weather + face.weather;
+    c.wear = side.wear + top.wear + face.wear;
+    c.grain = side.grain + top.grain + face.grain;
+    c.slope = side.slope + top.slope + face.slope;
+    return c;
+}
+
+// Linear radiance is box-filtered before the square-root encoding in the
+// bake. Pick a cone from the specular lobe and keep the poles inside it.
+fn reflection_probe(r: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let mip = clamp(log2(142. * roughness * roughness), 0., 7.);
+    let border = exp2(ceil(mip)) / 1024.;
+    let u = 0.5 + atan2(r.x, r.z + 0.000001) * 0.15915494;
+    let v = clamp(0.5 + asin(clamp(r.y, -1., 1.)) * 0.31830989, border, 1. - border);
+    let radiance = textureSampleLevel(finishes, finishes_sampler, vec2<f32>(u, v), 7, mip).rgb;
+    return 4. * radiance * radiance;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
     let t = globals.time;
@@ -213,116 +278,178 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
         var shelter = 0.;
         var wetness = 0.;
         @if(VERTEX_COLORS) {
-            // Model::add packs the finish in alpha so every part of a rig
-            // can keep sharing its material, including bulbs and lettering.
+            // Model::add packs the finish in alpha. Keep the sampled base colour
+            // intact so transfers, plate text and coloured lamps retain their ink.
             let finish = round(in.color.a * 8.);
+            let cloth = finish == 2.;
+            let steel = finish == 3.;
+            let timber = finish == 4.;
+            let ceramic = finish == 5.;
+            let rubber = ceramic && max(in.color.r, max(in.color.g, in.color.b)) < 0.026;
+            let metalwork = finish == 6.;
+            let fine = steel || ceramic || finish == 1.;
             let q = abs(p.xz);
             let floor_y = -sign(p.x) * 2.4 * clamp((q.x - 24.) / 6., 0., 1.);
             let level = p.y - floor_y;
             let inside = min(8.25 - abs(q.x - 41.25), 10.5 - q.y);
             shelter = smoothstep(-0.14, 1.35, inside) * (1. - smoothstep(5.95, 6.18, level));
-            let floor_face = level <= 0.04 && level >= -0.012 && s.N.y > 0.91;
+            let floor_face = !fine && level <= 0.04 && level >= -0.012 && s.N.y > 0.91;
             if floor_face {
                 occlusion = contact(p.xz);
+            } else if level >= 0. && level < 0.4 {
+                occlusion = 0.56 + 0.44 * smoothstep(0., 0.39, level);
             }
 
-            // Inverse surface Jacobian converts screen gradients to metres.
-            // This works on the merged primitives without tangent attributes.
+            // Remove the model's scale, including the millimetre conversion
+            // on weapons. No camera-relative motion enters the grain field.
+            let model = get_world_from_local(in.instance_index);
+            let axes = mat3x3<f32>(normalize(model[0].xyz), normalize(model[1].xyz), normalize(model[2].xyz));
+            let point = (p - model[3].xyz) * axes;
+            let n = s.N * axes;
             let dx = dpdx(p);
             let dy = dpdy(p);
-            let r1 = cross(dy, s.N);
-            let r2 = cross(s.N, dx);
-            let det = dot(dx, r1);
-            let inverse_det = sign(det) / max(1e-10, abs(det));
             let footprint = max(length(dx), length(dy));
-            let fine = 1. - smoothstep(0.0015, 0.007, footprint);
-            let detail = 1. - smoothstep(0.007, 0.035, footprint);
-            var bevel = 0.;
+            var layer = 2;
+            var scale = 8.75;
+            var wear_depth = 0.87;
+            var grain_depth = 0.62;
+            if steel || metalwork {
+                layer = 3;
+                scale = select(4.71, 10.62, steel);
+                wear_depth = select(0.63, 0.28, steel);
+                grain_depth = select(0.83, 0.69, steel);
+            } else if cloth {
+                layer = 4;
+                scale = 10.4;
+                wear_depth = 0.38;
+                grain_depth = 0.74;
+            } else if timber {
+                layer = 5;
+                scale = 1.82;
+                wear_depth = 0.7;
+                grain_depth = 0.91;
+            } else if ceramic {
+                scale = select(6.3, 13.7, rubber);
+                wear_depth = select(0.19, 0.48, rubber);
+                grain_depth = select(0.25, 1.19, rubber);
+            }
+            let c = coating(point, n, dx * axes, dy * axes, layer, scale, wear_depth, grain_depth);
+
+            // UV derivatives locate the edge in metres even on an elongated
+            // panel. Limit the radius to a fraction of the panel and suppress
+            // it at subpixel widths. This also avoids painting a seam down
+            // every cylindrical UV unwrap or across a narrow letter.
+            var edge = 0.;
+            var roll = vec3<f32>(0.);
             @if(VERTEX_UVS_A) {
-                let u = dpdx(in.uv.x) * r1 + dpdy(in.uv.x) * r2;
-                let v = dpdx(in.uv.y) * r1 + dpdy(in.uv.y) * r2;
-                let scale = vec2<f32>(length(u), length(v)) * abs(inverse_det);
-                let rim = min(in.uv, 1. - in.uv) / max(scale, vec2<f32>(0.001));
-                bevel = (1. - smoothstep(0., 0.009, min(rim.x, rim.y))) * detail;
+                let r1 = cross(dy, s.N);
+                let r2 = cross(s.N, dx);
+                let det = dot(dx, r1);
+                let inv_det = sign(det) / max(1e-12, abs(det));
+                let u = (dpdx(in.uv.x) * r1 + dpdy(in.uv.x) * r2) * inv_det;
+                let v = (dpdx(in.uv.y) * r1 + dpdy(in.uv.y) * r2) * inv_det;
+                let freq = max(vec2<f32>(length(u), length(v)), vec2<f32>(0.001));
+                let rim = min(in.uv, 1. - in.uv);
+                let width = min(select(0.0039, 0.00062, fine), 0.092 / max(freq.x, freq.y));
+                let fade = 1. - smoothstep(width * 0.74, width * 3.4, footprint);
+                let mask = (1. - smoothstep(vec2<f32>(0.), freq * width, abs(rim))) * fade;
+                let dir = mask * sign(0.5 - in.uv) / freq;
+                edge = max(mask.x, mask.y);
+                roll = (u * dir.x + v * dir.y) * select(0.34, 0.22, fine);
             }
 
-            // One shared height field drives the normal, paint wear, metal
-            // exposure and roughness. Fade each octave at its pixel footprint.
-            let side = select(p.x, p.z, abs(s.N.x) > abs(s.N.z));
-            let uv = select(vec2<f32>(side, p.y), p.xz, abs(s.N.y) > 0.65);
-            let wash = noise(uv * 0.67 + 19.3);
-            let blotch = noise(uv * 3.4 + wash * 1.6 + 0.48 * noise(uv * 13.));
-            let grit = (noise(uv * 43.) - 0.5) * detail;
-            let pores = (noise(uv * 185.) - 0.5) * fine;
-            let patina = wash * 0.34 + blotch * 0.66 + grit * 0.28 + pores * 0.16;
+            let up = max(0., s.N.y);
+            let tracks = (c.weather.g - 0.235) * (1. - abs(s.N.y));
+            let mineral = c.weather.a - 0.25;
+            let age = c.weather.r - 0.5;
+            let gouge = smoothstep(0.49, 0.95, c.wear.x) * (1. - c.wear.y);
+            let burnish = edge * smoothstep(0.12, 0.65, c.wear.x + 0.14 * c.grain.x);
+            let polish = c.grain.x - 0.5;
+            var cavity = mix(1., c.wear.y, wear_depth);
+            var slope = axes * c.slope;
             var paint = s.material.base_color.rgb;
-            var relief = -0.003 * bevel + 0.0015 * grit + 0.0007 * pores;
-            var rough = 0.53;
+            var rough = 0.49;
             var metal = 0.;
-            if finish == 0. {
-                let flicker = 1. - shelter * 0.48 * smoothstep(0.84, 0.97, noise(vec2<f32>(floor(t * 13.), floor(p.x * 0.2))));
-                s.material.emissive += vec4<f32>(1.4 * flicker * in.color.rgb, 0.);
-                paint *= 0.28;
-                relief = 0.;
-                rough = 0.23;
-            } else if finish == 2. {
-                // Velvet nap and woven pile on the seats, curtains and runner.
-                let nap = noise(uv * vec2<f32>(51., 12.)) - 0.5;
-                paint *= 0.74 + 0.44 * patina + detail * 0.22 * nap;
-                rough = 0.91;
-                relief += detail * 0.002 * nap;
-            } else if finish == 4. {
-                let grain = noise(vec2<f32>(uv.x * 74. + 2.8 * blotch, uv.y * 3.)) - 0.5;
-                paint *= 0.67 + 0.55 * patina + 0.62 * grain * detail;
-                rough = 0.68;
-                relief += 0.002 * grain * detail;
-                wetness = 0.6 * wash * (1. - shelter);
+            if finish <= 1. {
+                let flicker = 1. - shelter * 0.36 * smoothstep(0.84, 0.97, noise(vec2<f32>(floor(t * 13.), floor(p.x * 0.2))));
+                let pulse = 0.82 + 0.092 * sin(4.5 * t - 37. * point.x);
+                let energy = select(0.93 * flicker, pulse, finish == 1.);
+                // Frosted lenses fall off near their rims instead of clipping
+                // to a constant, saturated stripe across the entire radius.
+                let facing = saturate(dot(s.V, s.N));
+                s.material.emissive += vec4<f32>(paint * energy * (0.56 + 0.43 * facing + 0.18 * polish), 0.);
+                paint *= 0.19;
+                slope *= 0.13;
+                rough = 0.27;
+            } else if cloth {
+                cavity *= 0.71 + 0.39 * c.grain.y;
+                paint *= 0.58 + 0.64 * c.grain.y - 0.31 * age - 0.2 * tracks;
+                rough = 0.87 + 0.13 * polish;
+                roll *= 0.18;
+            } else if timber {
+                paint *= (0.29 + 1.12 * c.grain.y) * (1. - 0.36 * age - 0.23 * tracks);
+                paint = mix(paint, vec3<f32>(0.212, 0.132, 0.076), 0.31 * gouge + 0.14 * burnish);
+                rough = 0.62 - 0.42 * polish + 0.22 * age;
+                wetness = 0.65 * c.weather.b * (1. - shelter);
+                cavity *= 0.75 + 0.35 * c.grain.y;
+            } else if ceramic {
+                // Dark moulded grips use the same selector as porcelain.
+                // Decide from vertex tint, never black texels on a nameplate.
+                paint *= 0.86 + 0.15 * c.grain.y - 0.08 * age - 0.04 * tracks;
+                rough = select(0.31, 0.71, rubber) + 0.2 * polish - 0.077 * burnish;
+                cavity *= min(1., c.grain.y + 0.11);
+            } else if steel {
+                paint = mix(paint, sqrt(paint), 0.29) * (0.65 + 0.47 * c.grain.y - 0.16 * age);
+                paint = mix(paint, vec3<f32>(0.49, 0.52, 0.56), 0.19 * burnish + 0.17 * gouge);
+                rough = 0.325 + 0.3 * polish + 0.085 * age - 0.08 * burnish;
+                metal = 0.92;
             } else {
-                let bare = finish == 6.;
-                let tread = finish == 7. && floor_face;
-                let runoff = noise(uv * vec2<f32>(28., 1.75) + 0.42 * wash);
-                let streak = (runoff - 0.5) * detail * (1. - abs(s.N.y));
-                let wear = patina - 0.32 * bevel + 0.41 * streak + 0.065 * detail;
-                let chip = 1. - smoothstep(0.19, 0.285, wear);
-                let rust = (1. - smoothstep(0.16, 0.315, wear + 0.18 * grit)) * (1. - 0.8 * shelter);
-                paint *= 0.76 + 0.45 * patina + 0.28 * streak;
-                if bare {
-                    // Aged metal keeps coloured specular even on dark iron.
-                    paint = mix(paint, sqrt(paint), 0.44);
-                    metal = 0.87;
-                    rough = 0.37;
+                // Iron oxide and copper carbonate form first in chipped
+                // areas and water tracks. Keep steel under fresh wear bright.
+                let copper = metalwork && paint.r > 1.95 * paint.g && paint.r > 0.073;
+                let erosion = saturate(c.wear.x + 0.26 * age + 0.17 * tracks);
+                let chip = saturate(0.69 * gouge + 0.68 * burnish + 0.73 * smoothstep(0.73, 0.94, erosion));
+                let stain = smoothstep(0.49, 0.89, erosion) * (1. - 0.65 * shelter);
+                let oxide = select(vec3<f32>(0.145, 0.056, 0.027), vec3<f32>(0.046, 0.161, 0.129), copper);
+                let corrosion = stain * (0.14 + 0.72 * smoothstep(0.56, 0.89, erosion)) * (1. - 0.61 * burnish);
+                if metalwork {
+                    paint = mix(paint, sqrt(paint), 0.41) * (0.68 + 0.45 * c.grain.y);
+                    paint *= 1. + 0.27 * burnish + 0.23 * gouge;
+                    metal = 0.89;
+                    rough = 0.405;
                 } else {
-                    paint = mix(paint, vec3<f32>(0.28, 0.30, 0.29), chip);
-                    metal = 0.84 * chip;
-                    relief -= 0.0008 * chip;
+                    paint *= 0.81 + 0.2 * c.grain.y;
+                    paint = mix(paint, vec3<f32>(0.235, 0.242, 0.246), chip * 0.68);
+                    metal = 0.81 * chip;
+                    rough = 0.505 - 0.14 * chip;
                 }
-                paint = mix(paint, vec3<f32>(0.116, 0.041, 0.018) * (0.8 + 0.67 * grit), rust);
-                rough = mix(rough, 0.86, rust) + 0.29 * (patina - 0.5);
-                metal *= 1. - rust;
-                relief += 0.0011 * rust;
-                wetness = (1. - shelter) * smoothstep(0.36, 0.63, wash * 0.6 + 0.4 * patina)
-                    * (0.25 + 0.75 * max(0., s.N.y));
-                if tread {
-                    // Steel plate, recessed bolts and pressed chequers.
-                    let groove = abs(fract(uv / 2.) - 0.5);
-                    let seam = smoothstep(0.491, 0.499, max(groove.x, groove.y))
-                        * (1. - smoothstep(0.016, 0.07, footprint));
-                    let cell = fract(vec2<f32>(uv.x + uv.y, uv.x - uv.y) * 5.) - 0.5;
-                    let bar = min(length(cell * vec2<f32>(2., 7.)), length((abs(cell) - 0.5) * vec2<f32>(7., 2.)));
-                    let lip = (1. - smoothstep(0.39, 0.94, bar)) * detail;
-                    let bolt = length(groove - 0.455);
-                    let stud = (1. - smoothstep(0.009, 0.014, bolt)) * detail;
-                    let recess = (1. - smoothstep(0.014, 0.02, bolt)) * detail;
-                    paint *= (1. - 0.62 * seam) * (1. + 0.14 * lip - 0.67 * recess + 0.94 * stud);
-                    relief += 0.0035 * lip - 0.0055 * seam - 0.004 * recess + 0.007 * stud;
-                    metal = max(metal, 0.25 * lip + 0.67 * stud);
-                    rough -= 0.1 * lip;
+                paint *= 1. - 0.41 * age - 0.26 * tracks + 0.19 * mineral - 0.2 * stain;
+                paint = mix(paint, oxide * (0.88 + 0.43 * polish + 0.28 * mineral), corrosion);
+                rough += 0.31 * polish + 0.14 * age + 0.12 * tracks - 0.036 * burnish;
+                rough = mix(rough, 0.81, corrosion);
+                metal *= 1. - corrosion;
+                let film = c.weather.b - 0.14 * c.wear.x + 0.12 * tracks;
+                wetness = (1. - shelter) * smoothstep(0.36, 0.72, film)
+                    * (0.24 + 0.72 * up) * (1. - 0.66 * corrosion);
+                if finish == 7. && floor_face {
+                    let plate = textureSampleGrad(finishes, finishes_sampler, point.xz * 0.5, 6,
+                        (dx * axes).xz * 0.5, (dy * axes).xz * 0.5);
+                    slope += axes * vec3<f32>(plate.r * 2. - 1., 0., plate.g * 2. - 1.);
+                    paint *= 1. + 0.25 * plate.b;
+                    cavity *= plate.a;
+                    metal = max(metal, 0.43 * plate.b);
+                    rough -= 0.14 * plate.b;
+                    wetness *= 1. - 0.61 * plate.b;
                 }
             }
-            let slope = (dpdx(relief) * r1 + dpdy(relief) * r2) * inverse_det;
-            s.N = normalize(s.N - slope * (1. - 0.78 * wetness) / max(1., length(slope)));
-            s.material.base_color = vec4<f32>(paint * (1. - 0.28 * wetness), 1.);
-            s.material.perceptual_roughness = mix(clamp(rough, 0.25, 0.95), 0.22, wetness);
+            let relief = slope * (1. - 0.69 * wetness) + roll;
+            s.N = normalize(s.N - (relief - s.N * dot(s.N, relief)));
+            let ao = clamp(cavity, 0.32, 1.);
+            s.diffuse_occlusion *= ao;
+            s.specular_occlusion *= ao;
+            occlusion *= 0.49 + 0.51 * ao;
+            s.material.base_color = vec4<f32>(paint * (1. - 0.24 * wetness), 1.);
+            s.material.perceptual_roughness = mix(clamp(rough, 0.22, 0.96), 0.197, wetness);
             s.material.metallic = metal;
         }
         s.material.perceptual_roughness = material_roughness(s.material.perceptual_roughness, s.N);
@@ -337,13 +464,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
         let f0 = mix(vec3<f32>(0.04), albedo, s.material.metallic);
         let fresnel = f0 + (max(vec3<f32>(1. - filtered), f0) - f0)
             * pow(1. - saturate(dot(s.V, s.N)), 5.);
-        let horizon = mix(MIST, vec3<f32>(0.014, 0.029, 0.056), smoothstep(0., 0.54, abs(r.y)));
-        var environment = horizon * (0.3 + 0.7 * smoothstep(-0.28, 0.06, r.y));
+        var environment = reflection_probe(r, filtered);
         if wetness > 0. && s.N.y > 0.7 && abs(p.y) < 0.08 && abs(p.x) < 24. {
             environment += deck_lights(p, r, filtered) * wetness;
         }
         let exposed = 1. - 0.91 * shelter;
-        let reflected = fresnel * environment * exposed * (1. - 0.7 * filtered);
+        let interior = mix(vec3<f32>(1.), select(vec3<f32>(0.54, 0.29, 0.16),
+            vec3<f32>(0.22, 0.47, 0.5), p.x > 0.), shelter);
+        let reflected = fresnel * environment * interior * s.specular_occlusion
+            * (1. - 0.75 * filtered * filtered);
         let lightning = vec3<f32>(0.12, 0.18, 0.28) * flash * albedo
             * (0.56 + 0.44 * s.N.y) * exposed;
         // The vertical red tubes act as one broad emitter near the grille.
@@ -352,8 +481,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
         let tubes = exp(-2.3 * tower - 1.7 * abs(p.y - 1.4));
         let awning = clearance(abs(p.xz) - vec2<f32>(11., 9.), vec2<f32>(2.84, 2.53));
         let strip = exp(-1.9 * awning - 1.27 * abs(p.y - 2.78));
-        let spill = (vec3<f32>(0.55, 0.025, 0.008) * tubes
-            + vec3<f32>(0.48, 0.185, 0.055) * strip) * sqrt(albedo);
+        let spill = (vec3<f32>(0.36, 0.023, 0.008) * tubes
+            + vec3<f32>(0.31, 0.139, 0.046) * strip) * sqrt(albedo);
         let mist = 1. - exp(-0.00019 * dist * dist * exposed);
         let color = mix((lit + reflected + lightning + spill) * occlusion, MIST, mist);
         out.color = encode_scene(color);

@@ -1,12 +1,131 @@
+use super::super::{
+    carrier::{CRANK, Carrier},
+    stage::rig::Model,
+};
 use super::*;
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         OnEnter(GameState::StartingSession),
         build.in_set(SessionSetup::World),
     )
-    .add_systems(Update, illuminate.run_if(in_state(GameState::Playing)));
+    .add_systems(
+        Update,
+        (illuminate, turn_wheels).run_if(in_state(GameState::Playing)),
+    );
+}
+
+const STEEL: u32 = 0xaabfc4 | Model::MACHINED;
+const BRASS: u32 = 0xd1964c | Model::MACHINED;
+const OXIDE: u32 = 0x944527 | Model::METAL;
+const IRON: u32 = 0x203442 | Model::METAL;
+const EBONY: u32 = 0x171c22 | Model::CERAMIC;
+
+fn coil_height(level: u8) -> f32 {
+    0.95 + f32::from(level) * 0.155
+}
+
+// One shared lathed assembly per station. Only the wheel and the live
+// charge indicators need separate transforms or materials.
+fn pedestal() -> Mesh {
+    let mut m = Model::default();
+    let mut drum = |y: f32, radius: f32, height: f32, paint: u32| {
+        m.add(
+            Cylinder::new(radius, height).mesh().resolution(40).build(),
+            Vec3::Y * y,
+            Quat::IDENTITY,
+            paint,
+        );
+    };
+    drum(0.06, 0.358, 0.12, IRON);
+    drum(0.134, 0.354, 0.028, BRASS);
+    drum(0.535, 0.286, 0.79, IRON);
+    drum(0.214, 0.3, 0.044, OXIDE);
+    drum(0.886, 0.31, 0.092, OXIDE);
+    drum(0.952, 0.344, 0.052, IRON);
+    drum(0.991, 0.334, 0.026, BRASS);
+    drum(1.43, 0.158, 0.9, EBONY);
+    drum(1.831, 0.29, 0.024, BRASS);
+    drum(1.873, 0.298, 0.061, IRON);
+    drum(1.935, 0.183, 0.075, OXIDE);
+    drum(2.138, 0.046, 0.404, BRASS);
+    for level in 1..=CHARGE {
+        let y = coil_height(level);
+        for side in [-1., 1.] {
+            drum(y + side * 0.049, 0.237, 0.014, BRASS);
+            drum(y + side * 0.063, 0.2, 0.015, 0xb4c6bd | Model::CERAMIC);
+        }
+    }
+    // Flange bolts, lock washers and the ribs on the lower casting.
+    for i in 0..12 {
+        let axis = Quat::from_rotation_y((i as f32 + 0.5) * TAU / 12.) * Vec3::Z;
+        let rib = axis * 0.283;
+        m.beam(rib + Vec3::Y * 0.236, rib + Vec3::Y * 0.84, 0.026, IRON);
+        for (y, r) in [(0.148, 0.323), (1.004, 0.305), (1.904, 0.25)] {
+            let p = axis * r + Vec3::Y * y;
+            m.tube(p, p + Vec3::Y * 0.006, 0.019, EBONY);
+            m.tube(p, p + Vec3::Y * 0.021, 0.013, STEEL);
+        }
+    }
+    for x in [-0.27, 0.27] {
+        let p = |y| Vec3::new(x, y, 0.);
+        m.tube(p(1.), p(2.22), 0.015, OXIDE);
+        for y in [1.025, 1.786, 1.94, 2.168] {
+            m.tube(p(y - 0.021), p(y + 0.021), 0.026, BRASS);
+        }
+        m.tube(p(2.22), Vec3::Y * 2.294, 0.013, OXIDE);
+    }
+    let axle = |z| CRANK.with_z(z);
+    m.tube(axle(0.14), axle(0.283), 0.061, IRON);
+    m.tube(axle(0.28), axle(0.316), 0.066, BRASS);
+    m.tube(axle(0.31), axle(0.35), 0.031, STEEL);
+    m.build()
+}
+
+fn handwheel() -> Mesh {
+    let mut m = Model::default();
+    m.hoop(Vec3::ZERO, Vec3::Z, 0.151, 0.017, 0xd14123 | Model::CERAMIC);
+    for i in 0..3 {
+        let p = Quat::from_rotation_z(i as f32 * TAU / 3.) * Vec3::Y * 0.15;
+        m.beam(Vec3::ZERO, p, 0.023, BRASS);
+    }
+    m.tube(-Vec3::Z * 0.022, Vec3::Z * 0.023, 0.041, OXIDE);
+    m.tube(Vec3::Z * 0.023, Vec3::Z * 0.034, 0.022, STEEL);
+    let handle = |z| Vec3::new(0., 0.149, z);
+    m.tube(handle(-0.015), handle(0.128), 0.016, BRASS);
+    m.tube(handle(0.038), handle(0.12), 0.022, EBONY);
+    for i in 0..6 {
+        let z = 0.042 + i as f32 * 0.014;
+        m.tube(handle(z), handle(z + 0.006), 0.024, IRON);
+    }
+    m.build()
+}
+
+#[derive(Component)]
+struct Handwheel(usize);
+
+fn turn_wheels(
+    time: Res<Time>,
+    carrier: Res<Carrier>,
+    mut wheels: Query<(&Handwheel, &mut Transform)>,
+) {
+    for (wheel, mut pose) in &mut wheels {
+        if wheel.0 > carrier.locked {
+            continue;
+        }
+        let steps = if wheel.0 == carrier.locked {
+            carrier.turns
+        } else {
+            0
+        };
+        let target = Quat::from_rotation_z(f32::from(steps) * FRAC_PI_4);
+        if pose.rotation.dot(target).abs() < 0.999999 {
+            pose.rotation = pose
+                .rotation
+                .slerp(target, 1. - (-14. * time.delta_secs()).exp());
+        }
+    }
 }
 
 #[derive(Component)]
@@ -71,7 +190,7 @@ fn illuminate(
     }
 }
 
-fn build(
+pub(super) fn build(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut surfaces: ResMut<Assets<Surface>>,
@@ -101,32 +220,6 @@ fn build(
         ));
     };
 
-    // Ribbed ceramic insulators between copper caps with twin grounding rods.
-    for base in RELAYS {
-        for (y, radius, height, material) in [
-            (0.52, 0.3, 1.04, &dark),
-            (0.11, 0.35, 0.22, &copper),
-            (0.94, 0.34, 0.14, &copper),
-            (1.43, 0.16, 0.9, &dark),
-            (1.86, 0.29, 0.08, &copper),
-            (2.14, 0.043, 0.5, &copper),
-        ] {
-            piece(
-                &drum,
-                material,
-                base + Vec3::Y * y,
-                Vec3::new(radius, height, radius),
-            );
-        }
-        for x in [-0.27, 0.27] {
-            piece(
-                &drum,
-                &copper,
-                base + Vec3::new(x, 1.48, 0.),
-                Vec3::new(0.018, 1.52, 0.018),
-            );
-        }
-    }
     piece(
         &shell,
         &dark,
@@ -160,14 +253,30 @@ fn build(
         CONSOLE + Vec3::Y * 1.46,
         Vec3::new(0.14, 0.07, 0.14),
     );
+    let hardware = surfaces.add(stage::surface(Color::WHITE));
+    let station = meshes.add(pedestal());
+    let crank = meshes.add(handwheel());
     for (i, base) in RELAYS.into_iter().enumerate() {
+        commands.spawn((
+            SessionEntity,
+            Mesh3d(station.clone()),
+            MeshMaterial3d(hardware.clone()),
+            Transform::from_translation(base),
+        ));
+        commands.spawn((
+            SessionEntity,
+            Handwheel(i),
+            Mesh3d(crank.clone()),
+            MeshMaterial3d(hardware.clone()),
+            Transform::from_translation(base + CRANK),
+        ));
         for level in 1..=CHARGE {
             commands.spawn((
                 SessionEntity,
                 Indicator::Coil(i, level),
                 Mesh3d(drum.clone()),
                 MeshMaterial3d(lamps.amber.clone()),
-                Transform::from_translation(base + Vec3::Y * (0.95 + f32::from(level) * 0.155))
+                Transform::from_translation(base + Vec3::Y * coil_height(level))
                     .with_scale(Vec3::new(0.22, 0.09, 0.22)),
             ));
         }

@@ -23,6 +23,8 @@ STARTS = MILESTONES[:-1] + FINALE_STAGES
 ROUTE["combat"] = combat
 
 REPO = Path(__file__).resolve().parents[2]
+DEAD_AIR = ("dead-air-armory", "dead-air-range", "dead-air-crew", "dead-air-survival",
+            "dead-air-gallery", "dead-air-portraits")
 
 
 def checkpoint(client, stage):
@@ -77,14 +79,14 @@ def check_pauses(state, result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--map", choices=("origins", "tranzit", "dierise", "buried"), default="origins")
+    parser.add_argument("--map", choices=("origins", "tranzit", "dierise", "buried", "deadair"), default="origins")
     parser.add_argument("--side", choices=("maxis", "richtofen"), help="Story branch for the three Victis maps")
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
     checks = ("weapons", "perks", "range", "ads-walk", "staff-effects", "blade", "audio", "locomotion")
     puddles = ("puddle-union", "puddle-overlap", "puddle-growth")
     parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment", *checks,
-                                            "ejection", "sliquifier", *puddles, "movement-devices"))
+                                            "ejection", "sliquifier", *puddles, "movement-devices", *DEAD_AIR))
     parser.add_argument("--all-weapons", action="store_true",
                         help="After the ads-walk starter check, measure each aimable player weapon")
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
@@ -129,8 +131,15 @@ def main():
     if args.setup_only and (args.start_at == "foundation" or args.until):
         parser.error("--setup-only requires a checkpoint and cannot be combined with --until")
     first = "finale" if args.start_at in FINALE_STAGES else args.start_at
-    until = args.until or ("foundation" if first == "foundation" else "finale")
-    if until == "rendering":
+    until = args.until or ("dead-air-armory" if args.map == "deadair" else
+                           "foundation" if first == "foundation" else "finale")
+    if args.map == "deadair" or until in DEAD_AIR:
+        if args.map != "deadair" or until not in DEAD_AIR or args.side or args.profile or first != "foundation":
+            parser.error("Dead Air scenarios require a fresh --map deadair session")
+        if args.dlss or args.ray_reconstruction:
+            parser.error("--dlss and --ray-reconstruction require --until rendering")
+        steps = (until,)
+    elif until == "rendering":
         if first != "foundation" or args.side or args.profile:
             parser.error("Rendering checks use a fresh match and an isolated save")
         args.renderer = args.renderer or "balanced"
@@ -223,12 +232,14 @@ def main():
         # Only an explicit --profile may carry campaign progress between runs.
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("ORIGINS_VALIDATOR_", "ORIGINS_MP_"))}
-        if until in ("rendering", "sliquifier", *puddles, "blade", "audio"):
+        if until in ("rendering", "sliquifier", *puddles, "blade", "audio", *DEAD_AIR):
             env["ORIGINS_VALIDATOR_INSPECT_FRAME"] = "1"
         env["LOCALAPPDATA"] = str(report)
-        if until in checks or until in ("sliquifier", *puddles) or args.render_probe == "bloom":
+        if until in checks or until in ("sliquifier", *puddles, *DEAD_AIR) or args.render_probe == "bloom":
             env["ORIGINS_VALIDATOR_WEAPONS"] = "1"
-        if until in ("range", "staff-effects", "blade", "audio", "locomotion") or args.render_probe in (
+        if until in ("range", "staff-effects", "blade", "audio", "locomotion",
+                     "dead-air-armory", "dead-air-range", "dead-air-survival", "dead-air-gallery",
+                     "dead-air-portraits") or args.render_probe in (
                 "contacts", "temporal", "bloom"):
             env["ORIGINS_VALIDATOR_RANGE"] = "1"
         if until == "audio":
@@ -299,7 +310,7 @@ def main():
                 raise ValidationFailure(f"Expected {args.renderer}, got {result['renderer']}")
         result["increments"] = {}
         run = None
-        if args.map != "origins" and until not in ("rendering", *checks):
+        if args.map not in ("origins", "deadair") and until not in ("rendering", *checks):
             from map_run import MapRun
             run = MapRun(client, args.map, args.side or "maxis", protect_only=until in puddles)
             result.update(session=run.session, side=run.side, skipped=[], assists=run.assists)
@@ -308,7 +319,11 @@ def main():
         if not args.setup_only:
             for name in steps:
                 print(f"Running {name}; report: {report}", flush=True)
-                if name == "rendering" and args.render_probe == "temporal":
+                if name in DEAD_AIR:
+                    from importlib import import_module
+                    scenario = import_module(name.replace("-", "_"))
+                    result["increments"][name] = scenario.validate(client)
+                elif name == "rendering" and args.render_probe == "temporal":
                     from temporal import rendering
                     result["increments"]["temporal"] = rendering(client, args.dlss, args.ray_reconstruction,
                                                                  lighting=args.temporal_lighting)

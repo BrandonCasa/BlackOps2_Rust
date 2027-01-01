@@ -19,9 +19,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 mod bench;
+mod dead_air;
 mod display;
 mod slip;
 pub(super) use bench::{Layout, Workbench};
+pub(super) use dead_air::Hit;
 pub(super) use slip::{Slide, SlidePose};
 #[cfg(test)]
 mod tests;
@@ -58,6 +60,8 @@ enum Kind {
     Mark,
     Slip,
     Step,
+    Corona,
+    Arc,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -68,7 +72,7 @@ struct Event {
     source: Source,
     target: Option<u32>,
     point: Vec3,
-    // A shot stores its intended endpoint. An impact stores its normal.
+    // Shots and arcs store an endpoint. Impacts and flares store a normal.
     vector: Vec3,
     surface: u8,
 }
@@ -136,6 +140,22 @@ impl Ordnance {
             && self.marks.len() <= game.rounds.ordinary_cap as usize
             && self.events.iter().all(|e| {
                 valid(&e.source)
+                    && match e.kind {
+                        Kind::Corona => {
+                            matches!(
+                                e.source.weapon.0.as_str(),
+                                crate::weapons::dead_air::CORONA
+                                    | crate::weapons::dead_air::SOLAR_FLARE
+                            ) && e.vector.is_normalized()
+                                && e.target.is_none()
+                        }
+                        Kind::Arc => {
+                            crate::weapons::dead_air::relay_chain(&e.source.weapon.0).is_some_and(
+                                |(_, radius, _)| e.point.distance(e.vector) <= radius + 0.001,
+                            ) && e.target.is_some()
+                        }
+                        _ => true,
+                    }
                     && e.point.is_finite()
                     && e.vector.is_finite()
                     && e.id <= self.serial

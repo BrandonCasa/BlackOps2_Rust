@@ -258,3 +258,133 @@ fn ordinary_pistol_forwards_the_hit_without_turning_it_into_an_explosion() {
         gun.magazine - 1
     );
 }
+
+fn workshop_range(weapon: &str, upgrade: bool, offsets: &[f32]) -> (App, Entity, Vec<Entity>) {
+    use crate::multiplayer::zombies::{Input, survivors};
+    let mut game = test_support::armed_game();
+    crate::weapons::dead_air::install(&mut game);
+    game.map = crate::maps::MapId::DeadAir;
+    game.spawn = [0.; 3];
+    game.spawn_points = vec![game.spawn; 4];
+    game.yaw = 0.;
+    let base = game.content.weapon_named(weapon).unwrap();
+    let id = if upgrade {
+        base.upgraded.as_ref().unwrap()
+    } else {
+        &base.id
+    }
+    .clone();
+    let gun = game
+        .content
+        .weapons
+        .iter_mut()
+        .find(|w| w.id == id)
+        .unwrap();
+    gun.mechanics.spread = [0.; 4];
+    gun.mechanics.hip_spread = None;
+    let inventory = crate::weapons::WeaponInventory::temporary(gun, 2);
+    let mut app = test_support::fixed_physics_app();
+    let world = app.world_mut();
+    world.insert_resource(Survival {
+        round: 1,
+        remaining: offsets.len() as u32,
+        ..default()
+    });
+    let mut guest = world.spawn(Survivor::spawn(3, "Fourth".into(), &game));
+    guest.get_mut::<Input>().unwrap().0.fire = true;
+    guest.get_mut::<Survivor>().unwrap().inventory = inventory;
+    let owner = guest.id();
+    world.spawn((
+        RigidBody::Static,
+        Collider::cuboid(0.08, 4., 6.),
+        Transform::from_xyz(-0.6, 1., -1.),
+    ));
+    let targets = offsets
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let health = if i == 0 { 100 } else { 4000 };
+            world
+                .spawn((
+                    Walker::new(i as u32 + 1),
+                    Transform::from_xyz(x, game.tuning.eye_height - BODY.y, -1.),
+                    Hitboxes::humanoid(1.8, 0.31),
+                    Vitality::ordinary_actor(health, health).unwrap(),
+                ))
+                .id()
+        })
+        .collect();
+    world.insert_resource(game);
+    app.update();
+    app.update();
+    app.world_mut().run_system_once(survivors::shoot).unwrap();
+    (app, owner, targets)
+}
+
+#[test]
+fn guest_corona_hits_once_with_falloff_occlusion_and_a_replayable_flash() {
+    use crate::weapons::dead_air::CORONA;
+    for upgrade in [false, true] {
+        let (app, owner, targets) = workshop_range(CORONA, upgrade, &[0., 0.9, 2., 2.8, -1.]);
+        let world = app.world();
+        let state = world.resource::<Survival>();
+        assert_eq!(world.get::<Survivor>(owner).unwrap().kills, 1);
+        assert_eq!(state.remaining, 4);
+        assert!(world.get_entity(targets[0]).is_err());
+        let health = |index: usize| {
+            world
+                .get::<Vitality>(targets[index])
+                .unwrap()
+                .current()
+                .unwrap()
+        };
+        assert!(health(1) < health(2) && health(2) < 4000);
+        assert_eq!(health(3) < 4000, upgrade);
+        assert_eq!(health(4), 4000);
+        let snapshot: Ordnance =
+            serde_json::from_slice(&serde_json::to_vec(&state.ordnance).unwrap()).unwrap();
+        assert!(snapshot.valid(world.resource::<GameDefinition>()));
+        assert_eq!(
+            (snapshot.shots, snapshot.impacts, snapshot.kills),
+            (1, 1, 1)
+        );
+        let flashes: Vec<_> = snapshot
+            .events
+            .iter()
+            .filter(|e| e.kind == Kind::Corona)
+            .collect();
+        assert_eq!(flashes.len(), 1);
+        assert_eq!(flashes[0].source.owner, 3);
+        assert!(flashes[0].vector.is_normalized());
+    }
+}
+
+#[test]
+fn relay_jumps_once_per_exposed_walker_and_records_each_endpoint() {
+    use crate::weapons::dead_air::RELAY;
+    for upgrade in [false, true] {
+        let (app, _, targets) =
+            workshop_range(RELAY, upgrade, &[0., 2.7, 5.4, 8.1, 10.8, 13.5, -1.]);
+        let world = app.world();
+        let ord = &world.resource::<Survival>().ordnance;
+        assert!(ord.valid(world.resource::<GameDefinition>()));
+        let arcs: Vec<_> = ord.events.iter().filter(|e| e.kind == Kind::Arc).collect();
+        let count = if upgrade { 5 } else { 4 };
+        assert_eq!(arcs.len(), count);
+        for (i, arc) in arcs.iter().enumerate() {
+            assert_eq!(arc.target, Some(i as u32 + 2));
+            assert_eq!(arc.source.owner, 3);
+            assert_eq!(
+                world.get::<Vitality>(targets[i + 1]).unwrap().current(),
+                Some(if upgrade { 2250 } else { 3250 })
+            );
+            if i > 0 {
+                assert_eq!(arcs[i - 1].vector, arc.point);
+            }
+        }
+        assert_eq!(
+            world.get::<Vitality>(targets[6]).unwrap().current(),
+            Some(4000)
+        );
+    }
+}

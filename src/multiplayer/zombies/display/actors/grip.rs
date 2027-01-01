@@ -12,13 +12,15 @@ const SHAFT: Vec3 = Vec3::new(-4.05, 0., -5.10);
 const LEVER: Vec3 = Vec3::new(-1.85, 0., -4.02);
 
 #[derive(Component)]
-pub(super) struct Model(pub Entity);
+pub(super) struct Model(pub Entity, pub Option<(Vec3, Vec3)>);
 
 #[derive(Component)]
 pub(super) struct Grip {
     middle: [JointChain; 2],
     index: JointChain,
     throttle: JointChain,
+    shaft: Vec3,
+    lever: Vec3,
     #[cfg(feature = "dev-tools")]
     muzzle: Entity,
 }
@@ -27,18 +29,26 @@ impl Grip {
     pub(super) fn bind(
         body: Entity,
         actor: Entity,
-        model: Entity,
+        model: &Model,
         mount: Entity,
         find: impl Fn(Entity, &str) -> Option<Entity>,
         parents: &Query<&ChildOf>,
     ) -> Option<Self> {
         let finger = |name: &str| Some(JointChain::new(find(body, name)?, actor, parents));
+        let socket = if model.1.is_some() {
+            "mechanism"
+        } else {
+            "tag_throttle"
+        };
+        let (shaft, lever) = model.1.unwrap_or((SHAFT, LEVER));
         Some(Self {
             middle: [finger("j_mid_ri_1")?, finger("j_mid_ri_3")?],
             index: finger("j_index_ri_3")?,
-            throttle: JointChain::new(find(model, "tag_throttle")?, mount, parents),
+            throttle: JointChain::new(find(model.0, socket)?, mount, parents),
+            shaft,
+            lever,
             #[cfg(feature = "dev-tools")]
-            muzzle: find(model, "tag_flash")?,
+            muzzle: find(model.0, "tag_flash")?,
         })
     }
 
@@ -57,7 +67,7 @@ impl Grip {
         let throttle = self.throttle.matrix(joints)?;
         // Favour the closed hand over the mobile index finger.
         let palm = shaft.lerp(lever, 1. / 3.);
-        let handle = throttle.transform_point3(SHAFT.lerp(LEVER, 1. / 3.));
+        let handle = throttle.transform_point3(self.shaft.lerp(self.lever, 1. / 3.));
         pose.translation = palm - pose.rotation * handle;
         Some(())
     }
@@ -87,8 +97,8 @@ pub(in crate::multiplayer::zombies) fn inspect_grips(
                 actor.owner,
                 serde_json::json!({
                     "weapon":weapon.definition.0.trim_start_matches("weapon."),
-                    "grip_error_m":shaft.distance(throttle.transform_point(SHAFT)),
-                    "trigger_error_m":lever.distance(throttle.transform_point(LEVER)),
+                    "grip_error_m":shaft.distance(throttle.transform_point(grip.shaft)),
+                    "trigger_error_m":lever.distance(throttle.transform_point(grip.lever)),
                     "socket_angle_deg":angle,
                     "muzzle":muzzle.translation().to_array(),
                 }),
@@ -141,7 +151,7 @@ fn the_throttle_moves_with_the_fingers_and_carries_its_muzzle() {
             .id()
     });
     let mesh = world.spawn((ChildOf(gun), frame)).id();
-    world.entity_mut(gun).insert(Model(mesh));
+    world.entity_mut(gun).insert(Model(mesh, None));
     world.run_system_cached(parts::bind).unwrap();
     assert!(world.get::<parts::Mount>(gun).is_some());
     let throttle = Vec3::new(-3., 0., -2.1543);
