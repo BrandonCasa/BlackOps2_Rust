@@ -92,7 +92,7 @@ const DESIGNS: [Design; 8] = [
     Design {
         id: RIPTIDE,
         packed: WHITEWATER,
-        sight: [-226., -65., 55., 291.],
+        sight: [-147.2, 30.2, 55., 369.8],
         colors: [0x37e2ec, 0x89fef7],
         grip: Vec3::new(-276., -32., 0.),
     },

@@ -35,7 +35,13 @@ pub(super) fn bind(
             .iter_descendants(event.entity)
             .find(|&e| names.get(e).is_ok_and(|n| n.as_str() == bone))
     };
-    let bind = || {
+    if let Some(arms) = Arms::resolve(find) {
+        commands.entity(event.entity).insert(arms);
+    }
+}
+
+impl Arms {
+    pub(super) fn resolve(find: impl Fn(&str) -> Option<Entity>) -> Option<Self> {
         Some(Arms {
             weapon: find("tag_weapon")?,
             chains: [
@@ -69,9 +75,6 @@ pub(super) fn bind(
                 find("j_pinky_le_1")?,
             ],
         })
-    };
-    if let Some(arms) = bind() {
-        commands.entity(event.entity).insert(arms);
     }
 }
 
@@ -197,7 +200,7 @@ impl Arms {
             } else {
                 support
             };
-            let roll = super::angle(hand.angles.x, hand.angles.y, hand.angles.z);
+            let roll = hand.rotation;
             let next = pose
                 .root
                 .transform_point(grip + hand.travel + roll * (local + offset - grip));

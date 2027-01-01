@@ -142,7 +142,10 @@ impl MaterialExtension for Storm {
             Finish::Asset => fragment.shader_defs.push("DA_ASSET".into()),
             Finish::HeldAsset => {
                 fragment.shader_defs.push("DA_ASSET".into());
-                fragment.shader_defs.push("DA_VIEWMODEL".into());
+                // Remap weapon depth before rasterization. Changing fragment
+                // depth cannot recover faces clipped by the world near plane.
+                descriptor.vertex.shader = fragment.shader.clone();
+                descriptor.vertex.shader_defs.push("DA_VIEWMODEL".into());
             }
             Finish::Metal => {}
         }

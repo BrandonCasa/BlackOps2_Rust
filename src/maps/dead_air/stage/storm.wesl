@@ -4,8 +4,10 @@ import package::rendering::native_model_variants::{weapon_detail_diffuse, weapon
 import package::rendering::native_world::{normal_slope, unit_direction, parallax_ray};
 import package::rendering::native_world_plain::native_world_plain_specular_reflection;
 import bevy_pbr::render::{
-    forward_io::VertexOutput,
-    mesh_functions::get_world_from_local,
+    forward_io::{Vertex, VertexOutput, decompress_vertex},
+    mesh_functions::{get_world_from_local, mesh_position_local_to_world,
+        mesh_normal_local_to_world, mesh_tangent_local_to_world, get_visibility_range_dither_level},
+    view_transformations::position_world_to_clip,
     mesh_view_bindings::{globals, view},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::apply_pbr_lighting,
@@ -33,7 +35,36 @@ fn sky_irradiance(normal: vec3<f32>) -> vec3<f32> {
 
 struct Pixel {
     @location(0) color: vec4<f32>,
-    @if(DA_VIEWMODEL) @builtin(frag_depth) depth: f32,
+}
+
+// Each moving part is a rigid mesh attached to an animated socket. Keep the
+// standard world-space inputs for PBR and use the native weapon depth range.
+@if(DA_VIEWMODEL)
+@vertex
+fn vertex(input: Vertex) -> VertexOutput {
+    let idx = input.instance_index;
+    let local = decompress_vertex(input, idx);
+    let model = get_world_from_local(idx);
+    var out: VertexOutput;
+    out.world_position = mesh_position_local_to_world(model, vec4<f32>(local.position, 1.));
+    out.world_normal = mesh_normal_local_to_world(local.normal, idx);
+    out.position = position_world_to_clip(out.world_position.xyz);
+    // native_weapon_view::viewmodel_projection uses source inches. Bevy's
+    // camera uses metres, so 0.1 inch is 0.00254 in this clip space.
+    out.position.z = (63. * out.position.w + 0.00254) / 64.;
+    @if(VERTEX_TANGENTS)
+    out.world_tangent = mesh_tangent_local_to_world(model, local.tangent, idx);
+    @if(VERTEX_UVS_A)
+    out.uv = local.uv;
+    @if(VERTEX_UVS_B)
+    out.uv_b = local.uv_b;
+    @if(VERTEX_COLORS)
+    out.color = local.color;
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = idx;
+    @if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = get_visibility_range_dither_level(idx, model[3]);
+    return out;
 }
 
 fn hash(p: vec2<f32>) -> f32 {
@@ -579,11 +610,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
         let mist = 1. - exp(-0.00019 * dist * dist * exposed);
         let color = mix((lit + reflected + lightning + spill) * occlusion, MIST, mist);
         out.color = encode_scene(color);
-        @if(DA_VIEWMODEL) {
-            // Match native_weapon_view::viewmodel_projection, converting
-            // the normal camera's 4-inch near plane to 0.1 inches / 64.
-            out.depth = 63. / 64. + in.position.z / 2560.;
-        }
     }
     return out;
 }

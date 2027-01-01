@@ -3,6 +3,8 @@
 //! replicated action can be sampled at any point without replaying a shot.
 mod hands;
 mod library;
+#[cfg(feature = "dev-tools")]
+mod review;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +24,8 @@ use std::f32::consts::TAU;
 pub(super) fn install(app: &mut App) {
     app.add_observer(hands::bind)
         .add_systems(PostUpdate, animate.in_set(AnimationPoseModifiers));
+    #[cfg(feature = "dev-tools")]
+    review::install(app);
 }
 
 #[cfg(feature = "dev-tools")]
@@ -143,6 +147,7 @@ fn angle(x: f32, y: f32, z: f32) -> Quat {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(feature = "dev-tools", derive(serde::Serialize, serde::Deserialize))]
 struct Loading {
     // 0..1 for the full magazine cycle. A shell reload has a continuous
     // opening/closing envelope and a separate clock for each inserted round.
@@ -215,6 +220,7 @@ impl Loading {
 }
 
 #[derive(Default, Clone, Copy)]
+#[cfg_attr(feature = "dev-tools", derive(serde::Serialize, serde::Deserialize))]
 struct Frame {
     clock: f32,
     speed: f32,
@@ -334,7 +340,7 @@ pub(crate) fn foley(inventory: &WeaponInventory, def: &WeaponDefinition) -> Opti
 #[derive(Clone, Copy, Default)]
 struct Hand {
     travel: Vec3,
-    angles: Vec3,
+    rotation: Quat,
 }
 
 #[derive(Default)]
@@ -443,7 +449,7 @@ impl Motion {
             fingers: pose.digits,
             hands: std::array::from_fn(|side| Hand {
                 travel: pose.palms[side],
-                angles: pose.wrists[side],
+                rotation: rotation(pose.wrists[side]),
             }),
             ..default()
         };
@@ -474,6 +480,19 @@ impl Motion {
         }
         match kind {
             Riptide => {
+                // The support grip approaches from below. Turn the palm over
+                // as it clears the rail, then clasp the upper near edge of
+                // the cassette, forward of the latch. Carry the contact and
+                // forearm roll in cassette space while it leaves the well.
+                let clasp = hold(load.feed, 0.0625, 0.1875, 0.75, 0.9375);
+                if clasp > 0. {
+                    let palm = &mut v.hands[1];
+                    palm.travel += v.feed.rotation * Vec3::new(20., 26., -11.) * clasp;
+                    palm.rotation = palm.rotation.slerp(
+                        v.feed.rotation * Quat::from_rotation_x(89_f32.to_radians()),
+                        clasp,
+                    );
+                }
                 v.catch = hinged(
                     Vec3::new(-351., 8., 0.),
                     angle(0., 0., 24. * latch),
@@ -538,7 +557,9 @@ impl Motion {
                     v.feed.translation = insert.feed;
                     let target = pin - support + insert.feed + Vec3::new(-16., -35., -26.);
                     v.hands[1].travel = v.pump.translation.lerp(target, gate);
-                    v.hands[1].angles.x = gate * (31. + insert.wrists[1].x);
+                    let wrist = pose.wrists[1];
+                    v.hands[1].rotation =
+                        angle(gate * (31. + insert.wrists[1].x), wrist.y, wrist.z);
                 } else if load.feed <= 0. {
                     v.hands[1].travel = v.pump.translation;
                 }

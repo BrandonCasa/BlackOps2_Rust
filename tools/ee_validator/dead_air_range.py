@@ -1,6 +1,7 @@
 """Live Station 09 range. Loadouts and frozen round-one targets are assisted."""
 import json
 import math
+import os
 
 from client import ValidationFailure
 from muzzle import _paused, _step
@@ -271,11 +272,19 @@ def _visuals(client, row):
         client.input(20, aim=aim, label="Release trigger")
 
 
+def _review_cases(only):
+    rows = tuple(row for row in GUNS if only is None or row[0] == only)
+    _require(rows, f"Unknown range weapon {only!r}")
+    return rows
+
+
 def validate(client):
     state = client.state()
     _require(state["map"] == "deadair" and state["speed"] == 1, "Use Dead Air at 1x")
     path = client.report / "dead-air-range.json"
-    report = dict(session=client.session, anchor=ANCHOR, cases=[], closed=False,
+    only = os.environ.get("DEAD_AIR_REVIEW_WEAPON")
+    families = _review_cases(only)
+    report = dict(session=client.session, anchor=ANCHOR, cases=[], closed=False, review_only=only,
                   assisted=["loadout", "frozen round and enemies", "target spawning",
                             "god mode", "single-step muzzle inspection"])
 
@@ -285,7 +294,7 @@ def validate(client):
     client.send(dict(op="assist", god=True, points=500, ammo=False, doors=False))
     try:
         _stage(client, [])
-        for family, standard, packed, interval in GUNS:
+        for family, standard, packed, interval in families:
             for upgraded, capacity in enumerate((standard, packed)):
                 weapon = f"weapon.{family}{'_upgraded' if upgraded else ''}_zm"
                 row = dict(family=family, weapon=weapon, primary=weapon, upgraded=bool(upgraded),
@@ -311,6 +320,7 @@ def validate(client):
         finally:
             save()
     passed = sum(row["status"] == "passed" for row in report["cases"])
-    total = len(GUNS) * 2
+    total = len(families) * 2
     _require(passed == total and report["closed"], f"Dead Air range {passed}/{total}. See {path}")
-    return dict(passed=passed, closed=True, report=path.name, assisted=report["assisted"])
+    return dict(passed=passed, total=total, review_only=only, closed=True, report=path.name,
+                assisted=report["assisted"])

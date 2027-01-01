@@ -32,7 +32,8 @@ macro_rules! catalogue {
 }
 
 catalogue! {
-    // Add a family only alongside its exported GLB, e.g. RIPTIDE => "riptide.glb".
+    RIPTIDE => "riptide.glb",
+    CUTLASS => "cutlass.glb",
 }
 
 pub(super) fn install(app: &mut App) {
@@ -305,7 +306,7 @@ mod tests {
                 for primitive in mesh["primitives"].as_array().unwrap() {
                     assert!(primitive["material"].is_number());
                     assert_eq!(primitive["mode"].as_u64().unwrap_or(4), 4);
-                    for attr in ["POSITION", "NORMAL", "TEXCOORD_0"] {
+                    for attr in ["POSITION", "NORMAL", "TANGENT", "TEXCOORD_0"] {
                         assert!(
                             primitive["attributes"][attr].is_number(),
                             "{id} {name} {attr}"

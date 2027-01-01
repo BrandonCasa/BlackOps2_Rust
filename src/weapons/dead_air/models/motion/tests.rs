@@ -213,14 +213,14 @@ fn blender_takes_loop_with_matching_endpoints_and_keep_the_ik_poles_live() {
 #[test]
 fn fingers_follow_the_magazine_from_its_grasp_through_transfer() {
     for (kind, pin) in [
-        (Riptide, Vec3::new(-351., 24., 0.)),
+        (Riptide, Vec3::new(-331., 50., -11.)),
         (Morse, Vec3::new(-420., -125., 0.)),
         (Harpoon, Vec3::new(-764., -92., 0.)),
         (Siren, Vec3::new(-619., -72., 0.)),
         (Relay, Vec3::new(-367., -117., 0.)),
         (Undertow, Vec3::new(-554., -15., -28.)),
     ] {
-        for k in 93..=360 {
+        for k in 90..=360 {
             let frame = Frame {
                 load: Loading {
                     open: 1.,
@@ -232,6 +232,14 @@ fn fingers_follow_the_magazine_from_its_grasp_through_transfer() {
             let pose = Motion::sample(kind, frame);
             let palm = kind.grips()[1] + pose.hands[1].travel;
             let held = pose.feed.transform_point(pin);
+            if kind == Riptide {
+                // Resting left index offset measured on the hip-fire rig.
+                // The cassette top is at +42.2 mm and left wall at -17.6 mm.
+                let finger = palm + pose.hands[1].rotation * Vec3::new(5., -13., 3.);
+                let local = pose.feed.rotation.inverse() * (finger - pose.feed.translation);
+                assert!((45.0..51.0).contains(&local.y), "sample {k}: {local}");
+                assert!((-27.0..-22.0).contains(&local.z), "sample {k}: {local}");
+            }
             assert!(
                 palm.distance(held) < 0.1,
                 "{kind:?} sample {k}: {palm} vs {held}"

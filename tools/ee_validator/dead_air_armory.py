@@ -1,6 +1,7 @@
 """Exercise the physical power route, paid purchases, reloads and all five upgrades."""
 import json
 import math
+import os
 
 from range_tests import _require, _stage
 from routes import capture, target_of, use_target
@@ -63,7 +64,9 @@ def power_on(client):
 
 def _buy(client, name, price):
     weapon = f"weapon.{name}_zm"
-    rack, = (w for w in client.state()["wall_buys"] if w["weapon"] == weapon)
+    racks = [w for w in client.state()["wall_buys"] if w["weapon"] == weapon]
+    _require(len(racks) == 1, f"Expected one rack for {weapon}, found {len(racks)}")
+    rack = racks[0]
     _require(rack["price"] == price and rack["enabled"], f"Unavailable rack: {rack}")
     point = rack["position"]
     x, _, z = point
@@ -111,11 +114,16 @@ def _buy(client, name, price):
 
 
 def validate(client):
+    only = os.environ.get("DEAD_AIR_REVIEW_WEAPON")
+    _require(only is None or only in PRICES, f"Unknown armory weapon {only!r}")
     client.send(dict(op="assist", god=True, points=100000, ammo=False, doors=False))
-    report = dict(assists=["god", "points", "teleports", "isolated range"], purchases=[])
+    report = dict(assists=["god", "points", "teleports", "isolated range"], purchases=[],
+                  review_only=only)
     try:
         report["power"] = power_on(client)
         for name, price in PRICES.items():
+            if only is not None and name != only:
+                continue
             report["purchases"].append(_buy(client, name, price))
     finally:
         (client.report / "armory.json").write_text(json.dumps(report, indent=2), encoding="utf8")

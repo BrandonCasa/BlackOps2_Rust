@@ -3,7 +3,7 @@ import math
 import unittest
 
 from client import ValidationFailure
-from dead_air_range import _assembly, _check_recoil, _check_sights
+from dead_air_range import _assembly, _check_recoil, _check_sights, _review_cases
 
 
 WEAPON = "weapon.riptide_zm"
@@ -22,6 +22,13 @@ def rig():
 
 
 class StationRange(unittest.TestCase):
+    def test_focused_review_keeps_both_capacities_and_default_runs_all_families(self):
+        self.assertEqual(len(_review_cases(None)), 8)
+        self.assertEqual(_review_cases("riptide"), (("riptide", 36, 54, 0.065),))
+        for typo in ("", "whitewater", "Riptide"):
+            with self.assertRaises(ValidationFailure):
+                _review_cases(typo)
+
     def test_front_and_rear_must_both_meet_the_camera_axis(self):
         rear, front = [0., .0002, -.25], [0., -.0001, -.7]
         self.assertEqual(_check_sights(dict(sights_in_camera=[rear, front]))["error_mm"], [.2, .1])
