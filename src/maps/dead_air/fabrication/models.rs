@@ -3,18 +3,60 @@
 //! A bench has its origin at the deck centre, parts at the mounting plane.
 use super::*;
 use crate::assets::{GameDefinition, native_scene};
+use crate::maps::dead_air::stage::{Surface, asset_surface, exports::Models};
 use bevy::world_serialization::WorldAssetRoot;
+#[cfg(feature = "renzora")]
+use bevy::{light as bevy_light, pbr as bevy_pbr};
+use bevy_light::SpotLight;
+use bevy_pbr::MeshMaterial3d;
+use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 
 #[derive(Component)]
 struct Socket(usize);
+
+#[derive(Component)]
+struct Pending(Handle<Gltf>);
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         OnEnter(GameState::StartingSession),
         hardware.after(setup).in_set(SessionSetup::World),
     )
-    .add_systems(Update, show_collected.run_if(in_state(GameState::Playing)));
+    .add_systems(
+        Update,
+        (fit, show_collected).run_if(in_state(GameState::Playing)),
+    );
+}
+
+// Use the map's opaque forward pass so the imported PBR maps receive
+// the same room reflection probe and atmospheric lighting as the deck.
+fn fit(
+    mut commands: Commands,
+    pending: Query<(Entity, &Pending)>,
+    models: Models,
+    mut materials: ResMut<Assets<Surface>>,
+) {
+    for (entity, file) in &pending {
+        let Some(draws) = models.read(&file.0) else {
+            continue;
+        };
+        let mut paints = HashMap::new();
+        for part in draws {
+            let paint = paints
+                .entry(part.source.id())
+                .or_insert_with(|| materials.add(asset_surface(part.material, false)));
+            commands.spawn((
+                ChildOf(entity),
+                Name::new(part.name),
+                part.mesh,
+                MeshMaterial3d(paint.clone()),
+                part.bounds,
+                part.transform,
+            ));
+        }
+        commands.entity(entity).remove::<Pending>();
+    }
 }
 
 fn stand_in(
@@ -58,14 +100,50 @@ fn hardware(
 ) {
     let stock = |name| stand_in(&game, &server, name);
     for (entity, bench) in &benches {
-        // The table matches the width, height and depth of the existing collider.
-        commands.spawn((
-            ChildOf(entity),
-            stock("p6_zm_work_bench"),
-            Transform::from_xyz(0., -1.24, -0.13)
-                .with_rotation(Quat::from_rotation_y(FRAC_PI_2))
-                .with_scale(Vec3::new(0.9125, 0.868, 0.875)),
-        ));
+        let deck = Transform::from_xyz(0., -1.24, -0.13);
+        let center = match bench.kind {
+            Kind::Shaker => {
+                let root = commands
+                    .spawn((
+                        ChildOf(entity),
+                        Name::new("Deck Shaker / service bench"),
+                        Pending(server.load(concat!(
+                            "embedded://",
+                            env!("CARGO_PKG_NAME"),
+                            "/maps/dead_air/art/deck_shaker_bench.glb"
+                        ))),
+                        deck,
+                        Visibility::Inherited,
+                    ))
+                    .id();
+                commands.spawn((
+                    ChildOf(root),
+                    SpotLight {
+                        color: Color::srgb_u8(255, 201, 143),
+                        intensity: 790.,
+                        range: 1.93,
+                        radius: 0.045,
+                        inner_angle: 0.55,
+                        outer_angle: 1.21,
+                        shadow_maps_enabled: true,
+                        ..default()
+                    },
+                    Transform::from_xyz(0.052, 1.847, -0.124)
+                        .looking_at(Vec3::new(0.052, 1.021, -0.18), Vec3::Z),
+                ));
+                // Centreline through the three roller seats in the source asset.
+                deck.translation + Vec3::new(0.051, 1.024, 0.037)
+            }
+            Kind::Lifeline => {
+                commands.spawn((
+                    ChildOf(entity),
+                    stock("p6_zm_work_bench"),
+                    deck.with_rotation(Quat::from_rotation_y(FRAC_PI_2))
+                        .with_scale(Vec3::new(0.9125, 0.868, 0.875)),
+                ));
+                Vec3::new(0., -0.27, -0.13)
+            }
+        };
         for (pickup, item) in parts.iter().filter(|(_, item)| item.bench == entity) {
             let index = item.index;
             let (model, mount) = part_mount(bench.kind, index);
@@ -87,7 +165,8 @@ fn hardware(
                 name,
                 scene,
                 Visibility::Hidden,
-                Transform::from_xyz((index as f32 - 1.) * 0.56, -0.27, -0.13).mul_transform(mount),
+                Transform::from_translation(center + Vec3::X * (index as f32 - 1.) * 0.56)
+                    .mul_transform(mount),
             ));
         }
     }

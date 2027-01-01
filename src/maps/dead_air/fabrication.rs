@@ -142,6 +142,7 @@ pub(super) fn install(app: &mut App) {
     )
     .add_systems(Update, readout.run_if(in_state(GameState::Playing)));
     if app.get_sub_app(bevy::render::RenderApp).is_some() {
+        bevy::asset::embedded_asset!(app, "art/deck_shaker_bench.glb");
         models::install(app);
     }
 }
