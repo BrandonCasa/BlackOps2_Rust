@@ -17,7 +17,7 @@ def _rig(state, owner):
 
 def _outfitted(state, owner):
     pose = _rig(state, owner)
-    return pose and (pose["crew"] != "Diver" or pose["custom_attachments"])
+    return pose and (pose["crew"] == "Signalman" or pose["custom_attachments"])
 
 
 def _forward(state, owner):

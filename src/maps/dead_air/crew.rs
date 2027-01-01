@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 mod wardrobe;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Crew {
     Diver,
     Signalman,
@@ -48,7 +48,7 @@ impl Watch {
 }
 
 pub(super) fn install(app: &mut App) {
-    bevy::asset::embedded_asset!(app, "art/crew/diver.glb");
+    embed(app);
     // The title screen has no session or actor definitions yet.
     app.add_systems(
         Update,
@@ -57,13 +57,28 @@ pub(super) fn install(app: &mut App) {
 }
 
 pub(super) fn install_coop(app: &mut App) {
-    bevy::asset::embedded_asset!(app, "art/crew/diver.glb");
+    embed(app);
     app.add_observer(bind_walker)
         .add_systems(Update, wardrobe::replicated);
 }
 
-fn diver(server: &AssetServer) -> Handle<Gltf> {
-    bevy::asset::load_embedded_asset!(server, "art/crew/diver.glb")
+fn embed(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "art/crew/diver.glb");
+    bevy::asset::embedded_asset!(app, "art/crew/rigger.glb");
+}
+
+fn outfit(server: &AssetServer, role: Crew) -> Option<Handle<Gltf>> {
+    match role {
+        Crew::Diver => Some(bevy::asset::load_embedded_asset!(
+            server,
+            "art/crew/diver.glb"
+        )),
+        Crew::Rigger => Some(bevy::asset::load_embedded_asset!(
+            server,
+            "art/crew/rigger.glb"
+        )),
+        Crew::Signalman => None,
+    }
 }
 
 fn bind_walker(
@@ -140,7 +155,10 @@ fn costume_system_waits_for_gameplay_before_reading_session_assets() {
     for phase in [crate::GameState::Loading, crate::GameState::MainMenu] {
         app.insert_resource(State::new(phase));
         app.update();
-        assert!(!app.world().contains_resource::<crate::assets::GameDefinition>());
+        assert!(
+            !app.world()
+                .contains_resource::<crate::assets::GameDefinition>()
+        );
     }
 }
 

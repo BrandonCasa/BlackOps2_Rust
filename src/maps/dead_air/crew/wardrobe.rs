@@ -45,7 +45,7 @@ pub(super) struct Fitter<'w, 's> {
     commands: Commands<'w, 's>,
     server: Res<'w, AssetServer>,
     models: Models<'w>,
-    file: Local<'s, Option<Handle<Gltf>>>,
+    files: Local<'s, HashMap<Crew, Handle<Gltf>>>,
     joints: Query<'w, 's, &'static Name>,
     children: Query<'w, 's, &'static Children>,
     skins: Query<'w, 's, &'static SkinnedMesh, Without<Garment>>,
@@ -55,11 +55,19 @@ pub(super) struct Fitter<'w, 's> {
 }
 
 impl Fitter<'_, '_> {
-    fn fit(&mut self, owner: Entity, body: Entity, face: Entity, worn: Option<&Worn>) {
+    fn fit(&mut self, role: Crew, owner: Entity, body: Entity, face: Entity, worn: Option<&Worn>) {
         if worn.is_some_and(|w| w.body == body && w.face == face) {
             return;
         }
-        let file = self.file.get_or_insert_with(|| super::diver(&self.server));
+        let file = match self.files.entry(role) {
+            std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                let Some(handle) = super::outfit(&self.server, role) else {
+                    return;
+                };
+                slot.insert(handle)
+            }
+        };
         if !self.server.is_loaded_with_dependencies(file.id()) {
             return;
         }
@@ -118,11 +126,10 @@ pub(super) fn solo(
     mut fitter: Fitter,
 ) {
     for (owner, zombie, children, worn) in &actors {
-        if Crew::for_owner(owner) != Crew::Diver
-            || !game
-                .content
-                .enemy(&zombie.definition)
-                .is_some_and(|e| e.family == "german")
+        if !game
+            .content
+            .enemy(&zombie.definition)
+            .is_some_and(|e| e.family == "german")
         {
             continue;
         }
@@ -138,7 +145,7 @@ pub(super) fn solo(
         }) else {
             continue;
         };
-        fitter.fit(owner, body, face, worn);
+        fitter.fit(Crew::for_owner(owner), owner, body, face, worn);
     }
 }
 
@@ -148,7 +155,7 @@ pub(super) fn replicated(
     mut fitter: Fitter,
 ) {
     for (body, rig, parent) in &rigs {
-        if !rig.primary || rig.crew != Crew::Diver || rig.sockets.is_empty() {
+        if !rig.primary || rig.sockets.is_empty() {
             continue;
         }
         let owner = parent.parent();
@@ -161,6 +168,6 @@ pub(super) fn replicated(
         }) else {
             continue;
         };
-        fitter.fit(owner, body, face, worn);
+        fitter.fit(rig.crew, owner, body, face, worn);
     }
 }
