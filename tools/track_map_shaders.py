@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from map_shaders import RENDERING, common_source, materials, validate
+from map_shaders import RENDERING, common_source, materials, validate, write_module
 from zombie_maps import MAPS
 
 SOURCES = RENDERING / "maps"
@@ -32,7 +32,7 @@ def fingerprint(body):
     return "sha256:" + hashlib.sha256(body.encode()).hexdigest()
 
 
-def check(level, assets, report, *, world=None):
+def check(level, assets, report, *, world=None, refresh_header=False):
     directory = catalog(level)
     path = directory / "shader_modules.json"
     if not path.is_file():
@@ -57,6 +57,7 @@ def check(level, assets, report, *, world=None):
         if text(assets / "native_fx_source.wesl") != text(SOURCES / f"{level}_fx.wesl"):
             raise ValueError(f"{level} effects differ from the tracked WESL")
     header = common_source()
+    updates = {}
     for family, source in modules.items():
         records = coverage[family]["materials"]
         if not records:
@@ -72,9 +73,15 @@ def check(level, assets, report, *, world=None):
             validate(material, program)
         translated = assets / "shaders" / (family + ".wesl")
         module = text(translated)
-        if not module.startswith(header):
+        if module.startswith(header):
+            body = module[len(header):]
+        elif refresh_header and (start := module.find("\nstruct SourceVertex {")) >= 0:
+            # Preserve the exported program, including fingerprint-only ports.
+            # Validate every body and binding before touching any file on this map.
+            body = module[start + 1:]
+            updates[translated] = header + body
+        else:
             raise ValueError(f"{translated} differs from the checked-in program header. Re-export {level}.")
-        body = module[len(header):]
         if source.startswith("sha256:"):
             if fingerprint(body) != source:
                 raise ValueError(f"{translated} differs from the checked-in program fingerprint")
@@ -92,6 +99,8 @@ def check(level, assets, report, *, world=None):
         declared = re.findall(r"@group\(2\) @binding\((\d+)\) var (\w+): texture_(\w+)<", body)
         if declared != bindings:
             raise ValueError(f"{family} texture bindings differ from {source}. Re-export {level}.")
+    for path, module in updates.items():
+        write_module(path, module)
     return len(modules)
 
 
@@ -156,7 +165,10 @@ if __name__ == "__main__":
     parser.add_argument("--library", type=Path, default=Path("target/assets/levels"))
     parser.add_argument("--reports", type=Path, default=Path("target/reports"))
     parser.add_argument("--multiplayer", nargs="*", metavar="ZONE", help="Select MP zones, defaulting to all 31")
-    parser.add_argument("--write", action="store_true", help="Refresh the tracked ports from complete exports")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true", help="Refresh the tracked ports from complete exports")
+    mode.add_argument("--refresh-header", action="store_true",
+                      help="Update shared renderer code in exported shaders with verified program bodies")
     args = parser.parse_args()
     levels = LEVELS
     if args.multiplayer is not None:
@@ -169,4 +181,5 @@ if __name__ == "__main__":
     elif args.write:
         refresh(args.library, args.reports)
     for key in levels:
-        print(f"Verified {key}", check(key, args.library / key, args.reports / key))
+        print(f"Verified {key}", check(key, args.library / key, args.reports / key,
+                                      refresh_header=args.refresh_header))

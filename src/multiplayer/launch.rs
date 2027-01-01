@@ -477,6 +477,12 @@ fn window(root: &Path, level: &Path, title: &str, survival: bool) -> App {
         "library",
         AssetSourceBuilder::platform_default(&root.to_string_lossy(), None),
     )
+    // glTF loads base colors as sRGB. The native shaders filter those
+    // same files as encoded bytes, so their image handles must be distinct.
+    .register_asset_source(
+        "equipment",
+        AssetSourceBuilder::platform_default(&root.to_string_lossy(), None),
+    )
     .insert_resource(crate::run_log::RunLog::open().expect("Create the game run log"));
     let mut plugins = DefaultPlugins.build();
     if survival {

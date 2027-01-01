@@ -15,6 +15,7 @@ class Images:
                           for src in sources for path in (src / "materials").rglob("*.json")}
         self.bindings = {}
         self.staged = {}
+        self.surfaces = set()
         (output / "images").mkdir(parents=True, exist_ok=True)
 
     def textures(self, name):
@@ -33,6 +34,23 @@ class Images:
             shutil.copyfile(source, destination)
             self.staged[name] = "images/" + source.name
         return self.staged[name]
+
+    def surface_textures(self):
+        """Keep the MP pass, constants and texture slots lost in glTF conversion."""
+        slots = {"colorMap", "normalMap", "specularMap", "occlusionMap", "detailMap",
+                 "Color_Map", "Normal_Map", "Detail_Map", "Specular_Color_Map",
+                 "Specular_Gloss_Map", "SpecularAndGloss", "Camo_Detail_Map"}
+        images = set()
+        for name in sorted(self.surfaces):
+            path = self.materials[name]
+            surface = json.loads(path.read_bytes())
+            target = self.output / "materials" / (name + ".json")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(surface, separators=(",", ":")), encoding="utf-8")
+            for slot in surface["textures"]:
+                if slot.get("name") in slots and slot["image"] != "$identitynormalmap":
+                    images.add(slot["image"])
+        return images
 
     def menu_textures(self, sources, items):
         labels = catalog.labels(sources)
@@ -105,8 +123,10 @@ class Images:
         definitions = {p.stem: p for src in sources for p in (src / "camo").glob("*.json")}
         bindings, finishes = {}, {}
 
-        def bind(base, key, effect, textures, scale_offset):
-            signature = (effect, *textures)
+        def bind(base, key, effect, textures, scale_offset, material=None):
+            # A receiver and an attachment can share images but have different
+            # material constants, normal maps or specular/gloss maps.
+            signature = (effect, material, *textures)
             index = finishes.setdefault(signature, len(finishes))
             uv = [round(v, 6) for v in scale_offset]
             bindings.setdefault(base, {})[key] = dict(finish=index, uv=uv)
@@ -136,10 +156,12 @@ class Images:
                     for entry in camo["camoMaterials"][index]["materials"]:
                         for pair in entry["materialOverrides"]:
                             base = pair["baseMaterial"].lstrip(",")
-                            effect, images = self.finish(pair["camoMaterial"].lstrip(","))
-                            bind(base, key, effect, images, entry["shaderConsts"][:4])
-        styles = [dict(effect=kind, textures=[self.require(t) for t in images])
-                  for kind, *images in finishes]
+                            material = pair["camoMaterial"].lstrip(",")
+                            self.surfaces.add(material)
+                            effect, images = self.finish(material)
+                            bind(base, key, effect, images, entry["shaderConsts"][:4], material)
+        styles = [dict(effect=kind, material=material, textures=[self.require(t) for t in images])
+                  for kind, material, *images in finishes]
         expected = {item["id"] for item in items["camos"]} - {"none"}
         if set().union(*(b.keys() for b in bindings.values())) != expected:
             raise ValueError("Incomplete multiplayer camo bindings")

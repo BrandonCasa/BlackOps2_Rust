@@ -155,6 +155,9 @@ def prepare_materials(scene, images):
 
     for material in scene.get("materials", []):
         name = material["name"]
+        if name in images.materials and name.startswith("mc/mtl_") and any(
+                marker in name for marker in ("_wpn_", "_attach_", "_weapon_")):
+            images.surfaces.add(name)
         pbr = material.setdefault("pbrMetallicRoughness", {})
         if "baseColorTexture" not in pbr and name in images.materials:
             maps = images.textures(name)
@@ -200,6 +203,7 @@ def export_models(sources, paths, used, images, output, zone, temporary):
             node = scene["nodes"][scene["skins"][0]["joints"][0]]
             roots[name] = dict(name=node["name"], rotation=node.get("rotation", [0, 0, 0, 1]))
         write_glb(str(meshes / (name + ".glb")), scene, data)
+    textures.update(images.surface_textures())
     images.recover(sources, zone, temporary, textures)
     for name in sorted(textures):
         images.require(name)

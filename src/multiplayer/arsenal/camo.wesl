@@ -1,6 +1,6 @@
-import package::multiplayer::gear_light::{frame, shade, weapon_normal};
+import package::multiplayer::gear_light::{frame, shade, shade_emissive, weapon_normal};
 import package::rendering::native_gbuffer::material_roughness;
-import package::rendering::native_world::{normal_slope, slope_normal, layered_color, ember_flicker};
+import package::rendering::native_world::{normal_slope, slope_normal, layered_color, parallax_ray, ember_flicker};
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::{globals, view},
@@ -15,7 +15,7 @@ struct Finish {
     intensity: vec4<f32>,
     movement_or_tint: vec4<f32>,
     detail_scale: vec4<f32>,
-    lighting: vec2<f32>,
+    lighting: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> finish: Finish;
@@ -38,6 +38,30 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let paint = finish_type == 0u;
     let diamond = finish_type == 2u;
     let p = finish.parameters;
+    let intensity = finish.intensity;
+    let shape = finish.shape;
+    let motion = finish.movement_or_tint;
+    if finish_type == 5u {
+        // The native three-layer camo displaces each layer along the
+        // tangent-space eye ray. All MP scroll and rotation terms are zero.
+        var ray = vec2f(0.);
+        @if(VERTEX_TANGENTS) {
+            let basis = calculate_tbn_mikktspace(surface.world_normal, in.world_tangent);
+            ray = parallax_ray(-surface.V, basis[2], basis[0], basis[1]);
+            if (finish.channels.w & 2u) != 0u {
+                let slopes = normal_slope(textureSampleBias(finish_normal, pattern_sampler,
+                    in.uv * p.xy, view.mip_bias).rg);
+                surface.N = slope_normal(slopes * (p.w * finish.lighting.w), basis[2], basis[0], basis[1]);
+            }
+        }
+        let a = textureSampleBias(pattern, pattern_sampler, (in.uv + ray * motion.x) * shape.xy * p.xy, view.mip_bias);
+        let b = textureSampleBias(secondary, pattern_sampler, (in.uv + ray * motion.y) * shape.zw * p.xy, view.mip_bias);
+        let c = textureSampleBias(reveal, pattern_sampler, (in.uv + ray * motion.z) * intensity.xy * p.xy, view.mip_bias);
+        let glow = layered_color(a, b, c, intensity.zw) * finish.lighting.z;
+        var luminous: FragmentOutput;
+        luminous.color = shade_emissive(surface, glow * glow, finish.lighting.xy);
+        return luminous;
+    }
     let uv = in.uv * p.xy + select(vec2<f32>(0.0), p.zw, paint);
     let mip = exp2(view.mip_bias);
     let dx = dpdx(uv) * mip;
@@ -56,10 +80,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     var color = sample_color.rgb * sample_color.rgb;
     var radiance = vec3<f32>(0.);
     var gloss = -1.;
-    var amounts = finish.lighting;
-    let intensity = finish.intensity;
-    let shape = finish.shape;
-    let motion = finish.movement_or_tint;
+    var amounts = finish.lighting.xy;
     var weapon_gloss = vec4<f32>(0.5);
     if finish.channels.y != 0u && (paint || (!diamond && p.z > 0.)) {
         weapon_gloss = textureSampleBias(weapon_specular, pattern_sampler, in.uv, view.mip_bias);
@@ -143,13 +164,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let flicker = ember_flicker(globals.time, shape.z, intensity.x, intensity.y);
         let glow = (heat * intensity.z) * (embers * intensity.w) * (mask * flicker);
         radiance = glow * glow;
-    } else if finish_type == 5u {
-        let drift = vec2<f32>(0., globals.time * 0.041);
-        let layer = textureSampleGrad(secondary, pattern_sampler, uv + drift, dx, dy);
-        let bright = textureSampleGrad(reveal, pattern_sampler, uv, dx, dy);
-        let composed = layered_color(sample_color, layer, bright, vec2<f32>(1.0));
-        color = composed * composed;
-        radiance = color * (1.2 + 0.4 * sin(globals.time * 1.9));
     }
     surface.material.base_color = vec4<f32>(color, 1.);
     // The native film input uses the map's HDR scale for emitted light

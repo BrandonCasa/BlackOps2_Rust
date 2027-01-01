@@ -277,8 +277,10 @@ pub(crate) enum GearSurface {
     Solid,
     Masked,
     Glass,
+    WorldGlass,
     Lens,
     ScreenGlow,
+    AdditiveGlow,
     Reticle,
     Scanner,
 }
@@ -306,15 +308,25 @@ impl GearSurface {
 fn reticle_controls(root: &Path, name: &str) -> [Vec4; 3] {
     use crate::rendering::{material::MaterialDefinition, native_model::NativeReticleProgram};
 
-    // The pistol RMR uses the same red-dot mask as the long-gun reflex.
-    let name = match name {
-        "mc/mtl_t6_attach_optic_rmr_reticle" => "mc/mtl_t6_attach_optic_reflex_reticle",
-        _ => name,
-    };
-    let path = format!("materials/{name}.json");
-    for directory in ["", "levels/tranzit", "levels/dierise", "levels/buried"] {
-        let Ok((program, constants)) = MaterialDefinition::read(&root.join(directory).join(&path))
-            .and_then(|material| material.reticle_constants())
+    for directory in [
+        "multiplayer/arsenal",
+        "",
+        "levels/tranzit",
+        "levels/dierise",
+        "levels/buried",
+    ] {
+        // Older shared exports use the same red dot for the RMR and reflex.
+        let source = match name {
+            "mc/mtl_t6_attach_optic_rmr_reticle" if directory != "multiplayer/arsenal" => {
+                "mc/mtl_t6_attach_optic_reflex_reticle"
+            }
+            _ => name,
+        };
+        let path = root
+            .join(directory)
+            .join(format!("materials/{source}.json"));
+        let Ok((program, constants)) =
+            MaterialDefinition::read(&path).and_then(|material| material.reticle_constants())
         else {
             continue;
         };
@@ -455,11 +467,21 @@ fn specialize_gear(descriptor: &mut RenderPipelineDescriptor, surface: GearSurfa
                 fragment.shader_defs.push("OPTIC_LENS".into());
             }
         }
-        GearSurface::ScreenGlow => {
+        GearSurface::WorldGlass => {
+            color.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+            fragment.shader_defs.push("WORLD_GLASS".into());
+        }
+        GearSurface::ScreenGlow | GearSurface::AdditiveGlow => {
             use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation};
+            let src_factor = if surface == GearSurface::AdditiveGlow {
+                fragment.shader_defs.push("ADDITIVE_SIGHT".into());
+                BlendFactor::One
+            } else {
+                BlendFactor::OneMinusDst
+            };
             color.blend = Some(BlendState {
                 color: BlendComponent {
-                    src_factor: BlendFactor::OneMinusDst,
+                    src_factor,
                     dst_factor: BlendFactor::One,
                     operation: BlendOperation::Add,
                 },
@@ -528,7 +550,7 @@ pub(super) fn equipment_culling(
     // caps crossing the ACOG sight line in MP-only installs.
     let cull = match GearSurface::select(name, base.alpha_mode) {
         GearSurface::Solid => native_back || name.contains("_attach_optic_"),
-        GearSurface::Lens => native_back,
+        GearSurface::Lens | GearSurface::Glass => native_back,
         _ => false,
     };
     if cull && base.cull_mode.is_none() {
@@ -579,47 +601,43 @@ fn bind_equipment(
         let handle = cache.entry((source.id(), mirrored)).or_insert_with(|| {
             let name = names.get(entity).map_or("", |n| n.0.as_str());
             let mut surface = GearSurface::select(name, material.alpha_mode);
+            let mut base = material.clone();
             let (reticle, reticle_noise) = if surface == GearSurface::Reticle {
+                use super::arsenal::texture;
+                use bevy::image::ImageAddressMode;
+                if let Some(path) = base.base_color_texture.as_ref().and_then(Handle::path) {
+                    base.base_color_texture = Some(texture(
+                        &server,
+                        path.path().to_owned(),
+                        ImageAddressMode::ClampToEdge,
+                    ));
+                }
                 let noise = "multiplayer/arsenal/images/mtl_t6_attach_optic_reticle_noise.dds";
-                let noise = root.0.join(noise).is_file().then(|| {
-                    server
-                        .load_builder()
-                        .with_settings(|s: &mut bevy::image::ImageLoaderSettings| {
-                            use bevy::image::{
-                                ImageAddressMode, ImageSampler, ImageSamplerDescriptor,
-                            };
-                            s.is_srgb = false;
-                            s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                                address_mode_u: ImageAddressMode::Repeat,
-                                address_mode_v: ImageAddressMode::Repeat,
-                                anisotropy_clamp: 4,
-                                ..ImageSamplerDescriptor::linear()
-                            });
-                        })
-                        .load(bevy::asset::AssetPath::from(noise).with_source("library"))
-                });
+                let noise = root
+                    .0
+                    .join(noise)
+                    .is_file()
+                    .then(|| texture(&server, noise.into(), ImageAddressMode::Repeat));
                 (reticle_controls(&root.0, name), noise)
             } else {
                 ([Vec4::ZERO; 3], None)
             };
-            let mut base = material.clone();
-            let weapon = if matches!(surface, GearSurface::Solid | GearSurface::Lens) {
+            let weapon = if !matches!(surface, GearSurface::Reticle | GearSurface::Scanner) {
                 maps.weapon(&server, &root.0, name, &mut base)
             } else {
                 default()
             };
-            if surface == GearSurface::Lens && weapon.lens.is_none() {
-                surface = GearSurface::Glass;
-            } else if surface == GearSurface::Solid && weapon.screen_glow {
-                surface = GearSurface::ScreenGlow;
+            surface = weapon.pass.unwrap_or(match surface {
+                GearSurface::Lens => GearSurface::Glass,
+                other => other,
+            });
+            if matches!(surface, GearSurface::ScreenGlow | GearSurface::AdditiveGlow) {
                 // Gear shares Transparent3d. Sort the painted glow after
                 // its solid receiver, which would otherwise overdraw it
                 // because the glow deliberately leaves depth untouched.
                 base.depth_bias = 2.;
             }
-            if surface != GearSurface::ScreenGlow {
-                equipment_culling(&mut base, name, weapon.cull_back, mirrored);
-            }
+            equipment_culling(&mut base, name, weapon.cull_back, mirrored);
             gear.add(ExtendedMaterial {
                 base,
                 extension: NativePass {
@@ -832,12 +850,16 @@ fn forward_equipment_writes_native_depth_and_particles_keep_their_blend() {
             operation: BlendOperation::Add,
         },
     };
+    let mut additive = screen;
+    additive.color.src_factor = BlendFactor::One;
     for (surface, expected, mask) in [
         (None, Some(blend), None),
         (Some(Solid), None, None),
         (Some(Masked), None, Some("MAY_DISCARD")),
         (Some(Glass), Some(BlendState::ALPHA_BLENDING), None),
+        (Some(WorldGlass), Some(blend), Some("WORLD_GLASS")),
         (Some(ScreenGlow), Some(screen), None),
+        (Some(AdditiveGlow), Some(additive), Some("ADDITIVE_SIGHT")),
         (
             Some(Lens),
             Some(BlendState::ALPHA_BLENDING),
@@ -887,7 +909,7 @@ fn forward_equipment_writes_native_depth_and_particles_keep_their_blend() {
         assert_eq!(depth.format, crate::rendering::frame::NATIVE_DEPTH_FORMAT);
         assert_eq!(depth.depth_write_enabled, Some(solid));
         assert_eq!(depth.depth_compare, Some(CompareFunction::GreaterEqual));
-        if surface == Some(ScreenGlow) {
+        if matches!(surface, Some(ScreenGlow | AdditiveGlow)) {
             assert_eq!(depth.bias.constant, 256);
             assert_eq!(depth.bias.slope_scale, 1.);
         }

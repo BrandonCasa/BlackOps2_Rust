@@ -4,6 +4,7 @@ import bevy_pbr::render::{
     pbr_types::PbrInput,
 };
 import package::rendering::native_world::{normal_slope, slope_normal, surface_probe};
+import package::rendering::native_scripted_model::emissive_probe;
 import package::rendering::native_brdf::direct_specular;
 import package::rendering::native_gbuffer::guide_roughness;
 
@@ -62,16 +63,35 @@ fn irradiance(c: array<vec4f, 9>, n: vec3f) -> vec3f {
     return clamp(first + second, vec3f(0.0), vec3f(32.0));
 }
 
+// Light grids and cubemaps are Z-up. The skinned forward path is Y-up.
+fn grid_direction(d: vec3f) -> vec3f {
+    return vec3f(d.x, -d.z, d.y);
+}
+
+// As in native_model_vertex_lighting_with_basis, probe correction uses
+// the geometry, independently of the normal map's detail and gloss.
+fn reflection_correction(sample: GearSample, normal: vec3f) -> vec3f {
+    let n = grid_direction(normalize(normal));
+    let q = vec4f(n.z * n.x, n.y * n.z, n.x * n.y, n.x * n.x - n.y * n.y);
+    let strength = dot(frame.probe[1], vec4f(n, 1.)) + dot(frame.probe[2], q) + frame.probe[0].w * n.z * n.z;
+    return max(irradiance(sample.ambient, n), vec3f(.1)) / max(frame.probe[0].rgb * strength, vec3f(.1));
+}
+
+fn shade_emissive(surface: PbrInput, emission: vec3f, lighting: vec2f) -> vec4f {
+    let sample = frame.samples[sample_index(surface.world_position.xyz, surface.frag_coord.z)];
+    let probe = emissive_probe(grid_direction(-surface.V), grid_direction(surface.N),
+        lighting.y, environment, environment_sampler);
+    let lit = emission + lighting.x * probe * reflection_correction(sample, surface.world_normal);
+    return vec4f(sqrt(max(vec3f(0.), lit * frame.parameters.x)), 1.);
+}
+
 fn shade(surface: PbrInput, mapped_gloss: f32, amounts: vec2f) -> vec4f {
     let m = surface.material;
     let sample = frame.samples[sample_index(surface.world_position.xyz, surface.frag_coord.z)];
-    // Light grids and cubemaps are Z-up. The skinned forward path is Y-up.
-    let n = vec3f(surface.N.x, -surface.N.z, surface.N.y);
-    let v = vec3f(surface.V.x, -surface.V.z, surface.V.y);
+    let n = grid_direction(surface.N);
+    let v = grid_direction(surface.V);
     let ambient = irradiance(sample.ambient, n);
-    let q = vec4f(n.z * n.x, n.y * n.z, n.x * n.y, n.x * n.x - n.y * n.y);
-    let strength = dot(frame.probe[1], vec4f(n, 1.)) + dot(frame.probe[2], q) + frame.probe[0].w * n.z * n.z;
-    let correction = max(ambient, vec3f(.1)) / max(frame.probe[0].rgb * strength, vec3f(.1));
+    let correction = reflection_correction(sample, surface.world_normal);
     let roughness = clamp(m.perceptual_roughness, .04, 1.);
     let fallback = saturate(log2(max(1., 2. / pow(roughness, 4.) - 2.)) / 13.);
     let gloss = select(fallback, mapped_gloss, mapped_gloss >= 0.);

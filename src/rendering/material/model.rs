@@ -6,6 +6,8 @@ use bevy::prelude::*;
 pub(super) type ModelResult = Result<(NativeModelMaterial, NativeWorldState), String>;
 
 impl MaterialDefinition {
+    pub(crate) const UNATTENUATED_GLASS: &str = "mc_lit_sm_b0c0n0s0_21fz2e61";
+
     pub(crate) fn model(&self, server: &AssetServer, probe: Handle<Image>) -> ModelResult {
         self.bind_model(server, probe)
             .map_err(|error| format!("Material {}: {error}", self.path.display()))
@@ -542,7 +544,7 @@ impl MaterialDefinition {
                     state,
                 ))
             }
-            "mc_lit_sm_b0c0n0s0_91j5z9q9" | "mc_lit_sm_b0c0n0s0_21fz2e61" => {
+            "mc_lit_sm_b0c0n0s0_91j5z9q9" | Self::UNATTENUATED_GLASS => {
                 let state = self.world_state("gt0")?;
                 let color_map = self.texture(server, "colorMap", "colorMap")?;
                 let normal_map = self.texture(server, "normalMap", "normalMap")?;
@@ -550,7 +552,7 @@ impl MaterialDefinition {
                 Ok((
                     NativeModelMaterial::NormalSpecular {
                         program: NormalSpecularProgram::Blended {
-                            unattenuated_reflection: family == "mc_lit_sm_b0c0n0s0_21fz2e61",
+                            unattenuated_reflection: family == Self::UNATTENUATED_GLASS,
                         },
                         base: NativeModelTextures {
                             color_map,
@@ -777,8 +779,10 @@ impl MaterialDefinition {
     ) -> Result<(NativeReticleProgram, NativeReticleConstants), String> {
         let family = self.technique_set();
         let two = family == "mc_sw4_3d_reticle_dynamic_2colors_5f888f0w";
-        let glow = self.constant("Glow_Color")?;
-        let reticle = self.hashed_constant("Reticle_Color")?;
+        // MP's asset tools resolve names that the shared records leave hashed.
+        let value = |name: &str| Slot::shader(name).constant(&self.constants);
+        let glow = value("Glow_Color")?;
+        let reticle = value("Reticle_Color")?;
         let program = if two {
             NativeReticleProgram::DynamicTwoColor
         } else if family == "mc_sw4_3d_reticle_static_35866wj0" {
@@ -790,31 +794,21 @@ impl MaterialDefinition {
             program,
             NativeReticleConstants {
                 source: [
+                    Vec4::new(glow.x, glow.y, glow.z, value("Emissive_Amount")?.x),
                     Vec4::new(
-                        glow.x,
-                        glow.y,
-                        glow.z,
-                        self.hashed_constant("Emissive_Amount")?.x,
+                        value("Noise_Scale")?.x,
+                        value("Color_Map_Scale")?.x,
+                        value("Glow_Falloff")?.x,
+                        value("Color_Map_Noise")?.x,
                     ),
-                    Vec4::new(
-                        self.constant("Noise_Scale")?.x,
-                        self.hashed_constant("Color_Map_Scale")?.x,
-                        self.hashed_constant("Glow_Falloff")?.x,
-                        self.hashed_constant("Color_Map_Noise")?.x,
-                    ),
-                    Vec4::new(
-                        self.constant("Background")?.x,
-                        reticle.x,
-                        reticle.y,
-                        reticle.z,
-                    ),
+                    Vec4::new(value("Background")?.x, reticle.x, reticle.y, reticle.z),
                     if two {
-                        self.hashed_constant("Reticle_Alt_Color")?
+                        value("Reticle_Alt_Color")?
                     } else {
                         Vec4::ZERO
                     },
                     if two {
-                        self.hashed_constant("Glow_Alt_Color")?
+                        value("Glow_Alt_Color")?
                     } else {
                         Vec4::ZERO
                     },

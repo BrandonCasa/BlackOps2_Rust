@@ -125,6 +125,8 @@ fn multiplayer_materials() {
         ("gear", &["OPTIC_RETICLE"]),
         ("gear", &["OPTIC_RETICLE", "VERTEX_COLORS"]),
         ("gear", &["OPTIC_SCANNER"]),
+        ("gear", &["ADDITIVE_SIGHT"]),
+        ("gear", &["WORLD_GLASS"]),
         ("gear", &["OPTIC_LENS"]),
         ("gear", &["OPTIC_LENS", "VERTEX_COLORS"]),
         ("arsenal/camo", &[]),

@@ -11,7 +11,7 @@ mod rigs;
 mod scope;
 mod sound;
 pub use ballistics::damage_at;
-pub(super) use camo::MapCache;
+pub(super) use camo::{MapCache, texture};
 pub use models::Models;
 #[cfg(feature = "dev-tools")]
 pub(super) use playback::sample_delta;

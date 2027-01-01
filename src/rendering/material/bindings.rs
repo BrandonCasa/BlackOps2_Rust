@@ -160,9 +160,10 @@ impl SamplerDefinition {
             "aniso4x" => (FilterMode::Linear, 4),
             other => return Err(format!("Unknown original sampler filter {other}")),
         };
-        let mipmap_filter = match self.mip_map.as_str() {
-            "disabled" | "nearest" => MipmapFilterMode::Nearest,
-            "linear" => MipmapFilterMode::Linear,
+        let (mipmap_filter, lod_max_clamp) = match self.mip_map.as_str() {
+            "disabled" => (MipmapFilterMode::Nearest, 0.0),
+            "nearest" => (MipmapFilterMode::Nearest, f32::MAX),
+            "linear" => (MipmapFilterMode::Linear, f32::MAX),
             other => return Err(format!("Unknown original sampler mipMap {other}")),
         };
         let mipmap_filter = if anisotropy_clamp > 1 {
@@ -185,7 +186,7 @@ impl SamplerDefinition {
             min_filter: filter,
             mipmap_filter,
             lod_min_clamp: 0.0,
-            lod_max_clamp: f32::MAX,
+            lod_max_clamp,
             compare: None,
             anisotropy_clamp,
             ..default()
@@ -218,6 +219,27 @@ mod tests {
             assert_eq!(sampler.address_mode_u, AddressMode::ClampToEdge);
             assert_eq!(sampler.address_mode_v, AddressMode::Repeat);
             assert_eq!(sampler.mipmap_filter, MipmapFilterMode::Linear);
+        }
+    }
+
+    #[test]
+    fn disabled_mips_keep_the_base_level_while_nearest_selects_a_level() {
+        for filter in ["linear", "nearest"] {
+            let mut source = SamplerDefinition {
+                clamp_u: false,
+                clamp_v: false,
+                clamp_w: false,
+                filter: filter.into(),
+                mip_map: "disabled".into(),
+            };
+            let base = source.descriptor().unwrap();
+            source.mip_map = "nearest".into();
+            let chain = source.descriptor().unwrap();
+            assert_eq!(base.lod_max_clamp, 0.);
+            assert!(chain.lod_max_clamp > 1.);
+            assert_eq!(base.min_filter, chain.min_filter);
+            assert_eq!(base.mag_filter, chain.mag_filter);
+            assert_eq!(chain.mipmap_filter, MipmapFilterMode::Nearest);
         }
     }
 

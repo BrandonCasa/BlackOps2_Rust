@@ -602,6 +602,27 @@ class ShaderCatalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "families differ"):
             tracking.check(level, assets, reports)
 
+    def test_shared_header_refresh_requires_a_verified_map_program(self):
+        level = "mp_raid"
+        assets, reports = self.library / level, self.reports / level
+        body = "struct SourceVertex {\n    position: vec4f,\n}\n"
+        self.stage(level, "test_lit", body)
+        tracking.refresh_multiplayer(self.library, self.reports, [level])
+        path = assets / "shaders/test_lit.wesl"
+        current = tracking.text(path)
+        stale = "// old lighting\n" + body
+        tracking.write(path, stale)
+        with self.assertRaisesRegex(ValueError, "program header"):
+            tracking.check(level, assets, reports)
+        self.assertEqual(tracking.text(path), stale)
+        tracking.check(level, assets, reports, refresh_header=True)
+        self.assertEqual(tracking.text(path), current)
+        changed = stale + "fn changed() {}\n"
+        tracking.write(path, changed)
+        with self.assertRaisesRegex(ValueError, "program fingerprint"):
+            tracking.check(level, assets, reports, refresh_header=True)
+        self.assertEqual(tracking.text(path), changed)
+
     def test_multiplayer_verification_never_creates_or_replaces_a_catalog(self):
         level = "mp_raid"
         assets, reports = self.library / level, self.reports / level

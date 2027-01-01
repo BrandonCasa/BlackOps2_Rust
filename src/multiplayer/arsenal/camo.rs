@@ -55,6 +55,7 @@ impl Binding {
 #[derive(Deserialize)]
 struct Finish {
     effect: Effect,
+    material: Option<String>,
     textures: Vec<String>,
 }
 
@@ -76,7 +77,9 @@ impl Finish {
     // The manifest groups simple replacement materials and pattern sets
     // under "paint". Only the latter use the weapon's existing alpha mask.
     fn effect(&self, option: &str) -> Effect {
-        if self.effect == Effect::Paint && matches!(option, "carbon" | "bacon" | "toxic" | "mystic")
+        if self.effect == Effect::Paint
+            && (self.material.is_some()
+                || matches!(option, "carbon" | "bacon" | "toxic" | "mystic"))
         {
             Effect::Replacement
         } else {
@@ -85,6 +88,10 @@ impl Finish {
     }
 
     fn material_name(&self) -> Option<String> {
+        if let Some(name) = &self.material {
+            return Some(name.clone());
+        }
+        // Older manifests retained just the texture names.
         let stem = Path::new(&self.textures[0]).file_stem()?.to_str()?;
         let suffix = match stem {
             "diamond_noise" => "diamond",
@@ -96,26 +103,30 @@ impl Finish {
     }
 }
 
-fn texture(server: &AssetServer, path: PathBuf) -> Handle<Image> {
+pub(in crate::multiplayer) fn texture(
+    server: &AssetServer,
+    path: PathBuf,
+    address: ImageAddressMode,
+) -> Handle<Image> {
     server
         .load_builder()
-        .with_settings(|settings: &mut ImageLoaderSettings| {
+        .with_settings(move |settings: &mut ImageLoaderSettings| {
             // Native materials filter encoded color before squaring it.
             // Reveal, distortion, gloss and normal channels are data.
             settings.is_srgb = false;
             settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
             settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
+                address_mode_u: address,
+                address_mode_v: address,
                 anisotropy_clamp: 4,
                 ..ImageSamplerDescriptor::linear()
             });
         })
-        .load(AssetPath::from(path).with_source("library"))
+        .load(AssetPath::from(path).with_source("equipment"))
 }
 
-// The multiplayer GLBs carry color and normal maps only. A shared local
-// installation can also supply the companion maps of the same material.
+// glTF only carries the base color and normal. Read the native MP surface
+// first, using shared records for older exports with the same base image.
 #[derive(Deserialize)]
 struct Surface {
     #[serde(default, rename = "techniqueSet")]
@@ -139,6 +150,7 @@ struct SurfacePass {
     src_blend_rgb: String,
     dst_blend_rgb: String,
     blend_op_rgb: String,
+    alpha_test: String,
     depth_write: Option<bool>,
     polygon_offset: String,
 }
@@ -167,9 +179,10 @@ pub(in crate::multiplayer) struct Maps {
     pub(in crate::multiplayer) normal: Option<Handle<Image>>,
     pub(in crate::multiplayer) detail: Option<Handle<Image>>,
     pub(in crate::multiplayer) cull_back: bool,
-    pub(in crate::multiplayer) lens: Option<Vec3>,
-    pub(in crate::multiplayer) screen_glow: bool,
-    unlit: bool,
+    pub(in crate::multiplayer) pass: Option<GearSurface>,
+    unattenuated_reflection: bool,
+    controls: Vec3,
+    emission: Option<f32>,
     constants: Vec<Constant>,
 }
 
@@ -193,8 +206,7 @@ impl MapCache {
         name: &str,
         base: &mut StandardMaterial,
     ) -> Maps {
-        let lens = GearSurface::select(name, base.alpha_mode) == GearSurface::Lens;
-        if !weapon_surface(name) || (!lens && base.alpha_mode != AlphaMode::Opaque) {
+        if !weapon_surface(name) {
             return Maps::default();
         }
         let mut maps = base
@@ -203,9 +215,8 @@ impl MapCache {
             .and_then(Handle::path)
             .map(|path| Surface::companions(self, server, root, name, path.path()))
             .unwrap_or_default();
-        // Never remove the exported glass opacity or normal map unless all
-        // four native lens slots and the matching technique are present.
-        if lens != maps.lens.is_some() {
+        // Keep glTF coverage and normals until the native pass is complete.
+        if base.alpha_mode != AlphaMode::Opaque && maps.pass.is_none() {
             return Maps::default();
         }
         maps.apply(base);
@@ -215,8 +226,12 @@ impl MapCache {
 
 impl Maps {
     fn apply(&mut self, base: &mut StandardMaterial) {
-        if self.lens.is_some() {
+        if let Some(pass) = self.pass {
             base.base_color = base.base_color.with_alpha(1.);
+            base.alpha_mode = match pass {
+                GearSurface::Masked => AlphaMode::Mask(128. / 255.),
+                _ => AlphaMode::Blend,
+            };
         }
         if let Some(color) = &self.color {
             // Sample the encoded image with the material's anisotropic
@@ -230,7 +245,7 @@ impl Maps {
 
     pub(in crate::multiplayer) fn channels(&self) -> UVec4 {
         UVec4::new(
-            u32::from(self.color.is_some()),
+            u32::from(self.color.is_some()) | (u32::from(self.unattenuated_reflection) << 1),
             u32::from(self.normal.is_some()),
             u32::from(self.specular.is_some()),
             u32::from(self.occlusion.is_some()),
@@ -238,27 +253,21 @@ impl Maps {
     }
 
     pub(in crate::multiplayer) fn detail_and_emission(&self) -> Vec4 {
-        if let Some(controls) = self.lens {
-            return controls.extend(-1.);
-        }
-        let mut values = Vec4::new(0., 0., 0., -1.);
-        for c in &self.constants {
-            if self.detail.is_some() && c.name.as_deref() == Some("detailScale") {
-                values = Vec4::from_array(c.literal).truncate().extend(values.w);
-            }
-            if self.unlit && self.color.is_some() && c.name_hash == Some(2875883048) {
-                values.w = c.literal[0];
-            }
-        }
-        values
+        self.controls.extend(
+            self.emission
+                .filter(|_| self.color.is_some())
+                .unwrap_or(-1.),
+        )
     }
 
-    fn lighting(&self) -> Vec2 {
-        let mut amounts = Vec2::ONE;
+    fn lighting(&self) -> Vec4 {
+        let mut amounts = Vec4::ONE;
         for c in &self.constants {
             match c.name.as_deref() {
-                Some("ReflectionAmount") => amounts.x = c.literal[0],
-                Some("SpecularAmount") => amounts.y = c.literal[0],
+                Some("ReflectionAmount" | "Reflection_Amount") => amounts.x = c.literal[0],
+                Some("SpecularAmount" | "Gloss_Amount") => amounts.y = c.literal[0],
+                Some("Emissive_Amount_Off") => amounts.z = c.literal[0],
+                Some("NormalHeight") => amounts.w = c.literal[0],
                 _ => {}
             }
         }
@@ -286,6 +295,27 @@ impl Maps {
         };
         let scalar = |name, default| value(name, Vec4::splat(default)).x;
         match effect {
+            // All three Toxic layers have stationary UVs and different
+            // parallax depths. The rear layer has its own coverage in alpha.
+            Effect::Toxic => [
+                (
+                    value("Layer1Scale", Vec4::ONE).xy(),
+                    value("Layer2Scale", Vec4::ONE).xy(),
+                )
+                    .into(),
+                (
+                    value("Layer3Scale", Vec4::ONE).xy(),
+                    scalar("Layer1Alpha", 1.),
+                    scalar("Layer2Alpha", 1.),
+                )
+                    .into(),
+                Vec4::new(
+                    scalar("Layer1Depth", 0.),
+                    scalar("Layer2Depth", 0.),
+                    scalar("Layer3Depth", 0.),
+                    0.,
+                ),
+            ],
             Effect::Glow => [
                 Vec4::splat(scalar("Glow_Amount", 1.)),
                 Vec4::ZERO,
@@ -334,36 +364,56 @@ impl Maps {
 }
 
 impl Surface {
+    fn scalar(&self, name: &str, key: u32) -> Option<f32> {
+        self.constants
+            .iter()
+            .find(|c| c.name.as_deref() == Some(name) || c.name_hash == Some(key))
+            .map(|c| c.literal[0])
+    }
+
+    fn reflection_controls(&self) -> Option<Vec2> {
+        Some(Vec2::new(
+            self.scalar("Reflection_Amount", 211931156)?,
+            self.scalar("Specular_Amount", 1307013020)?,
+        ))
+    }
+
     fn lens_controls(&self) -> Option<Vec3> {
         if self.technique != "mc_sw4_3d_optic_lens_4w47028j" || self.region != "litTrans" {
             return None;
         }
-        let scalar = |key| {
-            self.constants
-                .iter()
-                .find(|c| c.name_hash == Some(key))
-                .map(|c| c.literal[0])
-        };
-        // Reflection_Amount, Specular_Amount, Specular_Decay_Threshold.
-        Some(Vec3::new(
-            scalar(211931156)?,
-            scalar(1307013020)?,
-            scalar(994574754)?,
-        ))
+        Some(
+            self.reflection_controls()?
+                .extend(self.scalar("Specular_Decay_Threshold", 994574754)?),
+        )
     }
 
     fn matches(&self, color: &str) -> bool {
         self.textures.iter().any(|slot| {
-            (matches!(slot.name.as_deref(), Some("colorMap" | "SparkleMap"))
-                || slot.name_hash == Some(3053961470))
+            (matches!(
+                slot.name.as_deref(),
+                Some("colorMap" | "Color_Map" | "SparkleMap" | "Layer1Map")
+            ) || slot.name_hash == Some(3053961470))
                 && slot.image == color
         })
     }
 
     fn maps(self, mut load: impl FnMut(&str) -> Option<Handle<Image>>) -> Maps {
-        let unlit = self.technique == "mc_sw4_3d_viewmodel_unlit_j299w86e";
+        let unlit_alpha = match self.technique.as_str() {
+            "mc_sw4_3d_viewmodel_unlit_8216051u" => 0.5,
+            "mc_sw4_3d_viewmodel_unlit_alpha_85z6j5w5" => 1.,
+            _ => 0.,
+        };
+        let unlit = self.technique == "mc_sw4_3d_viewmodel_unlit_j299w86e" || unlit_alpha > 0.;
         let lens = self.lens_controls();
-        let native_color = self.technique.starts_with("mc_lit_sm_") || unlit;
+        let glass = if self.technique == "mc_sw4_3d_viewmodel_transparent_z9z0z75f"
+            && self.region == "litTrans"
+        {
+            self.reflection_controls()
+        } else {
+            None
+        };
+        let scripted = unlit || lens.is_some() || glass.is_some();
         let pass = |entry: usize| {
             self.pass_indices
                 .get(entry)
@@ -382,45 +432,105 @@ impl Surface {
             });
         // The active lit pass is entry 4. Inactive passes can specify
         // backface culling even on a two-sided holographic sight.
-        let cull_back = if lens.is_some() || screen_glow {
-            pass(if screen_glow { 3 } else { 4 }).is_some_and(|p| p.cull == "back")
+        let additive = self.technique == "mc_unlit_add_ww82zw88"
+            && pass(3).is_some_and(|p| {
+                p.src_blend_rgb == "one"
+                    && p.dst_blend_rgb == "one"
+                    && p.blend_op_rgb == "add"
+                    && p.depth_write == Some(false)
+            });
+        let world_glass = self.region == "litTrans"
+            && self.technique.starts_with("mc_lit_sm_")
+            && pass(4).is_some_and(|p| {
+                p.src_blend_rgb == "one"
+                    && p.dst_blend_rgb == "invsrcalpha"
+                    && p.blend_op_rgb == "add"
+                    && p.depth_write == Some(false)
+            });
+        let cutout = pass(4).is_some_and(|p| p.alpha_test == "ge128");
+        let cull_back = if scripted || additive || world_glass {
+            pass(if unlit || additive { 3 } else { 4 }).is_some_and(|p| p.cull == "back")
         } else {
             self.region == "litOpaque"
                 && !self.passes.is_empty()
                 && self.passes.iter().all(|pass| pass.cull == "back")
         };
         let mut maps = Maps {
-            constants: self.constants,
             cull_back,
-            unlit,
+            emission: if unlit {
+                self.scalar("Emissive_Amount", 2875883048)
+            } else if additive {
+                self.constants
+                    .iter()
+                    .find(|c| c.name.as_deref() == Some("scaleRGB"))
+                    .map(|c| c.literal[0])
+            } else {
+                None
+            },
+            constants: self.constants,
             ..default()
         };
         for slot in self.textures {
             let target = match slot.name.as_deref() {
-                Some("colorMap") if native_color => &mut maps.color,
-                _ if (unlit || lens.is_some()) && slot.name_hash == Some(3053961470) => {
+                Some("colorMap") if additive || self.technique.starts_with("mc_lit_sm_") => {
                     &mut maps.color
                 }
+                Some("Color_Map") if scripted => &mut maps.color,
+                _ if scripted && slot.name_hash == Some(3053961470) => &mut maps.color,
                 _ if lens.is_some() && slot.name_hash == Some(2940931118) => &mut maps.specular,
                 // Lenses have a separate gloss image in place of surface detail.
                 _ if lens.is_some() && slot.name_hash == Some(3548237271) => &mut maps.detail,
-                Some("SpecularAndGloss" | "specularMap") => &mut maps.specular,
+                Some("SpecularAndGloss" | "specularMap" | "Specular_Color_Map") => {
+                    &mut maps.specular
+                }
                 Some("occlusionMap") => &mut maps.occlusion,
-                Some("normalMap") => &mut maps.normal,
-                Some("detailMap") => &mut maps.detail,
+                Some("normalMap" | "Normal_Map" | "Camo_Detail_Map") => &mut maps.normal,
+                Some("detailMap" | "Specular_Gloss_Map") => &mut maps.detail,
                 _ if matches!(slot.name_hash, Some(2485960688 | 132570893)) => &mut maps.normal,
                 _ => continue,
             };
             *target = load(&slot.image);
         }
-        if maps.normal.is_some()
-            && maps.color.is_some()
-            && maps.specular.is_some()
-            && maps.detail.is_some()
-        {
-            maps.lens = lens;
+        if maps.color.is_none() {
+            return maps;
         }
-        maps.screen_glow = screen_glow && maps.detail_and_emission().w >= 0.;
+        if let Some(controls) = lens
+            .filter(|_| maps.detail.is_some())
+            .or_else(|| glass.map(|v| v.extend(0.)))
+            && maps.normal.is_some()
+            && maps.specular.is_some()
+        {
+            maps.pass = Some(GearSurface::Lens);
+            maps.controls = controls;
+        } else if maps.emission.is_some() {
+            maps.controls.x = unlit_alpha;
+            maps.pass = if additive {
+                Some(GearSurface::AdditiveGlow)
+            } else if screen_glow {
+                Some(GearSurface::ScreenGlow)
+            } else if unlit_alpha > 0. {
+                Some(GearSurface::Glass)
+            } else {
+                None
+            };
+        } else {
+            if world_glass {
+                maps.pass = Some(GearSurface::WorldGlass);
+                maps.unattenuated_reflection = self.technique
+                    == crate::rendering::material::MaterialDefinition::UNATTENUATED_GLASS;
+            }
+            if cutout {
+                maps.pass = Some(GearSurface::Masked);
+            }
+            if maps.detail.is_some()
+                && let Some(c) = maps
+                    .constants
+                    .iter()
+                    .find(|c| c.name.as_deref() == Some("detailScale"))
+            {
+                maps.controls = Vec4::from_array(c.literal).truncate();
+            }
+        }
         maps
     }
 
@@ -439,7 +549,18 @@ impl Surface {
             .entry((material.to_owned(), stem.to_owned()))
             .or_insert_with(|| {
                 let relative = format!("materials/{material}.json");
-                for directory in ["", "levels/tranzit", "levels/dierise", "levels/buried"] {
+                for directory in [
+                    "multiplayer/arsenal",
+                    "",
+                    "levels/tranzit",
+                    "levels/dierise",
+                    "levels/buried",
+                ] {
+                    let extension = if directory == "multiplayer/arsenal" {
+                        "dds"
+                    } else {
+                        "ktx2"
+                    };
                     let directory = Path::new(directory);
                     let Ok(bytes) = std::fs::read(root.join(directory).join(&relative)) else {
                         continue;
@@ -451,9 +572,11 @@ impl Surface {
                         continue;
                     }
                     return surface.maps(|image| {
-                        let path =
-                            directory.join(format!("images/{}.ktx2", image.replace('*', "_")));
-                        root.join(&path).is_file().then(|| texture(server, path))
+                        let path = directory
+                            .join(format!("images/{}.{extension}", image.replace('*', "_")));
+                        root.join(&path)
+                            .is_file()
+                            .then(|| texture(server, path, ImageAddressMode::Repeat))
                     });
                 }
                 Maps::default()
@@ -477,7 +600,7 @@ struct Camouflage {
     #[uniform(100)]
     detail_scale: Vec4,
     #[uniform(100)]
-    lighting: Vec2,
+    lighting: Vec4,
     #[texture(101)]
     #[sampler(102)]
     pattern: Handle<Image>,
@@ -695,8 +818,13 @@ fn customize(
                     weapon.cull_back || coating.cull_back,
                     mirrored,
                 );
-                let image =
-                    |file: &String| texture(&server, Path::new("multiplayer/arsenal").join(file));
+                let image = |file: &String| {
+                    texture(
+                        &server,
+                        Path::new("multiplayer/arsenal").join(file),
+                        ImageAddressMode::Repeat,
+                    )
+                };
                 let [shape, intensity, movement_or_tint] = coating.controls(effect);
                 let extension = Camouflage {
                     lights: lighting.buffer.clone(),
@@ -746,6 +874,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_shield_glass_keeps_the_full_reflection_through_transparency() {
+        for (technique, color_flags) in [
+            ("mc_lit_sm_b0c0n0s0_21fz2e61", 3), // shield
+            ("mc_lit_sm_b0c0n0s0_91j5z9q9", 1), // EMP grenade
+        ] {
+            let surface: Surface = serde_json::from_value(serde_json::json!({
+                "techniqueSet": technique, "cameraRegion": "litTrans",
+                "stateBitsEntry": [-1,-1,-1,-1,0],
+                "stateBits": [{"srcBlendRgb":"one","dstBlendRgb":"invsrcalpha",
+                    "blendOpRgb":"add","depthWrite":false,"alphaTest":"gt0"}],
+                "textures": [{"name":"colorMap","image":"glass"},
+                    {"name":"specularMap","image":"reflection"}]
+            }))
+            .unwrap();
+            let maps = surface.maps(|_| Some(Handle::default()));
+            assert_eq!(maps.pass, Some(GearSurface::WorldGlass));
+            assert_eq!(maps.channels(), UVec4::new(color_flags, 0, 1, 0));
+        }
+    }
+
+    #[test]
+    fn multiplayer_glass_uses_named_controls_and_packed_gloss() {
+        let surface: Surface = serde_json::from_value(serde_json::json!({
+            "techniqueSet":"mc_sw4_3d_viewmodel_transparent_z9z0z75f",
+            "cameraRegion":"litTrans",
+            "textures":[{"name":"Color_Map","image":"glass"},
+                {"name":"Normal_Map","image":"slope"},
+                {"name":"SpecularAndGloss","image":"spec"}],
+            "constants":[{"name":"Reflection_Amount","literal":[0.2,0,0,1]},
+                {"name":"Specular_Amount","literal":[1,0,0,1]}]
+        }))
+        .unwrap();
+        assert!(surface.matches("glass"));
+        let mut maps = surface.maps(|_| Some(Handle::default()));
+        assert_eq!(maps.channels(), UVec4::new(1, 1, 1, 0));
+        assert_eq!(maps.pass, Some(GearSurface::Lens));
+        assert_eq!(maps.detail_and_emission(), Vec4::new(0.2, 1., 0., -1.));
+        let mut base = StandardMaterial {
+            alpha_mode: AlphaMode::Mask(0.45),
+            ..default()
+        };
+        maps.apply(&mut base);
+        assert_eq!(base.alpha_mode, AlphaMode::Blend);
+    }
+
+    #[test]
+    fn three_layer_finish_preserves_independent_scales_depths_and_light() {
+        let surface: Surface = serde_json::from_value(serde_json::json!({
+            "textures":[{"name":"Layer1Map","image":"front"}],
+            "constants":[{"name":"Layer2Scale","literal":[1.5,1.2,0,1]},
+                {"name":"Layer3Scale","literal":[1.5,0.75,0,1]},
+                {"name":"Layer1Depth","literal":[0.07,0,0,1]},
+                {"name":"Layer2Depth","literal":[0.1,0,0,1]},
+                {"name":"Layer3Depth","literal":[0.02,0,0,1]},
+                {"name":"Layer1Alpha","literal":[1.1,0,0,1]},
+                {"name":"Layer2Alpha","literal":[4,0,0,1]},
+                {"name":"Reflection_Amount","literal":[0.5,0,0,1]},
+                {"name":"Emissive_Amount_Off","literal":[3.5,0,0,1]},
+                {"name":"NormalHeight","literal":[0.5,0,0,1]}]
+        }))
+        .unwrap();
+        assert!(surface.matches("front"));
+        let maps = surface.maps(|_| None);
+        assert_eq!(maps.lighting(), Vec4::new(0.5, 1., 3.5, 0.5));
+        assert_eq!(
+            maps.controls(Effect::Toxic),
+            [
+                Vec4::new(1., 1., 1.5, 1.2),
+                Vec4::new(1.5, 0.75, 1.1, 4.),
+                Vec4::new(0.07, 0.1, 0.02, 0.),
+            ]
+        );
+    }
+
+    #[test]
     fn tritium_reads_active_emissive_state_and_requires_a_complete_glow() {
         let surface = |active| {
             serde_json::from_value::<Surface>(serde_json::json!({
@@ -762,16 +965,17 @@ mod tests {
         };
         let load = |_: &str| Some(Handle::default());
         let glow = surface(1).maps(load);
-        assert!(glow.screen_glow && glow.cull_back);
+        assert_eq!(glow.pass, Some(GearSurface::ScreenGlow));
+        assert!(glow.cull_back);
         assert_eq!(glow.detail_and_emission().w, 1.);
-        assert!(!surface(0).maps(load).screen_glow);
-        assert!(!surface(1).maps(|_| None).screen_glow);
+        assert_eq!(surface(0).maps(load).pass, None);
+        assert_eq!(surface(1).maps(|_| None).pass, None);
         let mut solid = surface(1);
         solid.passes[1].depth_write = Some(true);
-        assert!(!solid.maps(load).screen_glow);
+        assert_eq!(solid.maps(load).pass, None);
         let mut missing = surface(1);
         missing.constants.clear();
-        assert!(!missing.maps(load).screen_glow);
+        assert_eq!(missing.maps(load).pass, None);
     }
 
     #[test]
@@ -799,7 +1003,7 @@ mod tests {
         for lit in [0, 1] {
             let mut maps = surface(lit).maps(|_| Some(Handle::default()));
             assert_eq!(maps.cull_back, lit == 1);
-            assert_eq!(maps.lens, Some(Vec3::new(3., 0.5, 0.2)));
+            assert_eq!(maps.pass, Some(GearSurface::Lens));
             let mut base = StandardMaterial {
                 alpha_mode: AlphaMode::Blend,
                 base_color: Color::srgba(1., 1., 1., 0.2),
@@ -812,7 +1016,7 @@ mod tests {
         }
         for missing in ["glass", "slopes", "specular", "gloss"] {
             let maps = surface(1).maps(|slot| (slot != missing).then(Handle::default));
-            assert_eq!(maps.lens, None);
+            assert_eq!(maps.pass, None);
         }
         let mut sniper = surface(1);
         sniper.technique = "mc_sw4_3d_viewmodel_transparent_z9z0z75f".into();
@@ -844,6 +1048,7 @@ mod tests {
     fn replacement_materials_with_plain_color_maps_bypass_weapon_paint_mask() {
         let finish = Finish {
             effect: Effect::Paint,
+            material: None,
             textures: vec![],
         };
         for option in ["carbon", "bacon", "mystic", "toxic"] {
@@ -852,6 +1057,7 @@ mod tests {
         assert_eq!(finish.effect("tiger_blue"), Effect::Paint);
         let animated = Finish {
             effect: Effect::Toxic,
+            material: None,
             textures: vec![],
         };
         assert_eq!(animated.effect("toxic"), Effect::Toxic);
@@ -975,8 +1181,8 @@ mod tests {
         )
         .unwrap();
         let maps = surface.maps(|_| None);
-        assert_eq!(maps.lighting(), Vec2::new(0.5, 2.));
-        assert_eq!(Maps::default().lighting(), Vec2::ONE);
+        assert_eq!(maps.lighting(), Vec4::new(0.5, 2., 1., 1.));
+        assert_eq!(Maps::default().lighting(), Vec4::ONE);
     }
 
     #[test]
@@ -1015,6 +1221,7 @@ mod tests {
         let material = |file: &str| {
             Finish {
                 effect: Effect::Metal,
+                material: None,
                 textures: vec![format!("images/{file}.dds")],
             }
             .material_name()

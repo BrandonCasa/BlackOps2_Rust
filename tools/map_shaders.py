@@ -626,6 +626,13 @@ def translate(family, records, technique, model, cache_dir):
     return body, program
 
 
+def write_module(path, wesl):
+    # Replace the file so a refresh never edits a hard-linked installation.
+    temporary = path.with_suffix(".wesl.tmp")
+    temporary.write_text(wesl, encoding="utf-8")
+    temporary.replace(path)
+
+
 def export(assets, oat, reports, zones, cache_dir=None):
     output = assets / "shaders"
     dump = reports / "map-shaders"
@@ -668,9 +675,7 @@ def export(assets, oat, reports, zones, cache_dir=None):
             wesl = header + body
             module_path = output / (family + ".wesl")
             if not module_path.is_file() or module_path.read_text(encoding="utf-8") != wesl:
-                temporary = module_path.with_suffix(".wesl.tmp")
-                temporary.write_text(wesl, encoding="utf-8")
-                temporary.replace(module_path)
+                write_module(module_path, wesl)
             programs[family] = program
             coverage[family] = dict(model=model, technique=selected, materials=[])
         try:

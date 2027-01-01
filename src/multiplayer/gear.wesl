@@ -59,15 +59,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let uv = projected_mask(in, controls.y);
         projected.uv = saturate(uv);
         let surface = pbr_input_from_standard_material(projected, front);
-        // Keep the red aiming mark's encoded coverage. The much broader
-        // green halo contributes light, and must remain in linear space.
-        let rgb = max(surface.material.base_color.rgb, vec3f(0.));
-        let mask = select(1.055 * pow(rgb, vec3f(1. / 2.4)) - vec3f(.055),
-            12.92 * rgb, rgb <= vec3f(.0031308));
+        // All three channels are data: mark, halo and background coverage.
+        let mask = surface.material.base_color.rgb;
         let dynamic = controls.y > 0.;
         let noise_uv = select(in.position.xy / view.viewport.zw, in.uv, dynamic) * controls.x;
         let noise = textureSample(reticle_noise, reticle_sampler, noise_uv).r;
-        let halo = pow(saturate(rgb.g), controls.z) * glow.rgb * noise;
+        let halo = pow(saturate(mask.g), max(0., controls.z)) * glow.rgb * noise;
         let mark = mask.r * tint.yzw * (1. - noise * controls.w);
         let fade = select(1., saturate(frame.parameters.z * 2.), dynamic);
         let inside = all(abs(uv - vec2f(0.5)) <= vec2f(0.5));
@@ -80,26 +77,35 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         out.color = vec4<f32>(surface.material.base_color.rgb * 0.035, 0.0);
     }
     @if(OPTIC_LENS) {
-        // See native_optic_fragment. A head-on lens transmits the scene.
-        // Only grazing rays pick up the reflected probe and sun highlight.
+        // Optical lenses have a separate gloss map and fade reflections
+        // head-on. Other transparent viewmodel parts pack gloss in alpha.
         var surface = pbr_input_from_standard_material(in, front);
         let lens = gear.detail_and_emission.xyz;
         let color = surface.material.base_color;
         let facing = dot(normalize(surface.world_normal), surface.V);
-        let decay = smoothstep(0., max(lens.z, 1e-6), 1. - facing);
+        let optical = lens.z > 0.;
+        let decay = select(1., smoothstep(0., max(lens.z, 1e-6), 1. - facing), optical);
         @if(VERTEX_TANGENTS) {
             surface.N = weapon_normal(in.uv, surface.world_normal, in.world_tangent,
                 normal_map, detail_map, normal_sampler, vec3f(0.));
         }
-        let spec = textureSampleBias(specular_map, specular_sampler, in.uv, view.mip_bias).rgb;
-        let gloss = textureSampleBias(detail_map, specular_sampler, in.uv, view.mip_bias).r;
+        let spec = textureSampleBias(specular_map, specular_sampler, in.uv, view.mip_bias);
+        var gloss = spec.a;
+        if optical {
+            gloss = textureSampleBias(detail_map, specular_sampler, in.uv, view.mip_bias).r;
+        }
         surface.material.base_color = vec4f(color.rgb * color.rgb, sqrt(color.a));
         surface.material.metallic = 0.;
-        surface.material.reflectance = spec / .4;
+        surface.material.reflectance = spec.rgb / .4;
         out.color = shade(surface, gloss, lens.xy * (decay / max(color.a, 1. / 255.)));
         if color.a <= 0. { discard; }
     }
-    @if(!OPTIC_RETICLE && !OPTIC_SCANNER && !OPTIC_LENS) {
+    @if(ADDITIVE_SIGHT) {
+        let surface = pbr_input_from_standard_material(in, front);
+        let light = surface.material.base_color.rgb * sqrt(gear.detail_and_emission.w * frame.parameters.x);
+        out.color = vec4f(light, 0.);
+    }
+    @if(!OPTIC_RETICLE && !OPTIC_SCANNER && !OPTIC_LENS && !ADDITIVE_SIGHT) {
         var surface = pbr_input_from_standard_material(in, front);
         var gloss = -1.;
         @if(VERTEX_UVS_A) {
@@ -108,13 +114,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             if channels.x != 0u {
                 let encoded = surface.material.base_color.rgb;
                 if controls.w >= 0. {
-                    // ViewmodelOpaque (tritium dots) bypasses scene lighting.
+                    // Tritium dots are opaque. Crosshairs use sqrt(alpha),
+                    // while the scope shade uses the original coverage.
                     let emission = encoded * controls.w;
-                    out.color = vec4f(emission * emission, 1.);
+                    var alpha = 1.;
+                    if controls.x > 0. {
+                        let coverage = surface.material.base_color.a;
+                        alpha = select(coverage, sqrt(coverage), controls.x == 0.5);
+                    }
+                    out.color = vec4f(emission * emission, alpha);
                     return out;
                 }
                 // Alpha stores the optional camo mask on bare metal.
-                surface.material.base_color = vec4f(encoded * encoded, 1.);
+                @if(WORLD_GLASS || MAY_DISCARD)
+                let alpha = surface.material.base_color.a;
+                @else
+                let alpha = 1.;
+                surface.material.base_color = vec4f(encoded * encoded, alpha);
             }
             @if(VERTEX_TANGENTS) {
                 if channels.y != 0u {
@@ -139,7 +155,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
                 surface.material.perceptual_roughness, surface.N);
         }
         surface.material.base_color = alpha_discard(surface.material.flags, surface.material.alpha_cutoff, surface.material.base_color);
+        @if(WORLD_GLASS) {
+            // Native shield glass keeps its environment reflection when the
+            // diffuse layer is nearly transparent. EMP glass attenuates both.
+            if (gear.channels.x & 2u) != 0u {
+                surface.specular_occlusion /= max(surface.material.base_color.a, 1e-6);
+            }
+        }
         out.color = shade(surface, gloss, vec2f(1.));
+        @if(WORLD_GLASS) {
+            // Premultiply in scene-linear space before encoding for film.
+            if out.color.a <= 0. { discard; }
+            let coverage = sqrt(out.color.a);
+            out.color = vec4f(out.color.rgb * coverage, coverage);
+        }
     }
     return out;
 }

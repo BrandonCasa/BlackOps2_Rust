@@ -19,6 +19,23 @@ ART = ROOT / "target/assets/multiplayer/arsenal"
 
 
 class ArsenalTests(unittest.TestCase):
+    def test_native_material_keeps_the_active_pass_and_only_stages_bound_maps(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "materials/mc"
+            folder.mkdir(parents=True)
+            surface = dict(stateBitsEntry=[-1, -1, 0, -1, 1], constants=[dict(name="Reflection_Amount")],
+                           textures=[dict(name="Specular_Color_Map", image="spec"),
+                                     dict(name="Specular_Gloss_Map", image="gloss"),
+                                     dict(name="Normal_Map", image="normal"),
+                                     dict(name="Color_Map", image="color"),
+                                     dict(name="radiantDiffuseMap", image="editor")])
+            write(folder / "lens.json", surface)
+            images = Images([root], root / "out")
+            images.surfaces.add("mc/lens")
+            self.assertEqual(images.surface_textures(), {"color", "spec", "gloss", "normal"})
+            self.assertEqual(json.loads((root / "out/materials/mc/lens.json").read_bytes()), surface)
+
     def test_diamond_uses_both_maps_and_keeps_gold_trim_separate(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -47,7 +64,9 @@ class ArsenalTests(unittest.TestCase):
                 binding = palette["bindings"][part]["diamond"]
                 self.assertEqual(binding["uv"], uv)
                 textures = [f"images/{name}.dds" for name in files]
-                self.assertEqual(palette["finishes"][binding["finish"]], dict(effect=effect, textures=textures))
+                self.assertEqual(palette["finishes"][binding["finish"]],
+                                 dict(effect=effect, material="diamond" if part == "body" else "gold",
+                                      textures=textures))
                 for path in textures:
                     self.assertEqual((root / "out" / path).read_bytes(), (root / path).read_bytes())
 
@@ -155,6 +174,30 @@ class ExportedArsenalTests(unittest.TestCase):
     def setUpClass(cls):
         cls.data = json.loads((ART / "manifest.json").read_bytes())
         cls.items = json.loads(CATALOG.read_bytes())
+
+    def test_equipped_camo_receivers_and_replacements_resolve_mp_materials(self):
+        palette = self.data["camos"]
+        mounted = set()
+        for path in (ART / "models").glob("*.glb"):
+            scene = gltf(path)
+            for material in scene.get("materials", []):
+                name = material["name"]
+                if name not in palette["bindings"]:
+                    continue
+                index = material["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+                image = scene["images"][scene["textures"][index]["source"]]
+                mounted.add((name, Path(image["uri"]).stem))
+        self.assertTrue(mounted)
+        replacements = {(style["material"], Path(style["textures"][0]).stem)
+                        for style in palette["finishes"] if style["material"]}
+        self.assertTrue(replacements)
+        for name, image in mounted | replacements:
+            surface = json.loads((ART / "materials" / (name + ".json")).read_bytes())
+            images = {t["name"]: t["image"] for t in surface["textures"] if "name" in t}
+            self.assertIn(image, {images.get(key) for key in ("colorMap", "Color_Map", "Layer1Map", "SparkleMap")}, name)
+            for key in ("normalMap", "specularMap", "occlusionMap", "detailMap", "Camo_Detail_Map", "SpecularAndGloss"):
+                if key in images and images[key] != "$identitynormalmap":
+                    self.assertTrue((ART / "images" / (images[key] + ".dds")).is_file(), (name, key))
 
     def test_every_map_has_the_full_faction_set(self):
         maps = self.data["actors"]

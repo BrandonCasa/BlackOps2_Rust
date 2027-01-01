@@ -56,14 +56,44 @@ fn separation(r: Receiver, offset: vec2<i32>, z: f32) -> vec3<f32> {
     return r.ray * (z - r.z) + vec3<f32>(vec2<f32>(offset) * r.pitch * (z / r.z), 0.0);
 }
 
-fn horizon(r: Receiver, offset: vec2<i32>) -> f32 {
-    let z = sample_z(r, offset);
-    if z <= 0.0 { return 0.0; }
-    let delta = separation(r, offset, z);
-    let d2 = max(dot(delta, delta), 1e-10);
-    let height = dot(r.normal, delta) - r.bias;
-    let angle = saturate(height * inverseSqrt(d2) - 0.08);
-    return angle * saturate(1.0 - d2 / (r.radius * r.radius));
+// T6's world SSAO uses camera-space inches. Its sample footprint is set
+// by r_ssaoScale, separately from the directional contact ray length.
+fn world_ambient(r: Receiver) -> f32 {
+    let inches = r.z / 0.0254;
+    if inches > 200.0 { return 1.0; }
+    let scale = 50.0;
+    let radius = 12.0;
+    let bias = 0.55;
+    let intensity = 0.53;
+    let p = r.pixel;
+    let phase = f32(10 * ((3 * p.x) ^ (p.x * p.y + p.y)));
+    var obscurance = 0.0;
+    for (var i = 0; i < 9; i++) {
+        let step_index = f32(i) + 0.5;
+        let angle = phase + step_index * 4.884444;
+        let distance_px = -scale * radius * step_index / (9.0 * inches);
+        let offset = vec2<i32>(vec2f(cos(angle), sin(angle)) * distance_px);
+
+        // The minify pass picks one texel per 2x2 block. Follow its alternating
+        // parity back to full resolution without creating a second depth pyramid.
+        let level = clamp(i32(floor(log2(-distance_px))) - 3, 0, 5);
+        var q = (p + offset) >> vec2u(u32(level));
+        for (var j = 0; j < level; j++) {
+            q = 2 * q + (vec2i(1) - (q.yx & vec2i(1)));
+        }
+        let z = sample_z(r, q - p);
+        if z <= 0.0 { continue; }
+        let delta = separation(r, offset, z) / 0.0254;
+        let d2 = dot(delta, delta);
+        if d2 < radius * radius {
+            obscurance += max(0.0, dot(r.normal, delta) - bias) / (d2 + 1e-6);
+        }
+    }
+    let ao = max(0.0, 1.0 - (2.0 / 9.0) * obscurance);
+    // The apply pass multiplies encoded scene colour. Resolve expects
+    // linear visibility and takes the square root after filtering.
+    let encoded = (0.1 + saturate(1.0 - intensity * (1.0 - ao * ao * ao))) / 1.1;
+    return encoded * encoded;
 }
 
 // Integrate the horizon at finger scale. A sample must be part of the same
@@ -164,19 +194,8 @@ fn contacts(input: Input, late_pass: bool) -> vec4<f32> {
         let fade = 1. - smoothstep(1.1, 2., r.z);
         return vec4<f32>(mix(1., visibility, fade), -r.z, dx, dy);
     }
-    // The short horizon catches finger/stock and foot/floor contacts even
-    // in ambient light. Count each direction only once across both rings.
-    let inner = i32(clamp(round(pixels * 0.12), 1.0, 5.0));
-    let outer = i32(clamp(round(pixels * 0.44), 2.0, 18.0));
-    let axes = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(0, 1),
-                                   vec2<i32>(-1, 0), vec2<i32>(0, -1));
-    var occlusion = 0.0;
-    for (var i = 0; i < 4; i++) {
-        occlusion += max(horizon(r, axes[i] * inner), horizon(r, axes[i] * outer));
-    }
-    let ambient = occlusion * 0.105;
     let fade = smoothstep(1.5, 4.0, pixels) * (1.0 - smoothstep(18.0, 30.0, r.z));
-    let visibility = 1.0 - min(0.42, ambient + 0.2 * sun_contact(r)) * fade;
+    let visibility = world_ambient(r) * (1.0 - 0.2 * sun_contact(r) * fade);
     return vec4<f32>(visibility, r.z, dx, dy);
 }
 
