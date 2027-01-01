@@ -135,24 +135,29 @@ impl ActorLighting {
 
 impl WorldDrawDefinition {
     pub(crate) fn actor_lighting(
-        self,
-        root: &Path,
-        grid: super::light_grid::GridDefinition,
+        mut self,
         fog: super::fog::WorldFogDefinition,
+        (sky, terms): (Handle<Image>, [Vec3; 9]),
+        direct: Vec3,
     ) -> Result<ActorLighting, String> {
         fog.validate()?;
         self.reflection.validate()?;
+        self.reflection.actor_sky = Some((sky, super::lighting::pack_irradiance(&terms)));
+        // The standalone probe stores linear stage radiance. The atlas and
+        // particles use pre-exposure native light units. Leave the probe SH
+        // in its own units so the model shader's grid/probe ratio also
+        // corrects the reflected term. Reserve two stops for direct light.
+        let ambient = terms.map(|v| v * (0.25 * fog.sky_exposure()));
         Ok(ActorLighting {
-            grid: grid.load(
-                root,
-                self.primary_lights.len(),
-                self.sun_primary_light_index,
-            )?,
+            grid: super::model_lighting::ModelLightingSource {
+                grid: super::light_grid::LightGrid::OpenSky.into(),
+                coefficients: super::lighting::LightingCoefficients::sky(&ambient).into(),
+            },
             reflection: self.reflection,
             lights: crate::native_fx::lighting::Source {
-                primary: self.primary_lights,
-                sun: fog.initial_sun_light().diffuse_color.truncate(),
-                sun_index: self.sun_primary_light_index,
+                primary: vec![],
+                sun: direct,
+                sun_index: 255,
             },
             fog,
             outdoor: self.outdoor_image,

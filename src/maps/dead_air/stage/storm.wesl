@@ -17,6 +17,19 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var finishes_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var reflection_map: texture_cube<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var reflection_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> diffuse_sky: array<vec4<f32>, 9>;
+
+// Evaluate the same cosine-filtered RGB sky that lights native actors.
+// The direction coefficients follow the engine's Z-up convention.
+fn sky_irradiance(normal: vec3<f32>) -> vec3<f32> {
+    let n = vec3<f32>(normal.x, -normal.z, normal.y);
+    let c = diffuse_sky[0].rgb
+        + diffuse_sky[1].rgb * n.x + diffuse_sky[2].rgb * n.y + diffuse_sky[3].rgb * n.z
+        + diffuse_sky[4].rgb * (n.z * n.x) + diffuse_sky[5].rgb * (n.z * n.y)
+        + diffuse_sky[6].rgb * (n.x * n.y) + diffuse_sky[7].rgb * (3. * n.z * n.z - 1.)
+        + diffuse_sky[8].rgb * (n.x * n.x - n.y * n.y);
+    return max(c, vec3<f32>(0.));
+}
 
 struct Pixel {
     @location(0) color: vec4<f32>,
@@ -519,7 +532,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
         s.material.perceptual_roughness = material_roughness(s.material.perceptual_roughness, s.N);
         // A finite corona cannot produce the unbounded mirror glint of a
         // punctual sun. Compress its peak without desaturating the metal.
-        let radiance = apply_pbr_lighting(s).rgb;
+        var radiance = apply_pbr_lighting(s).rgb;
+        @if(DA_ASSET) {
+            // The station's painted surfaces have baked ambient. Imported
+            // gear and clothing instead follow their skinned world normals.
+            // Keep the metallic response in the filtered specular pass.
+            let diffuse = s.material.base_color.rgb * (1. - s.material.metallic)
+                * (vec3<f32>(1.) - f0) * s.diffuse_occlusion;
+            radiance += sky_irradiance(s.N) * diffuse * mix(0.25, 0.045, shelter);
+        }
         let peak = max(radiance.r, max(radiance.g, radiance.b));
         let lit = radiance / (1. + max(0., peak - 0.24) * 1.29);
         let filtered = s.material.perceptual_roughness;

@@ -5,6 +5,9 @@ use serde::Deserialize;
 #[derive(Resource, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReflectionWorld {
+    /// Standalone scenes may supply a local sky in native source axes.
+    #[serde(skip)]
+    pub actor_sky: Option<(Handle<Image>, [Vec4; 3])>,
     #[serde(rename = "reflectionProbes")]
     pub probes: Vec<ReflectionProbe>,
     reflection_cells: Vec<Vec<u8>>,
@@ -90,6 +93,9 @@ impl ReflectionWorld {
 
     pub(crate) fn select(&self, origin: Vec3) -> usize {
         assert!(origin.is_finite());
+        if self.actor_sky.is_some() {
+            return 0;
+        }
         let origin = origin.to_array();
         for (index, probe) in self.probes.iter().enumerate().skip(1) {
             if probe.probe_volumes.iter().any(|volume| {

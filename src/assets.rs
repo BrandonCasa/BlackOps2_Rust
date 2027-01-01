@@ -469,8 +469,8 @@ pub(crate) struct WorldGraphics {
     draws: crate::rendering::world::LoadedWorld,
 }
 
-/// The platform only borrows the export's actor lighting. Loading a whole
-/// world would also place the donor level's geometry under the deck.
+/// Keep native fog and effect bindings without placing the donor level's
+/// geometry, local lamps or baked lighting volumes under the deck.
 pub(crate) fn platform_lighting(
     root: &Path,
     game: &GameDefinition,
@@ -479,7 +479,11 @@ pub(crate) fn platform_lighting(
     if data.zone != game.map.assets().zone() {
         return Err("Dead Air requires the Origins export".into());
     }
-    data.draws.actor_lighting(root, data.light_grid, data.fog)
+    data.draws.actor_lighting(
+        data.fog,
+        crate::maps::dead_air::stage::actor_sky(),
+        crate::maps::dead_air::stage::ACTOR_FILL,
+    )
 }
 
 impl WorldGraphics {

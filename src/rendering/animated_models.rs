@@ -938,10 +938,13 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
             camo.as_deref()
                 .expect("Pack-a-Punch materials for upgraded weapons")
         });
-        let source_probe = &probes.probes[probe];
-        let probe_image = super::material::image(&server, &source_probe.reflection_image);
-        let sh =
-            std::array::from_fn(|i| Vec4::from_slice(&source_probe.lighting_sh[i * 4..i * 4 + 4]));
+        let (probe_image, sh) = probes.actor_sky.clone().unwrap_or_else(|| {
+            let source = &probes.probes[probe];
+            (
+                super::material::image(&server, &source.reflection_image),
+                std::array::from_fn(|i| Vec4::from_slice(&source.lighting_sh[i * 4..i * 4 + 4])),
+            )
+        });
         let mut surfaces = Vec::new();
         for (index, surface) in model.definition.lods[lod].surfaces.iter().enumerate() {
             let source = &model.materials[&surface.material_file];

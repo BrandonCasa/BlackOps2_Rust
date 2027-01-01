@@ -70,6 +70,10 @@ struct ExposureVolume {
 }
 
 impl WorldFogDefinition {
+    pub(super) fn sky_exposure(&self) -> f32 {
+        2.0_f32.powf(self.sun.exposure + 2.)
+    }
+
     pub(crate) fn initial_sun_light(&self) -> super::native_water::SunLightDefinition {
         super::native_water::SunLightDefinition::from_world_sun(
             Vec3::from_array(self.sun.angles),

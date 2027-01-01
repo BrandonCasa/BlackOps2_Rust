@@ -30,6 +30,12 @@ pub(crate) struct StaticLighting {
 }
 
 impl LightingCoefficients {
+    pub(super) fn sky(terms: &[Vec3; 9]) -> Self {
+        Self {
+            coefficients: vec![std::array::from_fn(|i| encode_sh(terms[i / 3][i % 3]))],
+        }
+    }
+
     fn weighted(&self, index: u16, weight: f32) -> [Vec3; 9] {
         let packed = &self.coefficients[usize::from(index)];
         std::array::from_fn(|i| {
@@ -114,32 +120,39 @@ impl LightingCoefficients {
             texels[offset + 3] = 255;
         }
 
-        let ambient = luminance(coefficients[0]) + 0.0001;
-        let chromaticity = coefficients[0] * ambient.recip();
-        let quadratic_z = luminance(coefficients[7]);
-        let sh = [
-            Vec4::new(
-                chromaticity.x,
-                chromaticity.y,
-                chromaticity.z,
-                quadratic_z * 3.0,
-            ),
-            Vec4::new(
-                luminance(coefficients[1]),
-                luminance(coefficients[2]),
-                luminance(coefficients[3]),
-                ambient - quadratic_z,
-            ),
-            Vec4::new(
-                luminance(coefficients[4]),
-                luminance(coefficients[5]),
-                luminance(coefficients[6]),
-                luminance(coefficients[8]),
-            ),
-        ];
-
-        StaticLighting { texels, sh }
+        StaticLighting {
+            texels,
+            sh: pack_irradiance(&coefficients),
+        }
     }
+}
+
+/// Native model shaders compare local illumination and probe irradiance in
+/// the same compressed spherical-harmonic basis.
+pub(crate) fn pack_irradiance(coefficients: &[Vec3; 9]) -> [Vec4; 3] {
+    let ambient = luminance(coefficients[0]) + 0.0001;
+    let chromaticity = coefficients[0] * ambient.recip();
+    let quadratic_z = luminance(coefficients[7]);
+    [
+        Vec4::new(
+            chromaticity.x,
+            chromaticity.y,
+            chromaticity.z,
+            quadratic_z * 3.0,
+        ),
+        Vec4::new(
+            luminance(coefficients[1]),
+            luminance(coefficients[2]),
+            luminance(coefficients[3]),
+            ambient - quadratic_z,
+        ),
+        Vec4::new(
+            luminance(coefficients[4]),
+            luminance(coefficients[5]),
+            luminance(coefficients[6]),
+            luminance(coefficients[8]),
+        ),
+    ]
 }
 
 fn decode(value: u16) -> f32 {
@@ -169,9 +182,12 @@ fn encode_texel(value: f32) -> u8 {
     ((value.min(32.0) * 0.03125).sqrt() * 255.0) as u8
 }
 
+fn encode_sh(value: f32) -> u16 {
+    ((value.clamp(-16.0, 16.0) + 16.0) * 2047.9688 + 0.5) as u16
+}
+
 fn quantize_sh(value: f32) -> f32 {
-    let packed = ((value.clamp(-16.0, 16.0) + 16.0) * 2047.9688 + 0.5) as u16;
-    decode(packed)
+    decode(encode_sh(value))
 }
 
 pub(crate) fn grid_coordinates(slot: u16, visibility: u8) -> Vec4 {

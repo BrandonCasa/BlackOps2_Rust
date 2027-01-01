@@ -4,6 +4,7 @@ mod evacuation;
 pub(crate) mod exports;
 mod horizon;
 mod pbr;
+pub(crate) use pbr::actor_sky;
 mod quay;
 pub(crate) mod rig;
 
@@ -32,6 +33,8 @@ use bevy_pbr::{
 const ECLIPSE: Vec3 = Vec3::new(0.43, 0.23, -1.);
 const ECLIPSE_TINT: Vec3 = Vec3::new(1., 0.565, 0.30);
 pub(crate) const SKY_FILL: Vec3 = Vec3::new(-0.64, 1., 0.62);
+/// Native actors and particles share this blue-grey diffuse sky key.
+pub(crate) const ACTOR_FILL: Vec3 = Vec3::new(2.25, 3.36, 4.72);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Finish {
@@ -53,6 +56,8 @@ pub(crate) struct Storm {
     #[texture(103, dimension = "cube")]
     #[sampler(104)]
     probe: Handle<Image>,
+    #[uniform(105)]
+    diffuse_sky: [Vec4; 9],
 }
 
 impl From<&Storm> for Finish {
@@ -79,6 +84,7 @@ pub(crate) fn surface(color: Color) -> Surface {
             broadcast: Vec2::ZERO,
             finishes: pbr::MAPS,
             probe: pbr::PROBE,
+            diffuse_sky: pbr::actor_sky().1.map(|term| term.extend(0.)),
         },
     }
 }
