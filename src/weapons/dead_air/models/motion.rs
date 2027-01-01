@@ -2,6 +2,7 @@
 //! No separate animation timer can drift past an interrupted reload, and a
 //! replicated action can be sampled at any point without replaying a shot.
 mod hands;
+mod library;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,7 @@ use crate::{
     weapons::{ShellPhase, WeaponAction, WeaponInventory, WeaponSignal},
 };
 use bevy::prelude::*;
+pub(crate) use hands::bend as bend_arm;
 use std::f32::consts::TAU;
 
 pub(super) fn install(app: &mut App) {
@@ -34,7 +36,8 @@ pub(super) fn inspect_hands(world: &World, weapon: &WeaponId) -> serde_json::Val
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mechanism {
+#[repr(u8)]
+pub(crate) enum Mechanism {
     Riptide,
     Cutlass,
     Morse,
@@ -53,7 +56,7 @@ pub(super) fn grip_points(id: &WeaponId) -> (Vec3, Vec3) {
 }
 
 impl Mechanism {
-    fn of(id: &WeaponId) -> Option<Self> {
+    pub(crate) fn of(id: &WeaponId) -> Option<Self> {
         use crate::weapons::dead_air::*;
         Some(match id.0.as_str() {
             RIPTIDE | WHITEWATER => Riptide,
@@ -77,7 +80,7 @@ impl Mechanism {
             Harpoon => [Vec3::new(-948., -82., 0.), Vec3::new(-535., -54., 0.)],
             Corona => [Vec3::new(-326., -84., 0.), Vec3::new(-304., -97., -18.)],
             Siren => [Vec3::new(-769., -65., 0.), Vec3::new(-439., -43., 0.)],
-            Relay => [Vec3::new(-790., -90., 0.), Vec3::new(-419., -55., 0.)],
+            Relay => [Vec3::new(-759., -123., 0.), Vec3::new(-185., -77., 0.)],
             Undertow => [Vec3::new(-410., -74., 0.), Vec3::new(-114., -50., 0.)],
         }
     }
@@ -90,23 +93,23 @@ impl Mechanism {
             Harpoon => (-894., -36.),
             Corona => (-286., -47.),
             Siren => (-729., -36.),
-            Relay => (-750., -62.),
+            Relay => (-708., -70.),
             Undertow => (-371., -45.),
         };
         Vec3::new(x, y, 0.)
     }
 
-    // Rearward stroke, muzzle climb, recovery time, and reload cant.
-    fn handling(self) -> (f32, f32, f32, f32) {
+    // Seconds from ignition through the final recovery key.
+    fn recovery(self) -> f32 {
         match self {
-            Riptide => (12., 1.55, 0.11, 32.),
-            Cutlass => (45., 6.4, 0.29, -42.),
-            Morse => (17., 2.15, 0.135, -18.),
-            Harpoon => (38., 4.2, 0.34, -22.),
-            Corona => (31., 11.5, 0.31, 29.),
-            Siren => (53., 7.3, 0.43, -31.),
-            Relay => (25., 2.9, 0.24, -37.),
-            Undertow => (48., 6.8, 0.42, 34.),
+            Riptide => 0.1584,
+            Cutlass => 0.4176,
+            Morse => 0.1944,
+            Harpoon => 0.4896,
+            Corona => 0.4464,
+            Siren => 0.6192,
+            Relay => 0.3456,
+            Undertow => 0.6048,
         }
     }
 }
@@ -220,6 +223,7 @@ struct Frame {
     lowered: f32,
     strike: f32,
     shot: f32,
+    dry: f32,
     cycle: Option<f32>,
     spent: u32,
     packed: bool,
@@ -227,6 +231,17 @@ struct Frame {
 }
 
 impl Frame {
+    fn manual_cycle(self, kind: Mechanism) -> Option<f32> {
+        let (start, end) = match kind {
+            Cutlass => (0.045, 0.49),
+            Harpoon => (0.046, 0.75),
+            Undertow => (0.12, 0.91),
+            _ => return None,
+        };
+        self.cycle
+            .or_else(|| (self.shot < end).then(|| ramp(self.shot, start, end)))
+    }
+
     fn sample(
         inventory: &WeaponInventory,
         def: &WeaponDefinition,
@@ -244,7 +259,7 @@ impl Frame {
             _ => 0.,
         };
         let strike = if matches!(inventory.action, WeaponAction::Melee { .. }) {
-            hold(progress, 0., 0.28, 0.54, 1.)
+            progress
         } else {
             0.
         };
@@ -265,6 +280,11 @@ impl Frame {
             lowered,
             strike,
             shot: inventory.hand_shot_elapsed(false).unwrap_or(10.),
+            dry: if inventory.signal == WeaponSignal::DryFire {
+                ramp(inventory.cooldown, 0., 0.11)
+            } else {
+                0.
+            },
             cycle,
             spent,
             packed: def.id.0.ends_with("_upgraded_zm"),
@@ -273,11 +293,46 @@ impl Frame {
     }
 }
 
+// The audio pass detects marker crossings on the same normalized clocks.
+// Returning None per inactive channel prevents a canceled reload from
+// producing a spurious magazine seating or handle sound.
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct Foley {
+    pub feed: Option<f32>,
+    pub shell: Option<f32>,
+    pub cycle: Option<f32>,
+    pub raise: Option<f32>,
+    pub lower: Option<f32>,
+    pub closing: Option<f32>,
+    pub dry: bool,
+}
+
+pub(crate) fn foley(inventory: &WeaponInventory, def: &WeaponDefinition) -> Option<Foley> {
+    let kind = Mechanism::of(&def.id)?;
+    let frame = Frame::sample(inventory, def, None, 0.);
+    let action = inventory.action;
+    Some(Foley {
+        feed: matches!(action, WeaponAction::Reloading { .. }).then_some(frame.load.feed),
+        shell: frame.load.shell,
+        cycle: frame.manual_cycle(kind),
+        raise: matches!(action, WeaponAction::Equipping { .. }).then_some(1. - frame.lowered),
+        lower: matches!(action, WeaponAction::Unequipping { .. }).then_some(frame.lowered),
+        closing: matches!(
+            action,
+            WeaponAction::ShellReload {
+                phase: ShellPhase::End,
+                ..
+            }
+        )
+        .then_some(frame.load.closing),
+        dry: inventory.signal == WeaponSignal::DryFire,
+    })
+}
+
 #[derive(Clone, Copy, Default)]
 struct Hand {
     travel: Vec3,
-    roll: f32,
-    release: f32,
+    angles: Vec3,
 }
 
 #[derive(Default)]
@@ -294,6 +349,8 @@ pub(crate) struct Motion {
     sight: Transform,
     hammer: Transform,
     hands: [Hand; 2],
+    elbows: [Vec3; 2],
+    fingers: [f32; 10],
     pull: f32,
 }
 
@@ -314,6 +371,11 @@ impl Motion {
         self.root
     }
 
+    /// Palm target in the already animated gun's millimetre frame.
+    pub(crate) fn support(&self, id: &WeaponId) -> Vec3 {
+        Mechanism::of(id).expect("Dead Air carrying").grips()[1] + self.hands[1].travel
+    }
+
     pub(crate) fn part(&self, group: Group) -> Transform {
         match group {
             Group::Body => Transform::IDENTITY,
@@ -331,68 +393,78 @@ impl Motion {
     }
 
     fn sample(kind: Mechanism, frame: Frame) -> Self {
+        use library::Take::{Cycle, Insert, Load};
         let [grip, support] = kind.grips();
-        let (stroke, rise, recovery, cant) = kind.handling();
-        let t = frame.clock;
         let shot = frame.shot;
         let load = frame.load;
-        let aim = frame.ads.clamp(0., 1.);
-        let loose = (1. - 0.92 * aim) * (1. - load.open);
-        let energy = if frame.packed { 1.1 } else { 1. };
-        let recoil = (1. - ramp(shot, 0., recovery))
-            - 0.115 * hold(shot, recovery * 0.67, recovery, recovery, recovery * 1.44);
-        let shove = energy * recoil * (1. - 0.36 * aim);
-        let walk = frame.speed * loose;
-        let sprint = frame.sprint * loose;
-        let breath = (t * 1.76 + rise * 0.17).sin() * loose;
-        let stride = (t * 9.1).sin() * walk;
-        let heel = (t * 18.2).cos() * walk;
-        let dip = frame.lowered;
-        let seat = hold(load.feed, 0.68, 0.752, 0.752, 0.825);
-        let drop = frame.strike;
-        let roll = 0.52 * breath
-            + stride * 1.4
-            + cant * load.open
-            + dip * cant * 0.8
-            + 12. * sprint
-            + 19. * drop;
-        let yaw = -0.75 * stride + load.open * 3. + dip * 7. - sprint * 15. + drop * 17.;
-        let pitch = rise * shove * (1. - 0.35 * aim) + 0.25 * breath - 0.38 * heel
-            + (4. + rise * 0.35) * load.open
-            - dip * 14.
-            - sprint * 9.
-            - drop * 18.
-            - seat * 1.7;
-        let travel = Vec3::new(
-            -stroke * shove - 25. * dip - 16. * load.open + 2. * heel + 39. * drop,
-            1.85 * breath + 4. * heel - 145. * dip + 20. * load.open - 45. * sprint - 75. * drop
-                + 4. * seat,
-            4. * stride + 22. * dip - 23. * load.open - 10. * sprint,
-        );
+        let recoil_phase = shot / kind.recovery();
+        let mut pose = library::Pose::body(kind, frame, recoil_phase);
+
+        // Shell-fed weapons hold their service stance between inserts. The
+        // thumbs and feedway have their own repeating take, driven by the
+        // inventory's ammo-transfer marker rather than time since the reload.
+        let shells = matches!(kind, Cutlass | Corona | Undertow)
+            && (load.shell.is_some() || (load.open > 0. && load.feed == 0.));
+        let gate = load.open * (1. - ramp(load.closing, 0., 0.49));
+        let mut exchange = library::Pose::default();
+        if shells {
+            let mut hold = Load.sample(kind, 0.275);
+            if kind == Undertow {
+                hold.palms[1] = Vec3::ZERO;
+                hold.wrists[1] = Vec3::ZERO;
+                hold.digits[5..].copy_from_slice(&[13., -22., -21., -18., -16.]);
+            }
+            pose.layer(hold, load.open);
+        } else if load.feed > 0. {
+            exchange = Load.sample(kind, load.feed);
+            pose.layer(exchange, 1.);
+        }
+        let insert = load
+            .shell
+            .map_or_else(library::Pose::default, |t| Insert.sample(kind, t));
+        if load.shell.is_some() {
+            pose.layer(insert, gate);
+        }
+
+        let cycle = frame
+            .manual_cycle(kind)
+            .or_else(|| {
+                (load.closing > 0. && matches!(kind, Cutlass | Undertow)).then_some(load.closing)
+            })
+            .map_or_else(library::Pose::default, |t| Cycle.sample(kind, t));
+        pose.layer(cycle, 1.);
+        let rotation = |v: Vec3| angle(v.x, v.y, v.z);
         let mut v = Motion {
-            root: hinged(grip, angle(roll, yaw, pitch), travel),
-            pull: 1. - ramp(shot, 0.027, 0.122),
+            root: hinged(grip, rotation(pose.angles), pose.travel),
+            pull: pose.pull,
+            elbows: pose.elbows,
+            fingers: pose.digits,
+            hands: std::array::from_fn(|side| Hand {
+                travel: pose.palms[side],
+                angles: pose.wrists[side],
+            }),
             ..default()
         };
         v.trigger = hinged(kind.trigger(), angle(0., 0., -17. * v.pull), Vec3::ZERO);
-        let latch = hold(load.feed, 0.12, 0.205, 0.675, 0.76);
-        let rack = hold(load.feed, 0.765, 0.848, 0.872, 0.94);
+
+        // Pin rotations and spring travel are mechanical constraints. Both
+        // views apply them on the same frame as the authored hand motion.
+        let latch = exchange.latch.x;
+        let rack = exchange.actuator.x;
         let index = frame.spent as f32;
         let stroke = 1. - ramp(shot, 0.012, 0.084);
-        match kind {
-            Riptide | Morse | Harpoon | Siren | Relay => {
-                let (pin, extraction) = match kind {
-                    Riptide => (Vec3::new(-351., 24., 0.), Vec3::new(0., 85., 0.)),
-                    Morse => (Vec3::new(-420., -125., 0.), Vec3::new(18., -145., 0.)),
-                    Harpoon => (Vec3::new(-764., -92., 0.), Vec3::new(0., -157., 0.)),
-                    Siren => (Vec3::new(-619., -72., 0.), Vec3::new(0., -145., 0.)),
-                    Relay => (Vec3::new(-528., -84., 0.), Vec3::new(0., -180., 0.)),
-                    _ => unreachable!(),
-                };
-                v.exchange(pin, extraction, support, load.feed);
-            }
-            _ => {}
-        }
+        let recoil = 1. - ramp(recoil_phase, 0., 0.69);
+        let pin = match kind {
+            Riptide => Vec3::new(-351., 24., 0.),
+            Morse => Vec3::new(-420., -125., 0.),
+            Harpoon => Vec3::new(-764., -92., 0.),
+            Siren => Vec3::new(-619., -72., 0.),
+            Relay => Vec3::new(-367., -117., 0.),
+            Undertow => Vec3::new(-554., -15., -28.),
+            Cutlass => Vec3::new(-516., -44., 0.),
+            Corona => Vec3::new(-225., -19., 0.),
+        };
+        v.feed = hinged(pin, rotation(exchange.tilt), exchange.feed);
         match kind {
             Riptide => {
                 v.catch = hinged(
@@ -418,23 +490,17 @@ impl Motion {
                 );
             }
             Harpoon => {
-                let f = frame.cycle.unwrap_or_else(|| ramp(shot, 0.046, 0.75));
-                let unlock =
-                    hold(f, 0.065, 0.28, 0.72, 0.96).max(hold(load.feed, 0.741, 0.83, 0.89, 0.97));
-                let slide = hold(f, 0.28, 0.49, 0.55, 0.72).max(rack);
+                let unlock = cycle.actuator.y.max(exchange.actuator.y);
+                let slide = cycle.actuator.x.max(rack);
                 let knob = Vec3::new(-874., -24., 60.);
                 v.bolt = hinged(
                     Vec3::new(-846., 0., 0.),
                     angle(-54. * unlock, 0., 0.),
                     -Vec3::X * 110. * slide,
                 );
-                let reach =
-                    hold(f, 0., 0.17, 0.89, 1.).max(hold(load.feed, 0.706, 0.792, 0.937, 1.));
-                v.hands[0] = Hand {
-                    travel: (v.bolt.transform_point(knob) - grip) * reach,
-                    roll: -38. * unlock,
-                    release: reach,
-                };
+                // Keep the palm on the exact rotating handle between frames.
+                let reach = cycle.latch.y.max(exchange.latch.y);
+                v.hands[0].travel = (v.bolt.transform_point(knob) - grip) * reach;
                 v.rotor = hinged(
                     Vec3::new(-434., -29., -41.),
                     angle(0., 0., -135. * slide),
@@ -446,38 +512,34 @@ impl Motion {
                     -Vec3::X * 4. * stroke,
                 );
             }
-            Cutlass => {
-                let cycle = frame.cycle.unwrap_or_else(|| ramp(shot, 0.045, 0.49));
-                let drag = hold(cycle, 0.06, 0.43, 0.54, 0.92).max(hold(
-                    load.closing,
-                    0.05,
-                    0.38,
-                    0.51,
-                    0.86,
-                ));
-                v.pump.translation.x = -94. * drag;
-                v.bolt.translation = v.pump.translation;
-                v.hands[1].travel = v.pump.translation;
-                v.shell(
-                    Vec3::new(-516., -44., 0.),
-                    Vec3::new(0., -85., 0.),
-                    support,
-                    load,
-                );
-                let gate = load.shell.map_or(0., |t| hold(t, 0.14, 0.34, 0.68, 0.84));
-                v.catch = hinged(
-                    Vec3::new(-555., -41., 0.),
-                    angle(0., 0., 21. * gate),
-                    Vec3::ZERO,
-                );
+            Cutlass | Undertow => {
+                let distance = if kind == Cutlass { 94. } else { 75. };
+                v.pump.translation.x = -distance * cycle.actuator.x;
+                if kind == Cutlass {
+                    v.bolt.translation = v.pump.translation;
+                    v.catch = hinged(
+                        Vec3::new(-555., -41., 0.),
+                        angle(0., 0., 21. * insert.actuator.y),
+                        Vec3::ZERO,
+                    );
+                } else {
+                    v.rotor.rotation =
+                        Quat::from_rotation_x(frame.clock * 0.6 + TAU * ramp(shot, 0., 0.91));
+                    v.piston.translation.x = -64. * recoil;
+                }
+                if shells {
+                    v.feed.translation = insert.feed;
+                    let target = pin - support + insert.feed + Vec3::new(-16., -35., -26.);
+                    v.hands[1].travel = v.pump.translation.lerp(target, gate);
+                    v.hands[1].angles.x = gate * (31. + insert.wrists[1].x);
+                } else if load.feed <= 0. {
+                    v.hands[1].travel = v.pump.translation;
+                }
             }
             Corona => {
                 let detent = if frame.packed { 30. } else { 60. };
                 let rotate = detent * (index - (1. - ramp(shot, 0., 0.12)));
-                let open = load.open;
-                let pin = Vec3::new(-225., -19., 0.);
-                let slide = -Vec3::Z * 68. * open;
-                v.feed = hinged(pin, angle(rotate, 0., 0.), slide);
+                v.feed = hinged(pin, angle(rotate, 0., 0.), -Vec3::Z * 68. * load.open);
                 let cock = hold(shot, 0.045, 0.18, 0.24, 0.39);
                 v.hammer = hinged(
                     Vec3::new(-303., -12., 0.),
@@ -485,83 +547,28 @@ impl Motion {
                     Vec3::ZERO,
                 );
                 v.piston.translation.x = -12. * stroke;
-                let reach = load.shell.map_or(0., |t| hold(t, 0., 0.24, 0.64, 0.98));
-                v.hands[1] = Hand {
-                    travel: open
-                        * (pin + slide - support
-                            + Vec3::new(-41., -56., -34.)
-                            + Vec3::new(47., 52., 19.) * reach),
-                    roll: 36. * open,
-                    release: open * (1. - 0.7 * reach),
-                };
             }
             Siren => {
-                v.rotor = hinged(
-                    Vec3::new(-171., -13., 0.),
-                    Quat::from_rotation_x(t * 0.75 + TAU * (index - ramp(shot, 0.86, 0.))),
-                    Vec3::ZERO,
+                v.rotor.rotation = Quat::from_rotation_x(
+                    frame.clock * 0.75 + TAU * (index - ramp(shot, 0.86, 0.)),
                 );
-                v.piston.translation.x = -18. * recoil.max(0.);
+                v.piston.translation.x = -18. * recoil;
                 v.bolt.translation.x = -49. * (1. - ramp(shot, 0.1, 0.45)).max(rack);
             }
             Relay => {
-                v.rotor.rotation =
-                    Quat::from_rotation_x(t * 1.7 + (index - 1. + ramp(shot, 0., 0.29)) * TAU / 3.);
+                v.catch = hinged(
+                    Vec3::new(-367., -75., -45.),
+                    angle(0., 0., -38. * latch),
+                    Vec3::ZERO,
+                );
+                v.rotor.rotation = Quat::from_rotation_x(
+                    frame.clock * 1.7 + (index - 1. + ramp(shot, 0., 0.29)) * TAU / 3.,
+                );
                 v.bolt.translation.x = -54. * stroke.max(rack);
                 v.lever.translation.x = -90. * rack;
-                let reach = hold(load.feed, 0.735, 0.792, 0.902, 0.99);
-                let lever = Vec3::new(-528., 24., -66.) + v.lever.translation;
-                let hand = &mut v.hands[1];
-                hand.travel = hand.travel.lerp(lever - support, reach);
-                hand.roll -= 44. * reach;
-                hand.release = hand.release.lerp(0.1, reach);
-            }
-            Undertow => {
-                let drag = hold(shot, 0.16, 0.44, 0.56, 0.87).max(hold(
-                    load.closing,
-                    0.05,
-                    0.46,
-                    0.55,
-                    0.94,
-                ));
-                v.rotor.rotation = Quat::from_rotation_x(t * 0.6 + TAU * ramp(shot, 0., 0.91));
-                v.piston.translation.x = -64. * recoil.max(0.);
-                v.pump.translation.x = -75. * drag;
-                v.hands[1].travel = v.pump.translation;
-                let pin = Vec3::new(-554., -15., -28.);
-                if load.shell.is_some() || load.open > 0. && load.feed == 0. {
-                    v.shell(pin, -Vec3::Z * 145., support, load);
-                } else if load.feed > 0. {
-                    v.exchange(pin, -Vec3::Z * 145., support, load.feed);
-                }
             }
         }
         v
-    }
-
-    fn exchange(&mut self, pin: Vec3, direction: Vec3, support: Vec3, feed: f32) {
-        let reach = hold(feed, 0., 0.188, 0.79, 1.);
-        let extract = hold(feed, 0.2, 0.375, 0.6, 0.75);
-        let clear = hold(feed, 0.37, 0.474, 0.526, 0.6);
-        let rotation = angle(14. * clear, -22. * clear, 4. * clear);
-        let travel = direction * extract + Vec3::new(-27., -24., -160.) * clear;
-        self.feed = hinged(pin, rotation, travel);
-        self.hands[1] = Hand {
-            travel: reach * (pin - support + travel) - Vec3::Z * 67. * 4. * reach * (1. - reach),
-            roll: reach * 23. + 14. * clear,
-            release: reach * (1. - extract * 0.92),
-        };
-    }
-
-    fn shell(&mut self, pin: Vec3, out: Vec3, support: Vec3, load: Loading) {
-        let gate = load.open * (1. - ramp(load.closing, 0., 0.49));
-        let insert = load.shell.map_or(0., |t| hold(t, 0., 0.28, 0.39, 0.7));
-        self.feed.translation = out * insert;
-        let grip = pin - support + out * insert + Vec3::new(-16., -35., -26.);
-        let hand = &mut self.hands[1];
-        hand.travel = hand.travel.lerp(grip, gate);
-        hand.roll = gate * 31.;
-        hand.release = gate * (1. - 0.75 * insert);
     }
 }
 

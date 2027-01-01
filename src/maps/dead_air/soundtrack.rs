@@ -45,7 +45,7 @@ pub(super) fn install(app: &mut App) {
 
 // Take mixer settings only. No sample or secondary layer from a reference
 // alias is played. In particular, retain the per-bus priority and duck groups.
-fn clip(
+pub(super) fn clip(
     game: &mut GameDefinition,
     alias: &str,
     file: &str,
@@ -160,6 +160,7 @@ pub(super) fn configure(game: &mut GameDefinition) {
     clip(game, RATCHET, "soundtrack/ratchet", radio, 0.65, 0.26, "");
     clip(game, LOCK, "soundtrack/lock", radio, 2.25, 0.23, "");
     workshop(game);
+    super::foley::configure(game);
 }
 
 // Tune the receiver's report separately from the native room tails, brass
@@ -367,7 +368,7 @@ mod tests {
     fn station_clips_use_embedded_samples_and_native_mix_buses() {
         let mut game = crate::test_support::AUDIO.clone();
         game.content.weapons = crate::test_support::weapons().to_vec();
-        crate::weapons::dead_air::install(&mut game);
+        crate::weapons::dead_air::install_test_profiles(&mut game);
         configure(&mut game);
         voice(&mut game, "test_line", 2., "Stand by");
         for (alias, channel, spatial) in [

@@ -11,7 +11,7 @@ fn rest() -> Frame {
 #[test]
 fn magazine_or_shell_returns_to_battery_on_the_live_inventory_clock() {
     let mut game = crate::test_support::armed_game();
-    crate::weapons::dead_air::install(&mut game);
+    crate::weapons::dead_air::install_test_profiles(&mut game);
     let weapons = &game.content.weapons;
     for design in &super::super::DESIGNS {
         for id in [design.id, design.packed] {

@@ -1,13 +1,9 @@
 //! Station 09 supply drops use the regular kill roll, shuffle bag, round cap,
 //! collection radius, drone support, expiry flash and attached pickup effects.
-use super::stage::{
-    self, Surface,
-    rig::{GLOW, Model},
-};
 use crate::{
     GameState,
     access::ZoneVolumeDefinition,
-    assets::GameDefinition,
+    assets::{GameDefinition, ModelLoad},
     damage::{DamageQueue, EnemyDeath, Impact, ImpactSource},
     environment::VolumeDefinition,
     gameplay::{GameStep, Session, Zombie},
@@ -20,10 +16,7 @@ use crate::{
     weapons::{HitRegion, WeaponInventory},
 };
 use avian3d::prelude::SpatialQuery;
-#[cfg(feature = "renzora")]
-use bevy::pbr as bevy_pbr;
 use bevy::prelude::*;
-use bevy_pbr::MeshMaterial3d;
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Salvage {
@@ -283,118 +276,28 @@ fn reward(
     }
 }
 
-// Each rotating pickup is a single mesh. Reuse the brass, enamel and lamp
-// shading of the relay assemblies, with a unique silhouette at a distance.
-fn model(kind: Salvage) -> Mesh {
-    const BRASS: u32 = Model::MACHINED | 0xe6ad54;
-    const STEEL: u32 = Model::METAL | 0x364b52;
-    const IVORY: u32 = Model::CERAMIC | 0xffe8ba;
-    let lamp = kind.paint() | GLOW;
-    let mut m = Model::default();
-    match kind {
-        Salvage::StaticField => {
-            // A live, zigzag conductor suspended between two insulators.
-            let path = [
-                Vec3::new(0.119, 0.253, 0.),
-                Vec3::new(-0.124, -0.027, 0.),
-                Vec3::new(0.124, 0.027, 0.),
-                Vec3::new(-0.119, -0.253, 0.),
-            ];
-            for ab in path.windows(2) {
-                m.beam(ab[0], ab[1], 0.074, BRASS);
-                for z in [-0.035, 0.035] {
-                    m.beam(ab[0].with_z(z), ab[1].with_z(z), 0.036, lamp);
-                }
-            }
-            for (end, up) in [(path[0], Vec3::Y), (path[3], Vec3::NEG_Y)] {
-                m.tube(end, end + up * 0.112, 0.052, BRASS);
-                for i in 0..3 {
-                    m.hoop(
-                        end + up * (0.026 + 0.027 * i as f32),
-                        Vec3::Y,
-                        0.058,
-                        0.012,
-                        IVORY,
-                    );
-                }
-                m.hoop(end + up * 0.104, Vec3::Y, 0.053, 0.007, lamp);
-            }
-        }
-        Salvage::HotFeed => {
-            // A three-round speed clip with tapered copper jackets.
-            for (x, height) in [(-0.156, 0.12), (0., 0.194), (0.156, 0.12)] {
-                let p = |y| Vec3::new(x, y, 0.);
-                m.tube(p(-0.24), p(height), 0.065, BRASS);
-                m.tube(p(-0.271), p(-0.252), 0.072, BRASS);
-                m.tube(p(-0.254), p(-0.236), 0.059, STEEL);
-                m.tube(p(height), p(height + 0.038), 0.046, BRASS);
-                m.hoop(p(height - 0.015), Vec3::Y, 0.064, 0.009, lamp);
-                m.add(
-                    Cone::new(0.045, 0.119).mesh().resolution(12).build(),
-                    p(height + 0.097),
-                    Quat::IDENTITY,
-                    Model::METAL | 0xe17842,
-                );
-            }
-            m.panel(
-                Vec3::new(0., -0.118, 0.),
-                Vec3::new(0.473, 0.112, 0.144),
-                STEEL,
-            );
-            for y in [-0.16, -0.076] {
-                m.panel(Vec3::new(0., y, 0.), Vec3::new(0.478, 0.012, 0.151), BRASS);
-            }
-            for x in [-0.156, 0., 0.156] {
-                m.panel(
-                    Vec3::new(x, -0.118, 0.),
-                    Vec3::new(0.076, 0.034, 0.151),
-                    lamp,
-                );
-            }
-        }
-        Salvage::Headline => {
-            // Brass rangefinder with cross wires, sight posts and lit rim.
-            m.hoop(Vec3::ZERO, Vec3::Z, 0.234, 0.036, STEEL);
-            for z in [-0.032, 0.032] {
-                m.hoop(Vec3::Z * z, Vec3::Z, 0.233, 0.015, BRASS);
-                m.hoop(Vec3::Z * z, Vec3::Z, 0.205, 0.007, lamp);
-            }
-            for dir in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
-                m.tube(dir * 0.048, dir * 0.135, 0.008, lamp);
-                m.beam(dir * 0.129, dir * 0.292, 0.042, BRASS);
-                m.tube(dir * 0.288, dir * 0.326, 0.045, STEEL);
-                m.tube(dir * 0.302, dir * 0.312, 0.048, lamp);
-            }
-            m.tube(Vec3::NEG_Z * 0.016, Vec3::Z * 0.016, 0.028, lamp);
+// Native main-map props mark the three drops while their handmade Blender
+// counterparts are pending. Keep the stock Max Ammo and Insta-Kill icons
+// reserved for the two original pickups.
+impl Salvage {
+    fn scene(self) -> &'static str {
+        match self {
+            Self::StaticField => "model_export/p6_zm_tm_orb_lightning_lod0.glb#Scene0",
+            Self::HotFeed => "model_export/p6_zm_tm_crate_ammo_short_lod0.glb#Scene0",
+            Self::Headline => "model_export/p6_zm_tm_radio_01_lod0.glb#Scene0",
         }
     }
-    m.build()
 }
-
-#[derive(Default)]
-struct Art {
-    models: [Option<Handle<Mesh>>; 3],
-    surface: Option<Handle<Surface>>,
-}
-
 fn present(
     mut commands: Commands,
     drops: Query<(Entity, &Salvage), Added<Salvage>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<Surface>>,
-    mut art: Local<Art>,
+    server: Res<AssetServer>,
 ) {
     for (entity, &kind) in &drops {
-        let mesh = art.models[kind as usize]
-            .get_or_insert_with(|| meshes.add(model(kind)))
-            .clone();
-        let material = art
-            .surface
-            .get_or_insert_with(|| materials.add(stage::surface(Color::WHITE)))
-            .clone();
-        commands
-            .entity(entity)
-            .insert((Mesh3d(mesh), MeshMaterial3d(material)));
+        commands.entity(entity).insert((
+            Name::new(format!("{} (temporary native drop)", kind.id())),
+            ModelLoad::RenderOnly.root(&server, kind.scene()),
+        ));
     }
 }
 
@@ -525,10 +428,10 @@ pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
     use serde_json::json;
     use std::collections::BTreeMap;
     let pickups: Vec<_> = world
-        .query::<(&Salvage, &crate::powerups::Pickup, &Transform, Has<Mesh3d>)>()
+        .query::<(&Salvage, &crate::powerups::Pickup, &Transform, Has<bevy::world_serialization::WorldAssetRoot>)>()
         .iter(world)
         .map(|(kind, pickup, pose, rendered)| json!({
-            "id": kind.id(), "position": pose.translation.to_array(), "remaining": pickup.remaining, "rendered": rendered,
+            "id": kind.id(), "position": pose.translation.to_array(), "remaining": pickup.remaining, "rendered": rendered,"temporary_native_scene":kind.scene(),
         }))
         .collect();
     let Some(effects) = world.get_resource::<Effects>() else {
@@ -574,7 +477,12 @@ mod tests {
             assert!(bounds.iter().any(|v| v.cmpgt(p).all()));
         }
         for kind in ALL {
-            assert!(model(kind).count_vertices() > 100);
+            assert_eq!(
+                ALL.into_iter()
+                    .filter(|k| k.scene() == kind.scene())
+                    .count(),
+                1
+            );
             assert!(test_support::AUDIO.audio.aliases.contains_key(kind.sound()));
             assert!(game.content.powerups.iter().any(|p| p.id.0 == kind.id()));
         }

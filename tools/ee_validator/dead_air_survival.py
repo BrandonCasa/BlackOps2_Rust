@@ -106,13 +106,17 @@ def _craft(client, kind):
                  f"Part did not advance the recipe: {part}")
     site = bench(state)
     x, _, z = site["position"]
+    # Preserve the close-up at the use point below for before/after checks.
+    # This wider shot also includes the lamp, drawer pulls and full jig.
+    _face(client, [x - .06, .06, z + 1.39], [x - .06, 1.3, z - .08])
+    full = capture(client, f"workshop-{kind}")
     before = _face(client, [x, .06, z + 1.1], site["position"])
     _require(before["interaction"]["target"] == site["entity"], f"Lost focus on {site}")
     frame = capture(client, f"bench-{kind}")
     after = _use(client, before, site["position"], 50, site["prompt"])
     _require(bench(after)["built"] and bench(after)["deployed_round"] is None,
              f"Failed to assemble {kind}: {bench(after)}")
-    return dict(parts=parts, bench=bench(after), capture=frame)
+    return dict(parts=parts, bench=bench(after), capture=frame, workshop=full)
 
 
 def _target(client, point):
@@ -250,12 +254,20 @@ def _deploy(client):
                                        for d in s["fabrication"]["devices"]), seconds=4)
     recovery = _heal(client)
     devices = running["fabrication"]["devices"]
+    detail = {}
     for kind, x in [("shaker", 0.), ("lifeline", 2.)]:
         device = _one(devices, "kind", kind)
         bench = _one(running["fabrication"]["benches"], "kind", kind)
         _require(bench["deployed_round"] == running["round"]["number"]
                  and math.dist(device["position"], [x, 0., 12.65]) < .14
                  and 0 < device["remaining"] <= 18, f"Unexpected placement for {kind}: {device}")
+        aim = [x + .05, .41, 12.65]
+        _face(client, [x + .42, .06, 13.74], aim)
+        client.input(26, ["crouch"], aim=aim, label=f"Inspect the running {kind} at deck level")
+        _require(any(d["kind"] == kind for d in client.state()["fabrication"]["devices"]),
+                 f"{kind} expired before close-up")
+        detail[kind] = capture(client, f"machine-{kind}")
+        client.input(24, aim=aim, label="Release crouch")
     _face(client, [1., .06, 16.], [1., .6, 12.65])
     frame = capture(client, "survival-devices")
     client.wait(lambda s: not s["fabrication"]["devices"], seconds=20)
@@ -263,7 +275,8 @@ def _deploy(client):
         client.input(2, [key], label="Attempt a second deployment this round")
         client.input(4)
         _require(not client.state()["fabrication"]["devices"], f"Reused {key} before recharge")
-    return dict(devices=devices, hits=hits, healing=recovery, capture=frame, repeat_blocked=True)
+    return dict(devices=devices, hits=hits, healing=recovery, capture=frame,
+                detail=detail, repeat_blocked=True)
 
 
 def _reload_pulse(client):

@@ -1,11 +1,10 @@
 //! Station 09 vending machines. The standard purchase, bottle, perk row,
 //! four-slot limit and loss rules all consume the same perk definitions.
-mod cabinets;
 
-use super::{deck, stage, wings};
+use super::{deck, wings};
 use crate::{
     GameState,
-    assets::GameDefinition,
+    assets::{GameDefinition, ModelLoad},
     damage::{EnemyDeath, ImpactSource},
     gameplay::GameStep,
     interactions::Usable,
@@ -21,9 +20,9 @@ use crate::{
 };
 use avian3d::prelude::Collider;
 #[cfg(feature = "renzora")]
-use bevy::pbr as bevy_pbr;
+use bevy::light as bevy_light;
 use bevy::{prelude::*, render::RenderApp};
-use bevy_pbr::MeshMaterial3d;
+
 use std::f32::consts::{FRAC_PI_2, PI};
 
 const SHORTWAVE: &str = "perk.shortwave";
@@ -37,6 +36,9 @@ struct Vendor {
     name: &'static str,
     price: u32,
     bottle: &'static str,
+    // Temporary main-map scenes until the handmade Blender exports are ready.
+    cabinet_scene: &'static str,
+    bottle_scene: &'static str,
     position: Vec3,
     yaw: f32,
 }
@@ -47,6 +49,8 @@ const VENDORS: [Vendor; 3] = [
         name: "Shortwave Soda",
         price: 2250,
         bottle: "perk.deadshot",
+        cabinet_scene: "model_export/zombie_vending_jugg_on_lod0.glb#Scene0",
+        bottle_scene: "model_export/t6_wpn_zmb_perk_bottle_deadshot_world_lod0.glb#Scene0",
         position: Vec3::new(-50.24, wings::RISE, 4.2),
         yaw: -FRAC_PI_2,
     },
@@ -55,6 +59,8 @@ const VENDORS: [Vendor; 3] = [
         name: "Safe Harbor",
         price: 2500,
         bottle: "perk.electric_cherry",
+        cabinet_scene: "model_export/zombie_vending_sleight_on_lod0.glb#Scene0",
+        bottle_scene: "model_export/t6_wpn_zmb_perk_bottle_cherry_world_lod0.glb#Scene0",
         position: Vec3::new(50.24, -wings::RISE, 4.2),
         yaw: FRAC_PI_2,
     },
@@ -63,6 +69,8 @@ const VENDORS: [Vendor; 3] = [
         name: "Brass Catcher",
         price: 2000,
         bottle: "perk.double_tap",
+        cabinet_scene: "model_export/zombie_vending_marathon_on_lod0.glb#Scene0",
+        bottle_scene: "model_export/t6_wpn_zmb_perk_bottle_doubletap_world_lod0.glb#Scene0",
         position: deck(18., -1.55),
         yaw: PI,
     },
@@ -155,7 +163,7 @@ pub(super) fn install(app: &mut App) {
         bevy::asset::embedded_asset!(app, "frequencies/safe_harbor.svg");
         bevy::asset::embedded_asset!(app, "frequencies/brass_catcher.svg");
         app.add_observer(mount)
-            .add_systems(Update, cabinets::spin.run_if(in_state(GameState::Playing)));
+            .add_systems(Update, spin.run_if(in_state(GameState::Playing)));
     }
     app.init_resource::<Salvage>()
         .add_systems(
@@ -171,13 +179,20 @@ pub(super) fn install(app: &mut App) {
         );
 }
 
+#[derive(Component)]
+struct DisplayBottle;
+
+fn spin(time: Res<Time>, mut bottles: Query<&mut Transform, With<DisplayBottle>>) {
+    for mut pose in &mut bottles {
+        pose.rotate_y(time.delta_secs() * 0.57);
+    }
+}
+
 fn mount(
     event: On<Add<PerkMachine>>,
     mut commands: Commands,
     machines: Query<&Usable>,
-    ink: Res<super::stamps::Ink>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut surfaces: ResMut<Assets<stage::Surface>>,
+    server: Res<AssetServer>,
 ) {
     let Ok(usable) = machines.get(event.entity) else {
         return;
@@ -188,23 +203,30 @@ fn mount(
     let Some(vendor) = VENDORS.iter().find(|v| v.id == perk.0) else {
         return;
     };
-    // Keep the cabinet, collision hull and interaction on the same transform.
-    let material = MeshMaterial3d(surfaces.add(stage::surface(Color::WHITE)));
+    // Leave the cabinet on the existing interaction and collision transform.
+    // The rotating bottle and lamp travel with the power-on animation.
     commands
         .entity(event.entity)
         .insert((
-            Name::new(vendor.name),
-            Mesh3d(meshes.add(cabinets::build(vendor))),
-            material.clone(),
+            Name::new(format!("{} (temporary native cabinet)", vendor.name)),
+            ModelLoad::RenderOnly.root(&server, vendor.cabinet_scene),
         ))
-        .with_child(cabinets::labels(vendor).finish(&mut meshes, &ink));
-    commands.spawn((
-        ChildOf(event.entity),
-        cabinets::Bottle,
-        Mesh3d(meshes.add(cabinets::bottle(vendor))),
-        material,
-        Transform::from_translation(cabinets::bottle_position(vendor)),
-    ));
+        .with_child((
+            DisplayBottle,
+            ModelLoad::RenderOnly.root(&server, vendor.bottle_scene),
+            Transform::from_xyz(0., 1.092, 0.542),
+            Visibility::Inherited,
+        ))
+        .with_child((
+            bevy_light::PointLight {
+                color: Color::srgb_u8(255, 188, 117),
+                intensity: 145.,
+                range: 0.57,
+                radius: 0.047,
+                ..default()
+            },
+            Transform::from_xyz(-0.06, 1.314, 0.609),
+        ));
 }
 
 #[derive(Resource, Default)]
@@ -281,7 +303,12 @@ fn collect(
 #[cfg(feature = "dev-tools")]
 pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
     use serde_json::json;
-    let mut cabinets = world.query::<(&Usable, &Transform, &PerkMachine, Has<Mesh3d>)>();
+    let mut cabinets = world.query::<(
+        &Usable,
+        &Transform,
+        &PerkMachine,
+        Has<bevy::world_serialization::WorldAssetRoot>,
+    )>();
     let mut players = world.query_filtered::<(&PerkInventory, &WeaponInventory), With<Player>>();
     let Ok((perks, inventory)) = players.single(world) else {
         return serde_json::Value::Null;
@@ -290,7 +317,7 @@ pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
         let InteractionAction::Perk { perk } = &usable.source.action else { return None };
         let v = VENDORS.iter().find(|v| v.id == perk.0)?;
         Some(json!({
-            "id": v.id, "name": v.name, "price": v.price, "online": machine.online(), "mesh": mesh,
+            "id": v.id, "name": v.name, "price": v.price, "online": machine.online(), "mesh": mesh, "temporary_native_scene": v.cabinet_scene,
             "owned": perks.owned.contains(perk), "position": pose.translation.to_array(),
             "button": crate::interactions::perk_use_point(pose).to_array(),
         }))
@@ -330,17 +357,13 @@ mod tests {
                 .ui_asset_named(&perk.icon.as_ref().unwrap().0)
                 .unwrap();
             assert!(icon.path.ends_with(&format!("/{}.svg", &vendor.id[5..])));
-            for mesh in [cabinets::build(&vendor), cabinets::bottle(&vendor)] {
-                assert!(mesh.count_vertices() > 0);
+            for scene in [vendor.cabinet_scene, vendor.bottle_scene] {
                 assert!(
-                    mesh.attributes()
-                        .all(|(_, a)| a.len() == mesh.count_vertices())
-                );
-                assert!(
-                    mesh.indices()
-                        .unwrap()
+                    game.content
+                        .presentations
                         .iter()
-                        .all(|i| i < mesh.count_vertices())
+                        .any(|p| p.scene.as_deref() == Some(scene)),
+                    "unregistered temporary scene {scene}"
                 );
             }
             perks.owned.insert(id);

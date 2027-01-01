@@ -1483,6 +1483,15 @@ fn dead_air_custom_weapons_roll_and_pack_independently() {
         (HARPOON, MORSE, "Leviathan"),
         (CORONA, UNDERTOW, "Solar Flare"),
     ] {
+        if !crate::weapons::dead_air::available(name) {
+            assert!(game.content.weapon_named(name).is_none());
+            continue;
+        }
+        let other = if crate::weapons::dead_air::available(other) {
+            other
+        } else {
+            RELAY
+        };
         let mut world = World::new();
         let mut inventory = WeaponInventory::default();
         let tactical = TacticalInventory::default();
@@ -1544,9 +1553,11 @@ fn dead_air_custom_weapons_roll_and_pack_independently() {
         assert_eq!(world.resource::<Stations>().collections, 1);
         game = world.remove_resource::<GameDefinition>().unwrap();
         let inventory = world.get::<WeaponInventory>(player).unwrap();
+        let upgraded = inventory.definition(&game.content.weapons).unwrap();
+        assert_eq!(upgraded.name.split(" (").next(), Some(result));
         assert_eq!(
-            inventory.definition(&game.content.weapons).unwrap().name,
-            result
+            Some(&upgraded.id),
+            game.content.weapon_named(name).unwrap().upgraded.as_ref()
         );
         assert!(inventory.owned_ids().any(|id| id.0 == other));
     }

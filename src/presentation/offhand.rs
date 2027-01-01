@@ -249,9 +249,13 @@ pub(super) fn select_visible(
                             rig.knife
                                 || (rig.attached
                                     && rig.playback.is_some()
-                                    && (*visibility != Visibility::Hidden
-                                        || assembled
-                                        || assets.ready(entity)))
+                                    && if !rig.arms
+                                        && crate::weapons::dead_air::is_custom(&rig.weapon)
+                                    {
+                                        assembled
+                                    } else {
+                                        *visibility != Visibility::Hidden || assets.ready(entity)
+                                    })
                         })
             });
             if let Some(weapon) = ready {

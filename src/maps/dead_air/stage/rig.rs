@@ -3,15 +3,7 @@
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-mod fillet;
-pub(in crate::maps::dead_air) mod details;
 mod props;
-pub(in crate::maps::dead_air) mod set_dressing;
-mod facades;
-mod sheet;
-mod markings;
-pub(in crate::maps::dead_air) mod yard;
-pub(super) use markings::markings;
 
 pub(crate) const GLOW: u32 = 0x1000000;
 const IRON: u32 = 0x1c292e | Model::METAL;
@@ -77,12 +69,6 @@ impl Model {
             Quat::IDENTITY,
             paint,
         );
-    }
-
-    /// Rolled metal or cast part, with real radius highlights and silhouette.
-    /// The specified size is the finished outside dimension, in model units.
-    pub(crate) fn bevel(&mut self, center: Vec3, size: Vec3, radius:f32, paint:u32) {
-        self.add(fillet::block(size,radius), center, Quat::IDENTITY, paint);
     }
 
     pub(crate) fn beam(&mut self, a: Vec3, b: Vec3, width: f32, paint: u32) {
@@ -212,7 +198,6 @@ impl Model {
 
 pub(super) fn deck() -> Model {
     let mut m = Model::default();
-    super::super::lockers::build(&mut m);
     m.panel(
         Vec3::NEG_Y * 0.38,
         Vec3::new(48., 0.76, 40.),
@@ -330,6 +315,7 @@ pub(super) fn deck() -> Model {
         }
     }
     m.panel(Vec3::new(0., 4., -20.15), Vec3::new(5.64, 1.21, 0.16), IRON);
+    m.sign("UPLINK", Vec3::new(0., 4., -20.04), Vec3::Z, 0.83, GOLD);
     // Service trusses and sagging high-voltage leads between roofs.
     for side in [-1., 1.] {
         for x in [10.71, 11.29] {
@@ -347,7 +333,6 @@ pub(super) fn deck() -> Model {
         }
     }
     props::deck(&mut m);
-    set_dressing::deck(&mut m);
     m
 }
 
@@ -408,11 +393,11 @@ fn station_id(center: Vec3) -> (&'static str, u32) {
 }
 
 pub(super) fn zone_color(center: Vec3) -> Color {
-    color(match (center.x<0.,center.z<0.) {
-        (true,true) => 0xf3ae7c,
-        (false,true) => 0x90c8c6,
-        (true,false) => 0xe8c18a,
-        (false,false) => 0xc4d4dc
+    color(match (center.x < 0., center.z < 0.) {
+        (true, true) => 0xf3ae7c,
+        (false, true) => 0x90c8c6,
+        (true, false) => 0xe8c18a,
+        (false, false) => 0xc4d4dc,
     })
 }
 
@@ -496,68 +481,120 @@ pub(super) fn turbine() -> Model {
 
 pub(super) fn station(center: Vec3) -> Model {
     let mut m = Model::default();
-    let (_, accent) = station_id(center);
+    let (label, accent) = station_id(center);
+    // Recessed weapon locker on the face looking into the centre lane.
     let normal = Vec3::X * -center.x.signum();
     let rack = normal * 3. + Vec3::Y * 1.36;
-    let paint=facades::finish(center);
-    // Sheet shell, pressed base skirt, cast corner shoes and roof seams.
-    m.bevel(Vec3::Y*2.22,Vec3::new(5.93,4.44,4.94),0.116,paint);
-    for (y,h) in [(0.085,0.169),(2.577,0.127),(3.31,0.106),(4.367,0.174)] {
-        m.bevel(Vec3::Y*y,Vec3::new(6.,h,5.),0.019,IRON);
-    }
-    // Wall guns rest in real saddles below a pair of hooded strip lights.
-    m.bevel(rack,Vec3::new(0.137,1.36,2.43),0.042,IRON);
-    m.panel(rack+normal*0.07,Vec3::new(0.02,1.13,2.16),yard::GASKET);
-    for y in -4..=4 {
-        m.panel(rack + normal * 0.084 + Vec3::Y * (y as f32 * 0.115),Vec3::new(0.008,0.009,2.13),PAINT);
-    }
-    for side in [-1.,1.] {
-        let edge=rack+normal*0.09;
-        m.bevel(edge+Vec3::Z*1.136*side,Vec3::new(0.081,1.227,0.078),0.019,yard::BRONZE);
-        m.bevel(edge+Vec3::Y*0.581*side,Vec3::new(0.084,0.062,2.188),0.014,yard::BRONZE);
-        let saddle=rack+normal*0.15+Vec3::Z*side*0.461-Vec3::Y*0.115;
-        m.bevel(saddle,Vec3::new(0.18,0.056,0.052),0.012,yard::GASKET);
-        m.tube(saddle+normal*0.077,saddle+normal*0.077+Vec3::Y*0.057,0.019,yard::BRONZE);
-        let lamp=edge+Vec3::Y*0.571+Vec3::Z*side*0.501+normal*0.046;
-        m.tube(lamp-Vec3::Z*0.46,lamp+Vec3::Z*0.46,0.014,yard::WARM);
-        m.panel(lamp+Vec3::Y*0.043,Vec3::new(0.257,0.043,1.045),PAINT);
-        for row in [-1.,1.] {
-            let nut=rack+normal*0.067+Vec3::Z*side*1.151+Vec3::Y*row*0.63;
-            m.fastener(nut,normal,0.026,STEEL);
-        }
-        let jamb=normal*3. + Vec3::Z*side*1.857;
+    let rim = match (center.z < 0., center.x < 0.) {
+        (true, true) => CYAN,
+        (true, false) => 0xff7127,
+        _ => CREAM,
+    };
+    m.panel(rack, Vec3::new(0.1, 1.3, 2.32), IRON);
+    for side in [-1., 1.] {
+        let edge = rack + normal * 0.075;
+        m.panel(
+            edge + Vec3::Z * side * 1.1,
+            Vec3::new(0.07, 1.12, 0.04),
+            rim | GLOW,
+        );
+        m.panel(
+            edge + Vec3::Y * side * 0.58,
+            Vec3::new(0.07, 0.04, 2.23),
+            rim | GLOW,
+        );
+        m.panel(
+            rack + normal * 0.13 + Vec3::Z * side * 0.46 - Vec3::Y * 0.12,
+            Vec3::new(0.19, 0.11, 0.065),
+            COPPER,
+        );
+        let jamb = normal * 3. + Vec3::Z * side * 1.93;
+        // Three banks of breaker switches and their insulated copper leads.
         for k in -1..=1 {
-            let column=jamb+Vec3::Z*(k as f32*0.128);
-            m.tube(column,column+Vec3::Y*2.527,0.032,if k==0 {COPPER} else {IRON});
-            for y in [0.277,0.803,1.847,2.412] {
-                m.tube(column+Vec3::Y*y,column+Vec3::Y*(y+0.044),0.048,yard::BRONZE);
+            let p = jamb + Vec3::Z * (k as f32 * 0.145);
+            m.tube(p, p + Vec3::Y * 2.52, 0.042, COPPER);
+            let strip = p + Vec3::Y * 1.32 + normal * 0.075;
+            m.panel(strip, Vec3::new(0.12, 0.84, 0.145), IRON);
+            for row in -1..=1 {
+                let slot = strip + Vec3::Y * (row as f32 * 0.19) + normal * 0.064;
+                m.panel(
+                    slot,
+                    Vec3::new(0.031, 0.087, 0.081),
+                    if k == row { accent | GLOW } else { PAINT },
+                );
             }
-        }
-        let strip=jamb+Vec3::Y*1.32+normal*0.053;
-        m.bevel(strip,Vec3::new(0.144,0.822,0.51),0.036,IRON);
-        m.bevel(strip+normal*0.074,Vec3::new(0.052,0.736,0.452),0.012,PAINT);
-        for row in -1..=1 {
-            let slot=strip+Vec3::Y*(row as f32*0.192)+normal*0.101;
-            m.panel(slot,Vec3::new(0.015,0.132,0.343),yard::GASKET);
-            let toggle=slot+Vec3::Z*(0.081*side);
-            m.tube(toggle,toggle+normal*0.052,0.044,yard::BRONZE);
-            m.beam(toggle+normal*0.04,toggle+normal*0.091+Vec3::Y*0.057*if row==0 {-1.}else{1.},0.024,STEEL);
-            let pilot=slot-Vec3::Z*(0.102*side);
-            m.tube(pilot,pilot+normal*0.017,0.036,STEEL);
-            m.tube(pilot+normal*0.017,pilot+normal*0.028,0.021,if row==0 {accent|GLOW} else {yard::DANGER});
         }
     }
-    for s in [-1.,1.] {
-        for t in [-1.,1.] {
-            let post=Vec3::new(s*2.85,0.,t*2.39);
-            m.bevel(post+Vec3::Y*2.29,Vec3::new(0.3,4.58,0.22),0.036,IRON);
-            for y in [0.181,2.541,4.317] {
-                m.bevel(post+Vec3::Y*y,Vec3::new(0.341,0.173,0.278),0.015,paint);
-            }
-            m.tube(Vec3::new(s*2.66,4.42,t*2.22),Vec3::new(s*2.66,5.44,t*2.22),0.043,STEEL);
+    for y in -4..=4 {
+        m.panel(
+            rack + normal * 0.052 + Vec3::Y * (y as f32 * 0.115),
+            Vec3::new(0.012, 0.016, 2.),
+            PAINT,
+        );
+    }
+    m.panel(Vec3::Y * 2.22, Vec3::new(5.93, 4.44, 4.94), PAINT);
+    for y in [0.15, 2.57, 3.31, 4.32] {
+        m.panel(Vec3::Y * y, Vec3::new(6., 0.185, 5.), IRON);
+    }
+    for s in [-1., 1.] {
+        for t in [-1., 1.] {
+            m.panel(
+                Vec3::new(s * 2.85, 2.29, t * 2.39),
+                Vec3::new(0.3, 4.58, 0.22),
+                IRON,
+            );
+            m.tube(
+                Vec3::new(s * 2.66, 4.42, t * 2.22),
+                Vec3::new(s * 2.66, 5.44, t * 2.22),
+                0.055,
+                STEEL,
+            );
+            m.panel(
+                Vec3::new(s * 2.845, 2.76, t * 2.4),
+                Vec3::new(0.332, 0.41, 0.223),
+                accent | GLOW,
+            );
         }
-        let edge=Vec3::Z*s;
-        facades::weather_side(&mut m,center,edge);
+        let edge = Vec3::Z * s;
+        let wall = edge * 2.49;
+        for x in [-2.31, -1.43, 1.43, 2.31] {
+            let foot = wall + Vec3::new(x, 0.18, 0.);
+            m.beam(foot, foot + Vec3::Y * 2.36, 0.052, IRON);
+        }
+        // Recessed storm shutters. Leave the outer face for perk cabinets.
+        if s == -center.z.signum() {
+            m.panel(wall + Vec3::Y * 1.32, Vec3::new(2.65, 2.32, 0.08), IRON);
+            for i in 0..14 {
+                let y = 0.32 + i as f32 * 0.151;
+                let c = if i == 1 || i == 11 { COPPER } else { PAINT };
+                m.panel(
+                    wall + edge * 0.047 + Vec3::Y * y,
+                    Vec3::new(2.48, 0.136, 0.024),
+                    c,
+                );
+            }
+            for x in [-1.8, 1.8] {
+                let port = wall + Vec3::new(x, 1.5, 0.);
+                m.tube(port, port + edge * 0.045, 0.32, IRON);
+                m.hoop(port + edge * 0.068, edge, 0.28, 0.035, COPPER);
+                m.tube(
+                    port + edge * 0.045,
+                    port + edge * 0.059,
+                    0.22,
+                    0xf18b43 | GLOW,
+                );
+                m.beam(
+                    port + edge * 0.09 - Vec3::Y * 0.24,
+                    port + edge * 0.09 + Vec3::Y * 0.24,
+                    0.033,
+                    IRON,
+                );
+            }
+        } else {
+            for x in [-1.92, 1.92] {
+                valve(&mut m, wall + Vec3::X * x, edge, x * s * 0.72);
+            }
+        }
         // Paired exhaust fans on the seaward wall.
         let fan = -normal * 2.99 + edge * 1.03 + Vec3::Y * 1.33;
         m.tube(fan, fan - normal * 0.08, 0.88, IRON);
@@ -569,21 +606,47 @@ pub(super) fn station(center: Vec3) -> Model {
             let p = fan - normal * 0.23 + Vec3::Z * x;
             m.beam(p - Vec3::Y * y, p + Vec3::Y * y, 0.032, IRON);
         }
-        // The outboard intake has a removable grille and a visible flange.
-        for j in 0..12 {
-            let offset = Quat::from_rotation_x(TAU*j as f32/12.) * Vec3::Y*0.769;
-            yard::rivet(&mut m,fan-normal*0.102+offset,-normal,0.023,STEEL);
+        m.panel(
+            edge * 2.53 + Vec3::Y * 3.85,
+            Vec3::new(5.78, 0.98, 0.155),
+            IRON,
+        );
+        m.sign(label, edge * 2.632 + Vec3::Y * 3.85, edge, 0.7, accent);
+        m.panel(
+            edge * 2.77 + Vec3::Y * 3.27,
+            Vec3::new(6.37, 0.145, 1.),
+            COPPER,
+        );
+        m.panel(
+            edge * 3. + Vec3::Y * 3.18,
+            Vec3::new(3.88, 0.06, 0.1),
+            accent | GLOW,
+        );
+        for i in -3..=3 {
+            let x = i as f32 * 0.746;
+            m.panel(
+                Vec3::new(x, 2.93, 2.478 * s),
+                Vec3::new(0.65, 0.45, 0.025),
+                if i % 3 == 0 { IRON } else { 0xf18b43 | GLOW },
+            );
+            m.panel(
+                Vec3::new(x, 2.93, 2.493 * s),
+                Vec3::new(0.024, 0.45, 0.014),
+                IRON,
+            );
         }
-        let sidewall=Vec3::X*(s*2.99);
-        for i in 0..6 {
-            let slat=sidewall+Vec3::Y*(3.477+0.129*i as f32);
-            m.add(Cuboid::new(0.094,0.091,3.989).into(),slat,
-                Quat::from_rotation_z(-s*0.38),0x5d696a);
+        for i in 0..7 {
+            m.panel(
+                Vec3::new(2.96 * s, 3.43 + 0.12 * i as f32, 0.),
+                Vec3::new(0.074, 0.075, 3.95),
+                STEEL,
+            );
         }
-        for z in [-1.964,0.,1.964] {
-            m.panel(sidewall+Vec3::Y*3.77+Vec3::Z*z,Vec3::new(0.131,0.861,0.045),IRON);
-        }
-        m.panel(sidewall+Vec3::Y*2.886,Vec3::new(0.071,0.135,4.22),paint);
+        m.panel(
+            Vec3::new(2.96 * s, 2.83, 0.),
+            Vec3::new(0.073, 0.13, 4.22),
+            accent | GLOW,
+        );
         for y in [4.91, 5.37] {
             let p = Vec3::new(2.66 * s, y, 2.22);
             m.beam(p, p - Vec3::Z * 4.44, 0.044, STEEL);
@@ -657,7 +720,7 @@ pub(super) fn station(center: Vec3) -> Model {
     m
 }
 
-pub(super) fn mast() -> Model {
+pub(in crate::maps::dead_air) fn mast() -> Model {
     let mut m = Model::default();
     m.panel(Vec3::Y * 2.48, Vec3::new(4.78, 4.96, 4.78), IRON);
     for (y, c) in [
@@ -673,41 +736,6 @@ pub(super) fn mast() -> Model {
         let across = Vec3::Y.cross(normal);
         let face = normal * 2.43;
         m.sign("DEAD AIR", face + Vec3::Y * 3.78, normal, 0.58, RED);
-        // Rain-shedding louvres behind the signal tubes. Tilt each blade
-        // down towards the deck so its lip picks up the low sky.
-        for row in 0..17 {
-            m.add(
-                Cuboid::new(4.13, 0.023, 0.083).into(),
-                normal * 2.407 + Vec3::Y * (0.39 + row as f32 * 0.121),
-                Quat::from_rotation_y(normal.x.atan2(normal.z)) * Quat::from_rotation_x(0.56),
-                PAINT,
-            );
-        }
-        for y in [0.36, 2.38] {
-            let rail = face + normal * 0.042 + Vec3::Y * y;
-            m.beam(rail - across * 2.12, rail + across * 2.12, 0.086, IRON);
-            for stud in -3..=3 {
-                let bolt = rail + across * (stud as f32 * 0.66);
-                m.tube(bolt, bolt + normal * 0.072, 0.032, STEEL);
-            }
-        }
-        // A pair of cable drops runs from the sign ballast to either end
-        // of the grille. Keep the centre clear for the broadcast console.
-        for side in [-1., 1.] {
-            let anchor = face + across * (side * 1.89) + Vec3::Y * 2.82;
-            let terminal = face + across * (side * 0.84) + Vec3::Y * 2.82;
-            for point in [anchor, terminal] {
-                m.panel(
-                    point,
-                    across.abs() * 0.18 + Vec3::Y * 0.26 + normal.abs() * 0.164,
-                    PAINT,
-                );
-                m.tube(point, point + normal * 0.116, 0.046, COPPER);
-            }
-            let lead = normal * 0.11;
-            m.wire(anchor + lead, terminal + lead, 0.22);
-            m.wire(anchor + lead, terminal + lead, 0.35);
-        }
         for i in -6..=6 {
             let p = face + across * (i as f32 * 0.33);
             m.beam(p + Vec3::Y * 0.3, p + Vec3::Y * 2.41, 0.047, COPPER);
@@ -1066,7 +1094,6 @@ mod tests {
             cargo(),
             dish(),
             repeater(),
-            set_dressing::salvage(),
             fan(),
             turbine(),
             wreck(),

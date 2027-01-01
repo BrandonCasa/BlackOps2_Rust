@@ -14,6 +14,24 @@ struct NativeModelOcclusion {
     occlusion_amount: vec4<f32>,
 }
 
+// Keep the weapon-detail transfer in gamma space until after tint and
+// masking. Both the native weapon entry and the station's triplanar path
+// supply these same samples, with different texture-coordinate sources.
+fn weapon_detail_diffuse(color: vec4<f32>, detail_sample: vec4<f32>,
+    occ: vec4<f32>, strength: f32, tint: vec3<f32>) -> vec3<f32> {
+    let detail_color = clamp(detail_sample.rgb + vec3<f32>(occ.b) - vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    let masked_color = fma(vec3<f32>(color.a), color.rgb - detail_color, detail_color);
+    let colored = fma(vec3<f32>(strength), masked_color - color.rgb, color.rgb) * tint;
+    return colored * colored;
+}
+
+fn weapon_detail_specular(specular: vec4<f32>, detail_sample: vec4<f32>,
+    mask: f32, strength: f32) -> vec3<f32> {
+    let detail_specular = clamp(vec3<f32>(detail_sample.a - 0.5) + specular.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let masked_specular = fma(vec3<f32>(mask), specular.rgb - detail_specular, detail_specular);
+    return fma(vec3<f32>(strength), masked_specular - specular.rgb, specular.rgb);
+}
+
 struct NativeModelGeometricVertexInput {
     position: vec3<f32>,
     color: vec4<f32>,

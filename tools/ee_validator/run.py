@@ -24,7 +24,7 @@ ROUTE["combat"] = combat
 
 REPO = Path(__file__).resolve().parents[2]
 DEAD_AIR = ("dead-air-armory", "dead-air-range", "dead-air-crew", "dead-air-survival",
-            "dead-air-gallery", "dead-air-portraits")
+            "dead-air-gallery", "dead-air-portraits", "dead-air-cast")
 
 
 def checkpoint(client, stage):
@@ -223,8 +223,13 @@ def main():
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", args.port))
         if os.name == "nt":
-            rows = csv.reader(subprocess.check_output(["tasklist", "/FI", "IMAGENAME eq origins.exe", "/FO", "CSV", "/NH"], text=True).splitlines())
-            if any(row and row[0].lower() == "origins.exe" for row in rows):
+            # A separately named headless review build has its own output
+            # directory, window, PID guard and BRP endpoint. Keep the original
+            # exclusive slot for interactive runs and default-port captures.
+            isolated = args.background and args.port != 15702 and not args.build
+            image = exe.name if isolated else "origins.exe"
+            rows = csv.reader(subprocess.check_output(["tasklist", "/FI", f"IMAGENAME eq {image}", "/FO", "CSV", "/NH"], text=True).splitlines())
+            if any(row and row[0].lower() == image.lower() for row in rows):
                 raise ValidationFailure("An Origins process already owns the game/capture slot")
         if args.build:
             with (report / "build.log").open("wb") as log:
@@ -239,11 +244,13 @@ def main():
             env["ORIGINS_VALIDATOR_WEAPONS"] = "1"
         if until in ("range", "staff-effects", "blade", "audio", "locomotion",
                      "dead-air-armory", "dead-air-range", "dead-air-survival", "dead-air-gallery",
-                     "dead-air-portraits") or args.render_probe in (
+                     "dead-air-portraits", "dead-air-cast") or args.render_probe in (
                 "contacts", "temporal", "bloom"):
             env["ORIGINS_VALIDATOR_RANGE"] = "1"
         if until == "audio":
             env["ORIGINS_VALIDATOR_AUDIO"] = "1"
+        if until == "dead-air-cast":
+            env["ORIGINS_VALIDATOR_CAST"] = "1"
         if args.render_probe in ("contacts", "muzzle", "temporal"):
             env["ORIGINS_VALIDATOR_CAPTURE_DEPTH"] = "1"
         if args.temporal_lighting != "default":

@@ -6,11 +6,11 @@ mod catwalks;
 pub(crate) mod crew;
 pub(crate) mod cast;
 pub(crate) mod fabrication;
+pub(crate) mod foley;
 pub(crate) mod frequencies;
 mod lockers;
 pub(crate) mod pulse;
 pub(crate) mod salvage;
-mod stamps;
 pub(crate) mod soundtrack;
 pub(crate) mod stage;
 mod theatre;
@@ -88,8 +88,8 @@ pub(crate) fn poster(server: &AssetServer) -> ImageNode {
 // and clients construct the same visual shell without any solo systems.
 pub(crate) fn install_coop(app: &mut App) {
     stage::install(app);
-    stamps::install(app);
     cast::install(app);
+    foley::install(app, true);
     crew::install_coop(app);
     broadcast::install_set(app);
     app.insert_resource(broadcast::Signal::Tuning([0; 3]))
@@ -109,15 +109,14 @@ fn coop_pack(mut commands: Commands, game: Res<GameDefinition>, server: Res<Asse
 pub(super) fn install(app: &mut App) {
     install_poster(app);
     stage::install(app);
-    crew::install(app);
     cast::install(app);
     bulkheads::install(app);
     carrier::install(app);
-    stamps::install(app);
     fabrication::install(app);
     frequencies::install(app);
     salvage::install(app);
     soundtrack::install(app);
+    foley::install(app, false);
     broadcast::install(app);
     pulse::install(app);
     if app.get_sub_app(bevy::render::RenderApp).is_some() {
@@ -177,7 +176,7 @@ pub(crate) fn configure(game: &mut GameDefinition) {
             .iter()
             .map(|id| WeaponId(format!("weapon.{id}")))
             .chain([RELAY, SIREN, UNDERTOW].map(|id| WeaponId(id.into())))
-            .chain(lockers::RACKS.map(|rack| WeaponId(rack.weapon.into())))
+            .chain(lockers::racks().map(|rack| WeaponId(rack.weapon.into())))
             .collect(),
     });
     crate::weapons::dead_air::install(game);
@@ -273,7 +272,7 @@ pub(crate) fn configure(game: &mut GameDefinition) {
         );
     }
 
-    for rack in lockers::RACKS {
+    for rack in lockers::racks() {
         place(
             rack.weapon,
             rack.mount(),

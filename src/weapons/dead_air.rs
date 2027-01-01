@@ -4,7 +4,8 @@ mod models;
 #[cfg(feature = "dev-tools")]
 pub(crate) use models::inspect;
 pub(crate) use models::{
-    Assembly, Carried, Group, accent, carry, decorate, install as install_models, is_custom, remote,
+    Assembly, Carried, Foley, Group, Mechanism, accent, available, bend_arm, carry, decorate, foley,
+    install as install_models, is_custom, remote, sight_pose,
 };
 
 use crate::{
@@ -40,6 +41,18 @@ pub(crate) const CORONA: &str = "weapon.corona_zm";
 pub(crate) const SOLAR_FLARE: &str = "weapon.corona_upgraded_zm";
 
 pub(crate) fn install(game: &mut GameDefinition) {
+    install_profiles(game, available);
+}
+
+// Mechanics tests exercise the full design table independently of which
+// Blender assemblies are included in a given build. Never grant these test
+// profiles to an actual player or publish them to the multiplayer roster.
+#[cfg(test)]
+pub(crate) fn install_test_profiles(game: &mut GameDefinition) {
+    install_profiles(game, |_| true);
+}
+
+fn install_profiles(game: &mut GameDefinition, include: fn(&str) -> bool) {
     for (id, name, upgrade, magazine, damage) in [
         (RELAY, "Relay-9", Some(NINE_LIVES), 9, 1200),
         (NINE_LIVES, "Nine Lives", None, 18, 2400),
@@ -58,6 +71,9 @@ pub(crate) fn install(game: &mut GameDefinition) {
         (CORONA, "Corona", Some(SOLAR_FLARE), 6, 490),
         (SOLAR_FLARE, "Solar Flare", None, 12, 850),
     ] {
+        if !include(id) {
+            continue;
+        }
         let (profile, element, tracer, interval, muzzle) = match id {
             RELAY | NINE_LIVES => (
                 "weapon.mp40_zm",
@@ -92,7 +108,7 @@ pub(crate) fn install(game: &mut GameDefinition) {
             .weapon_named(profile)
             .expect("Origins handling profile");
         // Use the existing ammunition, timing, audio and hand-grip metadata.
-        // Geometry and mechanical motion are built by the station workshop.
+        // Original Blender assemblies drive their own mechanical motion.
         let source = if element.is_none() && upgrade.is_none() {
             game.content
                 .weapon(base.upgraded.as_ref().expect("upgrade profile"))
@@ -201,7 +217,16 @@ pub(crate) fn install(game: &mut GameDefinition) {
                 game.audio.bindings.insert(format!("{id}.{event}"), alias);
             }
         }
-        models::configure(game, &mut weapon);
+        if models::is_custom(&weapon.id) {
+            models::configure(game, &mut weapon);
+        } else {
+            // Keep the three original PR firing modes usable on their
+            // explicitly identified receivers until their own GLBs ship.
+            let receiver = profile
+                .trim_start_matches("weapon.")
+                .trim_end_matches("_zm");
+            weapon.name = format!("{name} ({} kit)", receiver.to_ascii_uppercase());
+        }
         game.content.weapons.push(weapon);
     }
 }
@@ -564,12 +589,29 @@ mod tests {
     };
 
     #[test]
+    fn unshipped_receivers_are_excluded_from_the_live_inventory() {
+        let mut game = test_support::armed_game();
+        install(&mut game);
+        for id in [RIPTIDE, CUTLASS, MORSE, HARPOON, CORONA] {
+            let has_model = models::is_custom(&WeaponId(id.into()));
+            assert_eq!(game.content.weapon_named(id).is_some(), has_model);
+        }
+        for id in [RELAY, SIREN, UNDERTOW] {
+            let weapon = game.content.weapon_named(id).unwrap();
+            if !models::is_custom(&weapon.id) {
+                assert!(weapon.name.ends_with(" kit)"));
+                assert!(weapon.presentation.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn custom_assemblies_upgrade_with_independent_ammo() {
         let mut game = test_support::armed_game();
         game.audio
             .bindings
             .clone_from(&test_support::AUDIO.audio.bindings);
-        install(&mut game);
+        install_test_profiles(&mut game);
         for (base, packed) in [
             (RELAY, NINE_LIVES),
             (SIREN, LAST_BROADCAST),
@@ -586,19 +628,23 @@ mod tests {
             assert!(upgrade.upgraded.is_none());
             assert!(upgrade.reserve > gun.reserve);
             for weapon in [gun, upgrade] {
-                let presentation = game
-                    .content
-                    .presentation(weapon.presentation.as_ref().unwrap())
-                    .unwrap();
-                assert_eq!(weapon.presentation, weapon.pickup);
-                assert!(
-                    presentation
-                        .scene
-                        .as_deref()
-                        .unwrap()
-                        .ends_with("/models/socket.gltf#Scene0")
-                );
-                assert!(weapon.model_parts.is_empty() && weapon.pickup_parts.is_empty());
+                if models::is_custom(&weapon.id) {
+                    let presentation = game
+                        .content
+                        .presentation(weapon.presentation.as_ref().unwrap())
+                        .unwrap();
+                    assert_eq!(weapon.presentation, weapon.pickup);
+                    assert!(
+                        presentation
+                            .scene
+                            .as_deref()
+                            .unwrap()
+                            .ends_with("/models/socket.gltf#Scene0")
+                    );
+                    assert!(weapon.model_parts.is_empty() && weapon.pickup_parts.is_empty());
+                } else {
+                    assert!(weapon.name.ends_with(" kit)"));
+                }
                 assert!(weapon.staff_tier().is_none());
                 assert_eq!(weapon.category, DamageCategory::Bullet);
                 assert!(weapon.ammo_group.is_none());
@@ -628,7 +674,7 @@ mod tests {
     #[test]
     fn morse_completes_one_burst_per_press_while_riptide_keeps_firing() {
         let mut game = test_support::armed_game();
-        install(&mut game);
+        install_test_profiles(&mut game);
         for id in [MORSE, MAYDAY, RIPTIDE, WHITEWATER] {
             let gun = game.content.weapon_named(id).unwrap();
             let mut inventory = WeaponInventory::default();
@@ -657,7 +703,7 @@ mod tests {
     fn cutlass_trades_range_for_pellets_and_harpoon_keeps_precision_at_distance() {
         use crate::weapons::damage_at;
         let mut game = test_support::armed_game();
-        install(&mut game);
+        install_test_profiles(&mut game);
         for (shotgun, rifle) in [(CUTLASS, HARPOON), (BROADSIDE, LEVIATHAN)] {
             let close = game.content.weapon_named(shotgun).unwrap();
             let long = game.content.weapon_named(rifle).unwrap();
@@ -671,7 +717,7 @@ mod tests {
     fn range() -> App {
         let mut app = test_support::fixed_physics_app();
         let mut game = test_support::armed_game();
-        install(&mut game);
+        install_test_profiles(&mut game);
         app.insert_resource(game)
             .init_resource::<DamageQueue>()
             .add_message::<Shot>()

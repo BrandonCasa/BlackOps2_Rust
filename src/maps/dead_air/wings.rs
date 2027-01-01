@@ -1,9 +1,6 @@
 //! The Orpheum and the isolation ward sit above and below the transmitter.
 //! Footprints use the bottom centre of a solid, like the original deck.
-use super::{
-    stage::rig::{Model, set_dressing},
-    theatre, ward,
-};
+use super::{stage::rig::Model, theatre, ward};
 use bevy::prelude::*;
 
 pub(super) const EDGE: f32 = 54.;
@@ -124,7 +121,6 @@ pub(super) fn hall(side: f32) -> Model {
     } else {
         ward::dress(&mut m)
     }
-    set_dressing::hall(&mut m, side);
     m
 }
 
@@ -294,7 +290,6 @@ pub(super) fn apron(side: f32) -> Model {
         20,
     );
 
-    set_dressing::yard(&mut m, side);
     let normal = Vec3::X * side;
     for (z, label) in [(-6., if west { "M1927" } else { "GALIL" }), (6., "FUSE")] {
         let p = at(side, 49.72, z);

@@ -1,15 +1,10 @@
 //! The two halls always have a free route through the back and north doors.
 //! Opening a shortcut uses the ordinary purchase, collision and path systems.
-use super::{
-    stage::{
-        self, Surface,
-        rig::{GLOW, Model},
-    },
-    wings,
-};
+use super::wings;
 use crate::{
     GameState,
     access::{DoorDefinition, DoorProp},
+    assets::ModelLoad,
     environment::{
         VolumeDefinition,
         triggers::{TriggerDefinition, TriggerShape},
@@ -21,10 +16,7 @@ use crate::{
     },
     session::SessionSetup,
 };
-#[cfg(feature = "renzora")]
-use bevy::pbr as bevy_pbr;
 use bevy::prelude::*;
-use bevy_pbr::MeshMaterial3d;
 
 #[derive(Clone, Copy)]
 struct Passage {
@@ -189,32 +181,30 @@ struct Travel {
     sweep: Vec3,
 }
 
-pub(crate) fn build(
-    mut commands: Commands,
-    game: Res<GameDefinition>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut surfaces: ResMut<Assets<Surface>>,
-) {
-    let material = MeshMaterial3d(surfaces.add(stage::surface(Color::WHITE)));
+// Temporary main-map scenes. One complete native prop per moving door leaf
+// or debris pile keeps the pressure-door travel, sound and collision intact.
+const LEAF: &str = "model_export/p6_zm_tm_church_door_wood_lod0.glb#Scene0";
+const WRECK: &str = "model_export/p6_zm_tm_barbedwire_blockade_lod0.glb#Scene0";
+
+pub(crate) fn build(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetServer>) {
     for gate in PASSAGES {
         let door = game
             .access
             .doors
             .iter()
-            .find(|d| d.connection.0 == gate.id)
+            .find(|door| door.connection.0 == gate.id)
             .expect("hall door");
         let start =
             Transform::from_translation(gate.base).with_rotation(Quat::from_rotation_y(gate.yaw()));
-        let theatre = gate.base.x < 0.;
-        let enamel = if theatre { 0x80302b } else { 0x216574 };
-        let mut moving = |model: Model, sweep: Vec3, sound: Option<&str>| {
+        let mut moving = |scene: &str, start: Transform, sweep: Vec3, sound: Option<&str>| {
             let mut end = start;
             end.translation += sweep;
             let _entity = commands.spawn((
                 SessionEntity,
+                Name::new(format!("{} (temporary native prop)", gate.id)),
                 DoorProp::new(door, start, end, 0., sound.map(String::from)),
-                Mesh3d(meshes.add(model.build())),
-                material.clone(),
+                ModelLoad::RenderOnly.root(&server, scene),
+                Visibility::Inherited,
                 start,
             ));
             #[cfg(feature = "dev-tools")]
@@ -222,161 +212,38 @@ pub(crate) fn build(
                 let mut entity = _entity;
                 entity.insert(Travel {
                     id: gate.id,
-                    start: gate.base,
+                    start: start.translation,
                     sweep,
                 });
             }
         };
         if gate.debris {
-            // Native debris motion shakes the pallet, then retires it in a
-            // dust puff with an impact sound at the lintel.
-            moving(wreck(enamel, theatre), Vec3::Y * 3.65, None);
+            // A single stock wire barricade spans the six-metre access box.
+            moving(
+                WRECK,
+                start.with_scale(Vec3::new(1.82, 1.7, 0.8)),
+                Vec3::Y * 3.65,
+                Some(super::foley::HEAVE),
+            );
         } else {
+            // Native hinges are at X=0 and the panel extends toward -X.
+            // Start on the jambs so the handles meet on the centre seam.
             for side in [-1., 1.] {
-                moving(
-                    leaf(enamel, side),
-                    gate.across() * (side * 3.07),
-                    (side < 0.).then_some("zmb_pneumatic_door"),
-                );
-            }
-        }
-    }
-}
-
-const STEEL: u32 = Model::METAL | 0x708088;
-const IRON: u32 = Model::METAL | 0x1d292d;
-const BRASS: u32 = Model::METAL | 0xd4904b;
-const IVORY: u32 = 0xe5dbb9;
-const AMBER: u32 = GLOW | 0xff9627;
-
-// Each shutter slides into the 400 mm wall section behind the jambs.
-// The lock, ribs, inspection grille and stencils read from either side.
-fn leaf(paint: u32, side: f32) -> Model {
-    let mut m = Model::default();
-    let x = 1.5 * side;
-    m.panel(Vec3::new(x, 1.9, 0.), Vec3::new(2.995, 3.8, 0.16), IRON);
-    for face in [-1., 1.] {
-        let p = |u: f32, y: f32, z: f32| Vec3::new(x + u * side, y, z * face);
-        let n = Vec3::Z * face;
-        m.panel(p(0., 1.93, 0.087), Vec3::new(2.82, 3.53, 0.026), paint);
-        for i in 0..9 {
-            let u = -1.24 + i as f32 * 0.31;
-            m.panel(p(u, 1.9, 0.105), Vec3::new(0.065, 3.49, 0.021), IRON);
-            for y in [0.23, 3.59] {
-                m.tube(p(u, y, 0.122), p(u, y, 0.149), 0.026, STEEL);
-            }
-        }
-        for y in [0.23, 3.59] {
-            m.panel(p(0., y, 0.116), Vec3::new(2.84, 0.15, 0.028), IRON);
-        }
-        for u in [-1.43, 1.43] {
-            m.panel(p(u, 1.9, 0.107), Vec3::new(0.1, 3.58, 0.06), STEEL);
-        }
-        m.panel(p(0., 2.94, 0.116), Vec3::new(2.46, 0.69, 0.043), IRON);
-        for j in 0..5 {
-            let y = 2.7 + j as f32 * 0.118;
-            m.panel(p(0., y, 0.142), Vec3::new(2.26, 0.046, 0.033), STEEL);
-        }
-        for j in -3..=3 {
-            let u = j as f32 * 0.3;
-            m.beam(
-                p(u - 0.11, 0.38, 0.12),
-                p(u + 0.11, 0.69, 0.12),
-                0.105,
-                if j % 2 == 0 { 0xf4a12a } else { IRON },
-            );
-        }
-        m.panel(p(0., 1.62, 0.126), Vec3::new(2.77, 0.97, 0.033), IRON);
-        m.sign("750", p(0., 1.62, 0.158), n, 0.42, 0xffbf50);
-        for dir in [-1., 1.] {
-            m.beam(
-                p(0.75, 1.62 + dir * 0.25, 0.157),
-                p(1.01, 1.62, 0.157),
-                0.043,
-                AMBER,
-            );
-        }
-        let hub = p(-1.13, 1.62, 0.145);
-        m.tube(hub, hub + n * 0.027, 0.165, STEEL);
-        m.hoop(hub + n * 0.029, n, 0.146, 0.012, BRASS);
-        m.panel(hub + n * 0.035, Vec3::new(0.154, 0.044, 0.012), AMBER);
-        m.tube(p(-1.27, 0.34, 0.146), p(-1.27, 1.11, 0.146), 0.031, BRASS);
-        m.tube(p(-1.27, 2.13, 0.146), p(-1.27, 3.52, 0.146), 0.031, BRASS);
-    }
-    m
-}
-
-// A broken shipping pallet, misaligned crates and fallen pipework.
-fn wreck(paint: u32, theatre: bool) -> Model {
-    let mut m = Model::default();
-    let oak = |i: i32| Model::TIMBER | [0x855435, 0x966943, 0x67432f][i.rem_euclid(3) as usize];
-    m.panel(Vec3::new(0., 0.1, 0.), Vec3::new(5.97, 0.2, 0.88), IRON);
-    for i in 0..4 {
-        let x = -2.22 + i as f32 * 1.48;
-        let h = [1.58, 1.86, 1.41, 1.71][i as usize];
-        let box_at = |y, z| Vec3::new(x, y, z);
-        m.panel(box_at(0.2 + h * 0.5, 0.), Vec3::new(1.46, h, 0.56), IRON);
-        for face in [-1., 1.] {
-            let p = |u: f32, y: f32, z: f32| Vec3::new(x + u, y, z * face);
-            for j in 0..7 {
-                m.panel(
-                    p((j - 3) as f32 * 0.2, 0.2 + h * 0.5, 0.31),
-                    Vec3::new(0.19, h - 0.06, 0.066),
-                    oak(i + j),
-                );
-            }
-            for y in [0.27, h + 0.13] {
-                m.panel(p(0., y, 0.35), Vec3::new(1.42, 0.14, 0.076), oak(i));
-                for u in [-0.6, 0.6] {
-                    m.tube(p(u, y, 0.387), p(u, y, 0.41), 0.023, STEEL);
+                let across = gate.across() * side;
+                let mut leaf = start.with_scale(Vec3::new(1.9685, 1.102, 1.));
+                leaf.translation += across * 3.;
+                if side < 0. {
+                    leaf.rotate_local_y(std::f32::consts::PI);
                 }
-            }
-            for u in [-0.44, 0.44] {
-                m.panel(
-                    p(u, 0.2 + h * 0.5, 0.391),
-                    Vec3::new(0.063, h, 0.012),
-                    BRASS,
+                moving(
+                    LEAF,
+                    leaf,
+                    across * 3.07,
+                    (side < 0.).then_some(super::foley::HATCH),
                 );
             }
-            let dir = if i % 2 == 0 { 1. } else { -1. };
-            m.beam(
-                p(-dir * 0.57, 0.38, 0.374),
-                p(dir * 0.57, h + 0.03, 0.374),
-                0.086,
-                oak(i + 2),
-            );
         }
     }
-    for i in -1..=1 {
-        let t = i as f32;
-        let a = Vec3::new(-2.95, 1.97 + t * 0.08, t * 0.265);
-        let b = Vec3::new(2.84, 2.43 - t * 0.063, t * 0.25);
-        m.tube(a, b, 0.113, if i == 0 { paint } else { STEEL });
-        for f in [0.08, 0.39, 0.81, 0.98] {
-            m.hoop(a.lerp(b, f), b - a, 0.126, 0.025, BRASS);
-        }
-    }
-    for face in [-1., 1.] {
-        let n = Vec3::Z * face;
-        let p = |y, z| Vec3::new(0., y, z * face);
-        m.beam(
-            Vec3::new(-2.84, 0.58, 0.442 * face),
-            Vec3::new(2.86, 1.67, 0.442 * face),
-            0.088,
-            paint,
-        );
-        m.panel(p(1.24, 0.492), Vec3::new(2., 0.93, 0.059), IVORY);
-        m.panel(p(1.24, 0.53), Vec3::new(1.92, 0.85, 0.035), IRON);
-        m.sign(
-            if theatre { "STAGE" } else { "TRIAGE" },
-            p(1.44, 0.56),
-            n,
-            0.16,
-            0xf8db92,
-        );
-        m.sign("500", p(1.08, 0.568), n, 0.28, 0xff9627);
-    }
-    m
 }
 
 #[cfg(feature = "dev-tools")]
@@ -396,6 +263,7 @@ pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
             .fold(if open { 1. } else { 0. }, f32::min);
         json!({"id":gate.id,"position":gate.base,"normal":gate.normal,"debris":gate.debris,
                "price":gate.price(),"open":open,"blocked":blocked,
+               "temporary_native_scene":if gate.debris { WRECK } else { LEAF },
                "progress":if progress > 0.9999 { 1. } else { progress }})
     }))
 }

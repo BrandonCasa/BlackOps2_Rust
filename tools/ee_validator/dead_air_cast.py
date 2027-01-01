@@ -1,0 +1,48 @@
+"""Assisted four-slot lineup on the deck. Placeholders must never pass as skinned originals."""
+import json
+
+from dead_air_armory import _face
+from range_tests import _require, _stage
+from routes import capture
+
+
+ROSTER = ("Mara Venn", "Ellis Pike", "Kit Beaumont", "Dr. June Park")
+SUITS = ("mara", "ellis", "kit", "june")
+
+
+def _check(cast):
+    _require(tuple(cast["names"]) == ROSTER, "Incorrect station roster")
+    slots = sorted(cast["costumes"], key=lambda c: c["slot"])
+    _require([c["slot"] for c in slots] == list(range(4)), "Expected four distinct survivors")
+    for suit, pose in zip(SUITS, slots, strict=True):
+        source = (pose.get("asset") or "").replace("\\", "/")
+        _require(source.startswith("embedded://") and source.endswith(f"/maps/dead_air/cast/{suit}.glb"),
+                 f"Missing original skinned outfit for {suit}")
+        _require(pose["visible"] == pose["surfaces"] > 0 and pose["joints"] >= 20,
+                 f"Unbound or invisible {suit} skin: {pose}")
+        _require(cast["visible_source_surfaces"][pose["slot"]] == 0,
+                 f"Original render surfaces showing through {suit}")
+
+
+def validate(client):
+    state = client.state()
+    _require(state.get("map") == "deadair" and "cast" in state, "Needs Station 09 dev-tools")
+    report = dict(assisted=["staged roster", "frozen waves", "teleport", "god"], photos={})
+    client.send(dict(op="assist", god=True, points=500, ammo=False, doors=False))
+    try:
+        _stage(client, [])
+        _face(client, [0., .04, 14.], [0., 1.01, 9.])
+        ready = client.wait(lambda s: len(s["cast"]["costumes"]) == 4 and
+                            all(c["visible"] or not c["asset"] for c in s["cast"]["costumes"]),
+                            seconds=30)
+        report["cast"] = ready["cast"]
+        report["photos"]["all"] = capture(client, "cast-lineup")
+        _check(ready["cast"])
+        for i, suit in enumerate(SUITS):
+            x = (i - 1.5) * 1.4
+            _face(client, [x + .27, .04, 10.16], [x, 1.36, 9.])
+            report["photos"][suit] = capture(client, f"cast-{suit}")
+    finally:
+        (client.report / "cast.json").write_text(json.dumps(report, indent=2), encoding="utf8")
+        client.send(dict(op="range", targets=[], close=True), label="Restore ordinary waves")
+    return report

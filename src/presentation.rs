@@ -186,6 +186,7 @@ impl Plugin for PresentationPlugin {
                 ballistic_knife::hide_empty_joints,
                 camera_pose.in_set(CameraPose),
                 follow_sockets.after(camera_pose),
+                align_workshop_sights.after(follow_sockets),
             )
                 .in_set(crate::animation::AnimationPoseModifiers),
         )
@@ -733,6 +734,45 @@ fn follow_sockets(
         }
     }
 }
+
+/// Move the complete hands-and-weapon assembly. The exported hand skeleton
+/// supplies only a static grip. Recoil, the action and the IK hands keep
+/// their physical offsets from the receiver throughout the transition.
+fn align_workshop_sights(
+    rigs: Query<(&Rig, &ChildOf, &Transform), With<SocketAttachment>>,
+    views: Query<(&Visibility, &Transform), With<FirstPerson>>,
+    inventories: Query<&WeaponInventory>,
+    mut groups: Query<(&ViewModelGroup, &mut Transform), (Without<Rig>, Without<FirstPerson>)>,
+) {
+    for (rig, parent, socket) in &rigs {
+        let Some(aim) = crate::weapons::dead_air::sight_pose(&rig.weapon) else {
+            continue;
+        };
+        let Ok(inventory) = inventories.get(rig.owner) else {
+            continue;
+        };
+        let fraction = inventory.ads.clamp(0., 1.);
+        if fraction == 0. {
+            continue;
+        }
+        let Ok((visible, local)) = views.get(parent.parent()) else {
+            continue;
+        };
+        if *visible == Visibility::Hidden {
+            continue;
+        }
+        let target = Transform::from_matrix(
+            aim.to_matrix() * local.mul_transform(*socket).to_matrix().inverse(),
+        );
+        for (group, mut pose) in &mut groups {
+            if group.owner == rig.owner {
+                pose.translation = pose.translation.lerp(target.translation, fraction);
+                pose.rotation = pose.rotation.slerp(target.rotation, fraction);
+            }
+        }
+    }
+}
+
 fn rig_ready(
     event: On<WorldInstanceReady>,
     mut commands: Commands,
@@ -903,7 +943,7 @@ fn camera_pose(
         .map(|s| &s.weapon)
         .or_else(|| inventory.active().map(|w| &w.definition));
     let weapon = visible.and_then(|id| definition.content.weapon(id));
-    let ads = if selected.is_some() {
+    let ads = if selected.is_some() || visible.is_some_and(crate::weapons::dead_air::is_custom) {
         0.
     } else {
         inventory.ads
@@ -1036,9 +1076,7 @@ fn build_graphs(
         let actions = weapon
             .animation_actions
             .iter()
-            .filter(|(action, _)| {
-                !custom || matches!(action, WeaponAnimation::Idle | WeaponAnimation::AdsEnter)
-            })
+            .filter(|(action, _)| !custom || matches!(action, WeaponAnimation::Idle))
             .map(|(_, clip)| clip)
             .chain(melee)
             .filter_map(|action| action.0.rsplit('.').next());
@@ -1317,8 +1355,8 @@ fn animate(
             continue;
         }
         if crate::weapons::dead_air::is_custom(&rig.weapon) {
-            // Station 09 has no weapon clips. The hand skeleton supplies two
-            // static contact poses only. All movement, including the hands'
+            // Station 09 has no weapon clips. The hand skeleton supplies one
+            // static contact pose only. All movement, including the hands'
             // contact with moving parts, is authored by the mechanism system.
             if rig.arms {
                 let node = |action| {
@@ -1328,21 +1366,7 @@ fn animate(
                 let Some(grip) = node(WeaponAnimation::Idle) else {
                     continue;
                 };
-                let aim = node(WeaponAnimation::AdsEnter)
-                    .and_then(|aim| Some((aim, assets.duration(aim, &graph)?)));
-                let amount = if aim.is_some() { inventory.ads } else { 0. };
-                player
-                    .play(grip)
-                    .set_weight(1. - amount)
-                    .set_seek_time(0.)
-                    .pause();
-                if let Some((aim, end)) = aim {
-                    player
-                        .play(aim)
-                        .set_weight(amount)
-                        .set_seek_time(end)
-                        .pause();
-                }
+                player.play(grip).set_weight(1.).set_seek_time(0.).pause();
             } else {
                 *visibility = if rig.attached {
                     Visibility::Inherited

@@ -96,7 +96,7 @@ fn dead_air_host_and_three_peers_share_positions_doors_and_custom_weapons() {
     let mut captain = Survivor::new(0, "Captain".into(), &game);
     let gun = game
         .content
-        .weapon_named(crate::weapons::dead_air::RIPTIDE)
+        .weapon_named(crate::weapons::dead_air::RELAY)
         .unwrap();
     captain.inventory.equip_from_menu(gun);
     host.world_mut().spawn(captain.into_bundle(&game));
@@ -148,8 +148,9 @@ fn dead_air_pack_replaces_the_buyers_active_slot_only_once() {
     let mut survivor = Survivor::new(1, "Guest".into(), &game);
     let gun = game
         .content
-        .weapon_named(crate::weapons::dead_air::RIPTIDE)
+        .weapon_named(crate::weapons::dead_air::RELAY)
         .unwrap();
+    let expected = gun.upgraded.clone().unwrap();
     survivor.inventory.equip_from_menu(gun);
     survivor.inventory.cancel_action();
     survivor.points = 5500;
@@ -164,8 +165,8 @@ fn dead_air_pack_replaces_the_buyers_active_slot_only_once() {
     let player = world.get::<Survivor>(entity).unwrap();
     assert_eq!(player.points, 500);
     assert_eq!(
-        player.inventory.active().unwrap().definition.0,
-        crate::weapons::dead_air::WHITEWATER
+        player.inventory.active().unwrap().definition,
+        expected
     );
 }
 

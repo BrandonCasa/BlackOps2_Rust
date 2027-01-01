@@ -34,6 +34,7 @@ pub(super) fn install(app: &mut App) {
                 crew_motion,
                 parts::animate_mechanisms,
                 parts::follow,
+                grip::reach,
             )
                 .chain()
                 .in_set(AnimationPoseModifiers),

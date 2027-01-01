@@ -43,6 +43,10 @@ impl EquipClock {
             *self = Self::default();
             return;
         };
+        if crate::maps::dead_air::foley::owns(game, &held.definition) {
+            *self = Self::default();
+            return;
+        }
         let switched = self.weapon.as_ref() != Some(&held.definition);
         let source = SoundSource::attached(player);
         if switched || self.sequence != inventory.sequence {
@@ -689,6 +693,9 @@ fn actions(
         else {
             continue;
         };
+        if crate::maps::dead_air::foley::owns_notes(&game, &rig.weapon, clip) {
+            continue;
+        }
         let animation_index = || {
             game.content
                 .animations

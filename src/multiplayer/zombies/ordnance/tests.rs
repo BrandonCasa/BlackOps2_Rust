@@ -262,7 +262,7 @@ fn ordinary_pistol_forwards_the_hit_without_turning_it_into_an_explosion() {
 fn workshop_range(weapon: &str, upgrade: bool, offsets: &[f32]) -> (App, Entity, Vec<Entity>) {
     use crate::multiplayer::zombies::{Input, survivors};
     let mut game = test_support::armed_game();
-    crate::weapons::dead_air::install(&mut game);
+    crate::weapons::dead_air::install_test_profiles(&mut game);
     game.map = crate::maps::MapId::DeadAir;
     game.spawn = [0.; 3];
     game.spawn_points = vec![game.spawn; 4];

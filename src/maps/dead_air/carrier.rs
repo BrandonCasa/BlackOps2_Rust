@@ -172,30 +172,8 @@ fn build(
     mut materials: ResMut<Assets<Surface>>,
 ) {
     let dish = meshes.add(rig::dish().build());
-    let mut post = rig::Model::default();
     let h = HEIGHT - 0.22;
-    for side in [-1., 1.] {
-        let foot = Vec3::new(side * 0.18, 1.78, 0.);
-        post.tube(foot, Vec3::Y * h, 0.036, 0x918880 | rig::Model::METAL);
-        for j in 0..6 {
-            let y = 2.4 + j as f32 * 0.5;
-            let a = side * 0.17 * (h - y);
-            post.beam(
-                Vec3::new(a * 0.25, y, 0.),
-                Vec3::new(-a * 0.2, y + 0.5, 0.),
-                0.023,
-                0x9c5139,
-            );
-        }
-    }
-    post.tube(
-        Vec3::Y * 2.3,
-        Vec3::Y * h,
-        0.055,
-        0x393f45 | rig::Model::METAL,
-    );
-    post.tube(Vec3::Y * (h - 0.18), Vec3::Y * (h + 0.08), 0.15, 0x895c38);
-    let post = meshes.add(post.build());
+    let post = meshes.add(rig::mast().build());
     let metal = materials.add(stage::surface(Color::WHITE));
     let beam = meshes.add(Cuboid::default());
     let mut light = |emissive| {
@@ -210,7 +188,11 @@ fn build(
             SessionEntity,
             Mesh3d(post.clone()),
             MeshMaterial3d(metal.clone()),
-            Transform::from_translation(base),
+            Transform::from_translation(base + Vec3::Y * 1.80).with_scale(Vec3::new(
+                0.107,
+                (h - 1.80) / 31.,
+                0.107,
+            )),
         ));
         commands.spawn((
             SessionEntity,

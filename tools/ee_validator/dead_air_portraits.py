@@ -1,4 +1,4 @@
-"""Assisted costume review. Isolate one rig and orbit its real head and chest joints."""
+"""Assisted pose review. Isolate one rig and orbit its real head and chest joints."""
 import json
 import math
 import os
@@ -24,8 +24,8 @@ def _forward(state, owner):
 
 
 def _orbit(client, state, owner):
-    costume = _rig(state, owner)
-    role = costume["crew"]
+    pose = _rig(state, owner)
+    role = pose["crew"]
     azimuth = _forward(state, owner)
     photos = {}
     for name, angle, radius, head_weight in (
@@ -35,13 +35,13 @@ def _orbit(client, state, owner):
             ("rear", 154, 1.12, .34)):
         theta = azimuth + math.radians(angle)
         point = [neck * head_weight + chest * (1. - head_weight)
-                 for neck, chest in zip(costume["head"], costume["chest"])]
+                 for neck, chest in zip(pose["head"], pose["chest"])]
         feet = [point[0] + radius * math.sin(theta), .065,
                 point[2] + radius * math.cos(theta)]
         aimed = _face(client, feet, point)
         placed = _rig(aimed, owner)
         _require(placed and placed["crew"] == role, f"Lost {role} while orbiting {name}")
-        _require(distance(placed["position"], costume["position"]) < .06,
+        _require(distance(placed["position"], pose["position"]) < .06,
                  f"Frozen pose moved during {role} turntable")
         _require(distance(aimed["player"]["feet"], feet) < .14,
                  f"Obstructed {role} {name} photo position")

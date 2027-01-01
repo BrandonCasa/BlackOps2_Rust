@@ -13,6 +13,7 @@ pub(super) struct Arms {
     twists: [Entity; 2],
     trigger: [Entity; 3],
     fingers: [Entity; 4],
+    grip: [Entity; 3],
     thumbs: [Entity; 2],
 }
 
@@ -56,6 +57,11 @@ pub(super) fn bind(
                 find("j_index_ri_2")?,
             ],
             thumbs: [find("j_thumb_ri_1")?, find("j_thumb_le_1")?],
+            grip: [
+                find("j_mid_ri_1")?,
+                find("j_ring_ri_1")?,
+                find("j_pinky_ri_1")?,
+            ],
             fingers: [
                 find("j_index_le_1")?,
                 find("j_mid_le_1")?,
@@ -71,7 +77,11 @@ pub(super) fn bind(
 
 // Intersect the two bone-length spheres. Project the original elbow pole
 // onto that circle to retain the bend direction of the left and right arms.
-fn bend(upper: Vec3, lower: Vec3, target: Vec3) -> (Quat, Quat) {
+pub(crate) fn bend(upper: Vec3, lower: Vec3, target: Vec3) -> (Quat, Quat) {
+    aim_bend(upper, lower, target, upper)
+}
+
+fn aim_bend(upper: Vec3, lower: Vec3, target: Vec3, pole: Vec3) -> (Quat, Quat) {
     let a = upper.length();
     let b = lower.length();
     let Some(axis) = target.try_normalize() else {
@@ -83,7 +93,7 @@ fn bend(upper: Vec3, lower: Vec3, target: Vec3) -> (Quat, Quat) {
     let d = target.length().clamp((a - b).abs() + 0.001, a + b - 0.001);
     let along = (a * a - b * b + d * d) / (2. * d);
     let height = (a * a - along * along).max(0.).sqrt();
-    let pole = (upper - axis * upper.dot(axis))
+    let pole = (pole - axis * pole.dot(axis))
         .try_normalize()
         .unwrap_or_else(|| axis.any_orthonormal_vector());
     let next = axis * along + pole * height;
@@ -106,7 +116,7 @@ fn contact(kind: Mechanism) -> (Vec3, [f32; 3]) {
         Harpoon => (Vec3::new(16., 0., 0.), [2., 5., 3.]),
         Corona => (Vec3::new(-7., 6., -3.), [1., 5., 3.]),
         Siren => (Vec3::new(9., -6., 2.), [9., 61., 18.]),
-        Relay => (Vec3::new(-15., 8., -5.), [2., 8., 4.]),
+        Relay => (Vec3::new(80., 33., -5.), [2., 8., 4.]),
         Undertow => (Vec3::new(19., -1., 0.), [1., 2., 2.]),
     }
 }
@@ -183,16 +193,25 @@ impl Arms {
             let offset = if side == 0 {
                 let finger = local + basis.inverse() * (palm * pad) * 25.4;
                 let shoe = kind.trigger() + Vec3::new(8., -17., 8.);
-                (shoe - finger).clamp_length_max(88.)
+                (shoe - finger).clamp_length_max(140.)
             } else {
                 support
             };
-            let roll = Quat::from_rotation_x(hand.roll.to_radians());
+            let roll = super::angle(hand.angles.x, hand.angles.y, hand.angles.z);
             let next = pose
                 .root
                 .transform_point(grip + hand.travel + roll * (local + offset - grip));
             let desired = mount.translation + basis * (next - origin) / 25.4;
-            let (swing, fold) = bend(upper, lower, desired - shoulder.translation);
+            // The scapula slides forward slightly as the arm reaches.
+            // Preserve a small bend instead of snapping the elbow straight.
+            let extension = desired - shoulder.translation;
+            let slide =
+                (extension.length() - upper.length() - lower.length() + 0.46).clamp(0., 1.86);
+            shoulder.translation += extension.normalize_or_zero() * slide;
+            // Preserve the elbow's animated plane as we adapt the Blender
+            // solve to this player's static hip/sight registration.
+            let pole = upper + basis * pose.elbows[side] / 25.4;
+            let (swing, fold) = aim_bend(upper, lower, desired - shoulder.translation, pole);
             shoulder.rotation = swing * shoulder.rotation;
             elbow.rotation = shoulder.rotation.inverse() * fold * forearm;
             let original = wrist.rotation;
@@ -207,23 +226,21 @@ impl Arms {
                 forearm.rotation = twist * forearm.rotation;
             }
         }
-        for ((id, grip), angle) in self.trigger.into_iter().zip(curl).zip([2.5, 6.5, 3.]) {
-            if let Ok(mut finger) = joints.get_mut(id) {
-                finger.rotation *= Quat::from_rotation_z(
-                    (grip + angle * pose.pull - 12. * pose.hands[0].release).to_radians(),
-                );
+        let mut curl_joint = |id, degrees: f32| {
+            if let Ok(mut joint) = joints.get_mut(id) {
+                joint.rotation *= Quat::from_rotation_z(degrees.to_radians());
             }
+        };
+        for ((id, grip), weight) in self.trigger.into_iter().zip(curl).zip([2.5, 6.5, 3.]) {
+            curl_joint(id, grip + weight * pose.fingers[1] / 12.);
         }
-        for (id, hand) in self.thumbs.into_iter().zip(pose.hands) {
-            if let Ok(mut thumb) = joints.get_mut(id) {
-                thumb.rotation *= Quat::from_rotation_z((13. * hand.release).to_radians());
-            }
+        curl_joint(self.thumbs[0], pose.fingers[0]);
+        curl_joint(self.thumbs[1], pose.fingers[5]);
+        for (id, &angle) in self.grip.into_iter().zip(&pose.fingers[2..5]) {
+            curl_joint(id, angle);
         }
-        for (id, angle) in self.fingers.into_iter().zip([22., 20., 18., 15.]) {
-            if let Ok(mut finger) = joints.get_mut(id) {
-                finger.rotation *=
-                    Quat::from_rotation_z((-angle * pose.hands[1].release).to_radians());
-            }
+        for (id, &angle) in self.fingers.into_iter().zip(&pose.fingers[6..]) {
+            curl_joint(id, angle);
         }
     }
 }

@@ -179,10 +179,11 @@ pub(super) fn animate_mechanisms(
     game: Res<GameDefinition>,
     time: Res<Time>,
     survivors: Query<&Survivor>,
-    mut mechanisms: Query<(&Carried, &Children, &mut Transform), Without<Group>>,
+    mut mechanisms: Query<(&mut Carried, &Children, &mut Transform), Without<Group>>,
     mut groups: Query<(&Group, &mut Transform)>,
 ) {
-    for (gun, children, mut action) in &mut mechanisms {
+    for (mut gun, children, mut action) in &mut mechanisms {
+        gun.support = None;
         let Ok(s) = survivors.get(gun.owner) else {
             continue;
         };
@@ -197,6 +198,7 @@ pub(super) fn animate_mechanisms(
             continue;
         };
         action.set_if_neq(pose.root());
+        gun.support = Some(pose.support(&gun.weapon));
         for part in children.iter() {
             if let Ok((group, mut local)) = groups.get_mut(part) {
                 local.set_if_neq(pose.part(*group));

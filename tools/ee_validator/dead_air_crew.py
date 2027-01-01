@@ -15,27 +15,27 @@ def _relative(head, spine):
 
 
 def _samples(state):
-    equipment = {}
+    poses = {}
     for part in state["crew"]:
         if not part["visible"]:
             continue
         socket = part["socket"]
-        pieces = equipment.setdefault(part["owner"], {})
+        pieces = poses.setdefault(part["owner"], {})
         if socket not in ("j_head", "j_spine4") or socket in pieces:
-            raise ValidationFailure(f"Unexpected or duplicate crew attachment: {part}")
+            raise ValidationFailure(f"Unexpected or duplicate skeletal joint: {part}")
         pieces[socket] = part
     for enemy in state["enemies"]:
         owner = enemy["entity"]
         if (enemy["life"] != "ActorAlive" or not enemy["skeletal_ready"]
                 or not enemy["emerged"] or not enemy["visible"]):
             continue
-        pieces = equipment.get(owner, {})
+        pieces = poses.get(owner, {})
         if len(pieces) != 2:
-            continue  # Attachment visibility propagates after scene admission.
+            continue  # Both skins must have entered the scene.
         head, spine = pieces["j_head"], pieces["j_spine4"]
         if head["crew"] != spine["crew"] or head["crew"] not in ("Diver", "Signalman", "Rigger"):
-            raise ValidationFailure(f"Mismatched Station 09 uniform on {owner}: {pieces}")
-        for part in (head, spine):
+            raise ValidationFailure(f"Mismatched Station 09 role on {owner}: {pieces}")
+        for part in pieces.values():
             if (not 0.99 < math.hypot(*part["rotation"]) < 1.01
                     or not math.dist(part["position"], enemy["position"]) < 2.0):
                 raise ValidationFailure(f"Invalid socket transform on {owner}: {part}")
@@ -46,6 +46,7 @@ def _samples(state):
             "tick": state["control"]["tick"], "position": enemy["position"],
             "distance": distance(enemy["position"], state["player"]["feet"]),
             "head": head["position"], "chest": spine["position"],
+            "custom_attachments": any(p.get("attachment", True) for p in pieces.values()),
             "relative_rotation": _relative(head["rotation"], spine["rotation"]),
         }
 
@@ -79,7 +80,7 @@ def validate(client):
         for sample in _samples(state):
             owner = sample["owner"]
             if seen.setdefault(owner, sample["crew"]) != sample["crew"]:
-                raise ValidationFailure(f"Uniform changed while tracking zombie {owner}")
+                raise ValidationFailure(f"Role changed while tracking zombie {owner}")
             if sample["action"] in ("Walk", "Run", "Sprint"):
                 group = walked
             elif sample["action"] == "Attack":

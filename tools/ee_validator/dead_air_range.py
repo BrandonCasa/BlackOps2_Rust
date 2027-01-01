@@ -121,6 +121,14 @@ def _assembly(state, weapon):
     groups = {g["part"]: g for g in model["groups"] if g["visible"]}
     _require({"ActionRoot", "Body", "Trigger"} <= groups.keys() and len(groups) >= 4,
              f"Missing independent actions for {weapon}: {list(groups)}")
+    family = weapon.removeprefix("weapon.").removesuffix("_zm").removesuffix("_upgraded")
+    glb = (model.get("glb") or "").replace("\\", "/")
+    _require(glb.startswith("embedded://")
+             and glb.endswith(f"/weapons/dead_air/models/{family}.glb"),
+             f"Missing original {family} render asset: {glb!r}")
+    _require(model.get("draws", 0) >= len(groups) - 1
+             and model.get("visible_draws") == model["draws"],
+             f"Expected all {weapon} draw surfaces to be visible")
     for part in groups.values():
         _require(all(math.isfinite(v) for v in part["translation"] + part["rotation"]),
                  f"Invalid mechanism transform {part}")
@@ -140,6 +148,15 @@ def _turn(a, b):
 
 def _parts(assembly):
     return {g["part"]: g for g in assembly["groups"]}
+
+
+def _check_sights(model):
+    marks = model.get("sights_in_camera")
+    _require(marks and len(marks) == 2, "No front and rear sight telemetry")
+    _require(marks[1][2] < marks[0][2] < -.1, f"Invalid sight depth {marks}")
+    error_mm = [1000 * math.hypot(x, y) for x, y, _ in marks]
+    _require(all(d < 2 for d in error_mm), f"Off-axis sights at full aim {marks}")
+    return dict(marks=marks, error_mm=error_mm)
 
 
 def _check_recoil(row, idle, shot):
@@ -203,8 +220,11 @@ def _visuals(client, row):
     # Inspect the unobscured action as well as the fully settled sight picture.
     hold = client.send(dict(op="input", ticks=_ticks(settled["firing"]["aim_seconds"]) + 30,
                             held=["aim"], aim=aim), wait=False, label="Hold the sights for inspection")
-    client.wait(lambda s: s["firing"]["ads"] > .99, seconds=5)
+    lock = client.wait(lambda s: s["firing"]["ads"] > .999, seconds=5)
+    sighted = client.wait(lambda s: s["control"]["tick"] > lock["control"]["tick"] + 2
+                          and s["firing"]["ads"] > .999, seconds=5)
     row["aimed"] = capture(client, f"ads-{stem}")
+    row["sights"] = _check_sights(_assembly(sighted, row["weapon"]))
     client.wait(lambda _: client.receipt(hold["request"]["id"])["phase"] == "executed", seconds=5)
     client.input(42, aim=aim, label="Return the support hand to the foregrip")
     client.send(dict(op="pause"), label="Inspect equipped workshop weapon")

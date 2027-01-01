@@ -1,6 +1,7 @@
 //! Dead Air's set, built once per session. Opaque meshes share the multiplayer
 //! equipment pass convention so they depth-test against the native actors.
 mod evacuation;
+pub(crate) mod exports;
 mod horizon;
 mod pbr;
 mod quay;
@@ -35,8 +36,9 @@ pub(crate) const SKY_FILL: Vec3 = Vec3::new(-0.64, 1., 0.62);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Finish {
     Metal,
-    ViewModel,
     Horizon,
+    Asset,
+    HeldAsset,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -48,6 +50,9 @@ pub(crate) struct Storm {
     #[texture(101, dimension = "2d_array")]
     #[sampler(102)]
     finishes: Handle<Image>,
+    #[texture(103, dimension = "cube")]
+    #[sampler(104)]
+    probe: Handle<Image>,
 }
 
 impl From<&Storm> for Finish {
@@ -73,14 +78,23 @@ pub(crate) fn surface(color: Color) -> Surface {
             finish: Finish::Metal,
             broadcast: Vec2::ZERO,
             finishes: pbr::MAPS,
+            probe: pbr::PROBE,
         },
     }
 }
 
-pub(crate) fn weapon_surface(color: Color) -> Surface {
-    let mut weapon = surface(color);
-    weapon.extension.finish = Finish::ViewModel;
-    weapon
+/// glTF materials already carry the authored base, normal, AO, emission and
+/// metallic/roughness textures. Preserve their UV sets, transforms and factors.
+pub(crate) fn asset_surface(mut base: StandardMaterial, held: bool) -> Surface {
+    let mut material = surface(Color::WHITE);
+    base.depth_bias = material.base.depth_bias;
+    material.base = base;
+    material.extension.finish = if held {
+        Finish::HeldAsset
+    } else {
+        Finish::Asset
+    };
+    material
 }
 
 impl MaterialExtension for Storm {
@@ -118,8 +132,12 @@ impl MaterialExtension for Storm {
         target.format = crate::rendering::frame::NATIVE_COLOR_FORMAT;
         target.blend = None;
         match key.bind_group_data {
-            Finish::ViewModel => fragment.shader_defs.push("DA_VIEWMODEL".into()),
             Finish::Horizon => fragment.shader_defs.push("DA_HORIZON".into()),
+            Finish::Asset => fragment.shader_defs.push("DA_ASSET".into()),
+            Finish::HeldAsset => {
+                fragment.shader_defs.push("DA_ASSET".into());
+                fragment.shader_defs.push("DA_VIEWMODEL".into());
+            }
             Finish::Metal => {}
         }
         if let Some(depth) = &mut descriptor.depth_stencil {
@@ -151,7 +169,7 @@ pub(super) fn install(app: &mut App) {
     app.add_plugins(MaterialPlugin::<Surface>::default())
         .insert_resource(GlobalAmbientLight {
             color: Color::srgb_u8(155, 190, 227),
-            brightness: 580.,
+            brightness: 465.,
             ..default()
         })
         .add_systems(
@@ -235,9 +253,7 @@ pub(super) fn assemble(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut surfaces: ResMut<Assets<Surface>>,
-    ink: Res<super::stamps::Ink>,
 ) {
-    rig::markings(&mut commands, &mut meshes, &ink);
     let mut sky = surface(Color::WHITE);
     sky.extension.finish = Finish::Horizon;
     sky.base.cull_mode = Some(bevy::render::render_resource::Face::Front);
@@ -353,12 +369,6 @@ pub(super) fn assemble(
         );
     }
     let port = Vec3::new(32., 0., -30.);
-    place(
-        "Diving bell recovery",
-        meshes.add(rig::set_dressing::salvage().build()),
-        Vec3::new(-21., 0., -31.),
-        None,
-    );
     place("Derrick 09", meshes.add(rig::crane().build()), port, None);
     place(
         "Slung container",
@@ -420,7 +430,7 @@ pub(super) fn assemble(
         SessionEntity,
         DirectionalLight {
             color: Color::linear_rgb(ECLIPSE_TINT.x, ECLIPSE_TINT.y, ECLIPSE_TINT.z),
-            illuminance: 3100.,
+            illuminance: 2260.,
             shadow_maps_enabled: true,
             shadow_depth_bias: 0.008,
             shadow_normal_bias: 1.4,
@@ -439,7 +449,7 @@ pub(super) fn assemble(
         SessionEntity,
         DirectionalLight {
             color: Color::srgb_u8(161, 206, 255),
-            illuminance: 740.,
+            illuminance: 650.,
             ..default()
         },
         Transform::default().looking_to(-SKY_FILL, Vec3::Y),
@@ -467,9 +477,9 @@ pub(super) fn assemble(
             0.46,
         );
         for sign in [-1., 1.] {
-            for x in [-2.14, 2.14] {
+            for x in [-2.33, 2.33] {
                 lamp(
-                    center + Vec3::new(x, 3.37, sign * 2.865),
+                    center + Vec3::new(x, 2.76, sign * 3.06),
                     Color::srgb_u8(255, 189, 125),
                     12_900.,
                     4.35,

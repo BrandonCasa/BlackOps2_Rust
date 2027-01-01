@@ -371,6 +371,28 @@ fn select_lods(
     }
 }
 
+// An attachment (e.g. a bottle on a dispenser) owns its own model, palette
+// and lifetime. Never bind its skin or keep its meshes in the parent's bounds.
+fn scene_members(
+    root: Entity,
+    children: &Query<&Children>,
+    roots: &Query<&WorldAssetRoot>,
+) -> Vec<Entity> {
+    let mut members = Vec::new();
+    let mut current = root;
+    let mut next = 0;
+    loop {
+        if let Ok(kids) = children.get(current) {
+            members.extend(kids.iter().filter(|&e| !roots.contains(e)));
+        }
+        let Some(&child) = members.get(next) else {
+            return members;
+        };
+        current = child;
+        next += 1;
+    }
+}
+
 fn bind_native_bones<F: QueryFilter>(
     mut commands: Commands,
     instances: Query<
@@ -380,7 +402,8 @@ fn bind_native_bones<F: QueryFilter>(
     models: Res<Assets<AnimatedModel>>,
     inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     children: Query<&Children>,
-    skins: Query<&SkinnedMesh>,
+    roots: Query<&WorldAssetRoot>,
+    skins: Query<&SkinnedMesh, Without<crate::maps::dead_air::stage::exports::Garment>>,
     meshes: Query<(), With<Mesh3d>>,
     names: Query<&Name>,
 ) {
@@ -393,8 +416,10 @@ fn bind_native_bones<F: QueryFilter>(
             lod < model.definition.lods.len(),
             "native scene LOD is missing"
         );
-        let skinned = children
-            .iter_descendants(entity)
+        let members = scene_members(entity, &children, &roots);
+        let skinned = members
+            .iter()
+            .copied()
             .find_map(|e| skins.get(e).ok().map(|skin| (e, skin)));
         let Some((mesh, skin)) = skinned else {
             assert!(
@@ -408,8 +433,8 @@ fn bind_native_bones<F: QueryFilter>(
             let mesh = if placed {
                 entity
             } else {
-                children
-                    .iter_descendants(entity)
+                members
+                    .into_iter()
                     .find(|&e| meshes.contains(e))
                     .expect("native model instance must retain its Bevy mesh")
             };
@@ -459,8 +484,8 @@ fn bind_native_bones<F: QueryFilter>(
                 mesh,
                 joints: skin.joints.clone(),
                 inverse_bindposes: skin.inverse_bindposes.clone(),
-                bounds_meshes: children
-                    .iter_descendants(entity)
+                bounds_meshes: members
+                    .into_iter()
                     .filter(|&e| meshes.contains(e))
                     .collect(),
                 bounds: Aabb::from_min_max(
@@ -667,8 +692,8 @@ fn load_native_instance(
     let Ok(root) = roots.get(event.entity) else {
         return;
     };
-    if !children
-        .iter_descendants(event.entity)
+    if !scene_members(event.entity, &children, &roots)
+        .into_iter()
         .any(|e| meshes.contains(e))
     {
         return;
@@ -1098,6 +1123,17 @@ fn rigid_scene_models_retain_their_authored_mesh_and_identity_palette() {
             lod: Some(0),
         })
         .id();
+    // A separately spawned skinned scene must not supply this rigid model's
+    // bones, even if the attachment was loaded before the base scene.
+    let attachment = world.spawn((ChildOf(root), WorldAssetRoot(default()))).id();
+    world.spawn((
+        ChildOf(attachment),
+        Mesh3d::default(),
+        SkinnedMesh {
+            inverse_bindposes: default(),
+            joints: vec![attachment; 3],
+        },
+    ));
     let mesh = world.spawn((ChildOf(root), Mesh3d::default())).id();
     world.run_system_once(bind_native_bones::<()>).unwrap();
     assert_eq!(world.get::<NativeBoneBinding>(root).unwrap().mesh, mesh);
