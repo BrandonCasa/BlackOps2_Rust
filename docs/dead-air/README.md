@@ -2,8 +2,41 @@
 
 Start with **Zombies → Map → Dead Air → Play Solo** or run
 `cargo run --locked -- --map deadair` with the full Origins client export.
-The station starts powered. Face the red tower from spawn, with the theatre
+The station starts dark in solo. Face the red tower from spawn, with the theatre
 to your left, the ward to your right and the stern gallery behind you.
+
+## Carrier Lock
+
+Start at **Turbine** on the west deck. Shoot the base of the active coil or
+work the crank to save ammunition. Each click turns the dish one step. Watch
+the counter in the upper left for the number of steps left on that dish.
+The starting angle changes with the session seed.
+
+When the beam turns green, follow it to **Uplink** in the north and then
+**Sonar** in the east. Each lock powers the immediate area. The third connects
+the station, brings Pack-a-Punch online and enables the broadcast once the rings
+are charged. You can collect kills in the rings while turning the dishes.
+
+The front gates to the theatre and ward cost 750 points each. Clearing the
+wreckage at either side entrance costs 500. You can also circle around for free.
+
+## Survival equipment
+
+| Perk | Cost | Effect |
+| --- | ---: | --- |
+| Shortwave Soda | 2,250 | Cuts the time between shots by 20% and hip spread by 42% |
+| Safe Harbor | 2,500 | Protects against falls and blasts. Reloading an emptier magazine produces a stronger electrical pulse |
+| Brass Catcher | 2,000 | Cuts reload time by 15% and returns a quarter magazine to reserve every third qualifying bullet headshot kill |
+
+**Static Field** strikes nearby enemies for 14 seconds. **Hot Feed** replenishes
+the active magazine for 12 seconds. **Headline** pays an extra 150 points per
+headshot kill for 25 seconds before score multipliers.
+
+Collect a flywheel, hammer and inductor for the **Deck Shaker**, or a manifold,
+oxygen tank and regulator for the **Lifeline**. Check the bench for the next
+location. Bring all three parts back and hold Interact to assemble the device.
+Deploy the Shaker to knock enemies down or the Lifeline to heal. Each device can be
+placed once per round.
 
 ![Studio overview of the two wing buildings, their service yards and the original transmitter deck](station.jpg)
 
@@ -71,3 +104,20 @@ up to 75%.
 All three can appear in the Mystery Box. Shoot a live Siren beacon with the
 Relay-9 to trigger an early blast for double damage. Shoot the Undertow
 vortex with it to electrify the whole current and double its final damage.
+
+## Cast and audio
+
+The original Station 09 dialogue was performed with [ElevenLabs](https://elevenlabs.io/)
+using Eleven v4. Mara Venn uses Lily, Ellis Pike uses Harry, Kit Beaumont uses
+Callum and Dr. June Park uses Matilda. Each performance has separate takes for
+arrival, power, broadcast, an empty weapon, combat and workshop assembly.
+Network survival uses the local player's combat and empty-weapon lines.
+The station score, radio cues and handling sounds were created with OpenAI Sound.
+
+## Development notes
+
+The gallery above shows earlier development builds. The workshop, vending
+machines and character models are under revision. Riptide, Cutlass, Morse,
+Harpoon and Corona require their respective Blender exports before they can
+be equipped. The gameplay checks for those weapons require the finished
+exports. The solo route and network survival currently have different objectives.

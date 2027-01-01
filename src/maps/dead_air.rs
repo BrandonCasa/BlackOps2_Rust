@@ -14,6 +14,7 @@ pub(crate) mod salvage;
 pub(crate) mod soundtrack;
 pub(crate) mod stage;
 mod theatre;
+pub(crate) mod voice;
 mod ward;
 mod wings;
 
@@ -90,6 +91,7 @@ pub(crate) fn install_coop(app: &mut App) {
     stage::install(app);
     cast::install(app);
     foley::install(app, true);
+    voice::embed(app);
     crew::install_coop(app);
     broadcast::install_set(app);
     app.insert_resource(broadcast::Signal::Tuning([0; 3]))
@@ -116,6 +118,7 @@ pub(super) fn install(app: &mut App) {
     frequencies::install(app);
     salvage::install(app);
     soundtrack::install(app);
+    voice::install(app);
     foley::install(app, false);
     broadcast::install(app);
     pulse::install(app);
@@ -349,6 +352,7 @@ pub(crate) fn configure(game: &mut GameDefinition) {
     salvage::configure(game);
     bulkheads::configure(game);
     soundtrack::configure(game);
+    voice::configure(game);
     cast::configure(game);
 }
 

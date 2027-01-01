@@ -76,10 +76,10 @@ struct Part {
 }
 
 #[derive(Component)]
-struct Bench {
+pub(super) struct Bench {
     kind: Kind,
     parts: u8,
-    built: bool,
+    pub(super) built: bool,
     deployed_round: Option<u32>,
     blocked: f32,
 }

@@ -116,6 +116,12 @@ fn speak(
         return;
     }
     let Some(game) = game else { return };
+    // Station 09 has its own cast. Its native base pack also contains
+    // character-numbered barks from a different map.
+    if game.map == crate::maps::MapId::DeadAir {
+        requests.clear();
+        return;
+    }
     dialogue.0.retain(|entity, _| players.contains(*entity));
     for request in requests.read() {
         let Ok((health, pose)) = players.get(request.speaker) else {

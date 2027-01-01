@@ -24,7 +24,7 @@ ROUTE["combat"] = combat
 
 REPO = Path(__file__).resolve().parents[2]
 DEAD_AIR = ("dead-air-armory", "dead-air-range", "dead-air-crew", "dead-air-survival",
-            "dead-air-gallery", "dead-air-portraits", "dead-air-cast")
+            "dead-air-gallery", "dead-air-portraits", "dead-air-cast", "dead-air-dialogue")
 
 
 def checkpoint(client, stage):
@@ -244,7 +244,7 @@ def main():
             env["ORIGINS_VALIDATOR_WEAPONS"] = "1"
         if until in ("range", "staff-effects", "blade", "audio", "locomotion",
                      "dead-air-armory", "dead-air-range", "dead-air-survival", "dead-air-gallery",
-                     "dead-air-portraits", "dead-air-cast") or args.render_probe in (
+                     "dead-air-portraits", "dead-air-cast", "dead-air-dialogue") or args.render_probe in (
                 "contacts", "temporal", "bloom"):
             env["ORIGINS_VALIDATOR_RANGE"] = "1"
         if until == "audio":
