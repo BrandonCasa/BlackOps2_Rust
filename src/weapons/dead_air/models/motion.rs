@@ -239,7 +239,7 @@ impl Frame {
             _ => return None,
         };
         self.cycle
-            .or_else(|| (self.shot < end).then(|| ramp(self.shot, start, end)))
+            .or_else(|| (self.shot < end).then(|| ((self.shot - start) / (end - start)).max(0.)))
     }
 
     fn sample(
@@ -253,9 +253,11 @@ impl Frame {
             .map_or(0., |(duration, remaining)| {
                 (1. - remaining / duration).clamp(0., 1.)
             });
+        // The Blender take carries its own acceleration and settle. Feed the
+        // inventory's playhead directly to preserve its authored contact times.
         let lowered = match inventory.action {
-            WeaponAction::Equipping { .. } => 1. - ease(progress),
-            WeaponAction::Unequipping { .. } => ease(progress),
+            WeaponAction::Equipping { .. } => 1. - progress,
+            WeaponAction::Unequipping { .. } => progress,
             _ => 0.,
         };
         let strike = if matches!(inventory.action, WeaponAction::Melee { .. }) {
@@ -281,7 +283,7 @@ impl Frame {
             strike,
             shot: inventory.hand_shot_elapsed(false).unwrap_or(10.),
             dry: if inventory.signal == WeaponSignal::DryFire {
-                ramp(inventory.cooldown, 0., 0.11)
+                (inventory.cooldown / 0.18).clamp(0., 1.)
             } else {
                 0.
             },
@@ -465,6 +467,11 @@ impl Motion {
             Corona => Vec3::new(-225., -19., 0.),
         };
         v.feed = hinged(pin, rotation(exchange.tilt), exchange.feed);
+        if (0.1875..=0.75).contains(&load.feed) {
+            // Until the magazine has seated, the fingers own the same point
+            // as the feed. A following lever key cannot pull the hand away.
+            v.hands[1].travel = v.feed.transform_point(pin) - support;
+        }
         match kind {
             Riptide => {
                 v.catch = hinged(

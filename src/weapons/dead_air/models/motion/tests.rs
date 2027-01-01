@@ -177,3 +177,65 @@ fn aiming_settles_breathing_and_equipping_brings_the_grip_up_to_the_sights() {
         assert!(point(0., 0., 1.).y < point(0., 0., 0.).y - 140.);
     }
 }
+
+#[test]
+fn blender_takes_loop_with_matching_endpoints_and_keep_the_ik_poles_live() {
+    use library::Take;
+    for kind in [
+        Riptide, Cutlass, Morse, Harpoon, Corona, Siren, Relay, Undertow,
+    ] {
+        for take in [Take::Stand, Take::Walk, Take::Sprint] {
+            let first = take.sample(kind, 0.);
+            let last = take.sample(kind, 1.);
+            assert_eq!(first.travel, last.travel);
+            assert_eq!(first.angles, last.angles);
+            for (a, b) in first.elbows.iter().zip(last.elbows) {
+                assert!(a.distance(b) < 0.06);
+            }
+        }
+        let mut elbow = 0.0_f32;
+        let mut fingers = Take::Fire.sample(kind, 0.).digits.map(f32::abs);
+        for k in 0..=480 {
+            let frame = Take::Load.sample(kind, k as f32 / 480.);
+            elbow = elbow.max(frame.elbows[1].length());
+            for (max, value) in fingers.iter_mut().zip(frame.digits) {
+                *max = max.max(value.abs());
+            }
+        }
+        assert!(elbow > 5., "{kind:?}");
+        assert!(
+            fingers.iter().all(|angle| *angle > 0.1),
+            "{kind:?}: {fingers:?}"
+        );
+    }
+}
+
+#[test]
+fn fingers_follow_the_magazine_from_its_grasp_through_transfer() {
+    for (kind, pin) in [
+        (Riptide, Vec3::new(-351., 24., 0.)),
+        (Morse, Vec3::new(-420., -125., 0.)),
+        (Harpoon, Vec3::new(-764., -92., 0.)),
+        (Siren, Vec3::new(-619., -72., 0.)),
+        (Relay, Vec3::new(-367., -117., 0.)),
+        (Undertow, Vec3::new(-554., -15., -28.)),
+    ] {
+        for k in 93..=360 {
+            let frame = Frame {
+                load: Loading {
+                    open: 1.,
+                    feed: k as f32 / 480.,
+                    ..default()
+                },
+                ..rest()
+            };
+            let pose = Motion::sample(kind, frame);
+            let palm = kind.grips()[1] + pose.hands[1].travel;
+            let held = pose.feed.transform_point(pin);
+            assert!(
+                palm.distance(held) < 0.1,
+                "{kind:?} sample {k}: {palm} vs {held}"
+            );
+        }
+    }
+}

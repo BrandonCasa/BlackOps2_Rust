@@ -1,5 +1,5 @@
-//! Add the crew's upper-body performance to the sampled skeleton. The source
-//! clip still owns the feet, root motion, and the actual melee contact times.
+//! Layer the watch's Blender IK performances onto the actor's gait clock.
+//! Both single player and co-op use these same keyed actions.
 use super::{
     ActorRig, ClientRagdollRequested, EnemyAnimation, GameDefinition, LifeState, ScriptMotion,
     Vitality, Zombie, ragdoll::PhysicalRagdoll,
@@ -12,126 +12,163 @@ use crate::{
 };
 use bevy::prelude::*;
 
-// C1 rise and release, with independently timed anticipation and recovery.
-fn beat(offset: f32, lead: f32, trail: f32) -> f32 {
-    let x = (1. - offset.abs() / if offset < 0. { lead } else { trail }).max(0.);
-    x * x * (3. - 2. * x)
+// Blender actions in art/dead_air/actions/watch.blend are evaluated in the
+// native parent-relative joint basis. Two contacts drive a full gait cycle.
+// The source animation still owns pelvis, turn, planted feet and traversal.
+const JOINTS: [&str; 33] = [
+    "j_spinelower",
+    "j_spineupper",
+    "j_spine4",
+    "j_neck",
+    "j_head",
+    "j_clavicle_le",
+    "j_shoulder_le",
+    "j_elbow_le",
+    "j_wrist_le",
+    "j_thumb_le_1",
+    "j_thumb_le_2",
+    "j_index_le_1",
+    "j_index_le_2",
+    "j_mid_le_1",
+    "j_mid_le_2",
+    "j_ring_le_1",
+    "j_ring_le_2",
+    "j_pinky_le_1",
+    "j_pinky_le_2",
+    "j_clavicle_ri",
+    "j_shoulder_ri",
+    "j_elbow_ri",
+    "j_wrist_ri",
+    "j_thumb_ri_1",
+    "j_thumb_ri_2",
+    "j_index_ri_1",
+    "j_index_ri_2",
+    "j_mid_ri_1",
+    "j_mid_ri_2",
+    "j_ring_ri_1",
+    "j_ring_ri_2",
+    "j_pinky_ri_1",
+    "j_pinky_ri_2",
+];
+const STRIDE: usize = 8 * JOINTS.len();
+const FRAMES: usize = 973;
+const DATA: &[u8; STRIDE * 3 * FRAMES] = include_bytes!("dead_air_motion/watch.pose");
+
+pub(crate) fn tracked(name: &str) -> bool {
+    JOINTS.contains(&name)
 }
 
-// Strides vary even within one limping walk cycle. Use the planted foot
-// markers rather than a second clock that would drift on long approaches.
-fn footfall(clip: &AnimationDefinition, elapsed: f32) -> f32 {
-    if clip.seconds <= 0. {
-        return 0.;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Take {
+    Stand,
+    Stride,
+    Pursuit,
+    Lunge,
+    Hook,
+}
+
+struct Performance {
+    offset: usize,
+    weight: f32,
+}
+
+impl Performance {
+    fn sample(crew: Crew, take: Take, phase: f32) -> Self {
+        let (start, length) = match take {
+            Take::Stand => (0, 288),
+            Take::Stride => (289, 216),
+            Take::Pursuit => (506, 128),
+            Take::Lunge => (635, 168),
+            Take::Hook => (804, 168),
+        };
+        let role = match crew {
+            Crew::Diver => 0,
+            Crew::Rigger => 1,
+            Crew::Signalman => 2,
+        };
+        let position = phase.clamp(0., 1.) * length as f32;
+        let frame = (position as usize).min(length - 1);
+        Self {
+            offset: (3 * start + role * (length + 1) + frame) * STRIDE,
+            weight: position - frame as f32,
+        }
     }
-    let mut weight = 0.;
-    let half = 0.5 * clip.seconds;
+
+    fn joint(&self, index: usize) -> Quat {
+        // Normalized four-component, signed 16-bit XYZW. Sign continuity is
+        // established at bake time before the runtime spherical interpolation.
+        let decode = |offset: usize| {
+            let i = self.offset + index * 8 + offset;
+            let component = |j: usize| i16::from_le_bytes([DATA[i + j], DATA[i + j + 1]]) as f32;
+            Quat::from_xyzw(component(0), component(2), component(4), component(6)).normalize()
+        };
+        decode(0).slerp(decode(STRIDE), self.weight)
+    }
+}
+
+// Find the surrounding planted feet on the looping source clock. A long
+// shamble has uneven intervals. A time-based secondary oscillator drifts
+// out of phase, particularly where the last foot crosses the clip seam.
+fn gait(clip: &AnimationDefinition, elapsed: f32) -> (Take, f32) {
+    let take = if clip.id.0.contains("sprint") || clip.id.0.contains("run") {
+        Take::Pursuit
+    } else {
+        Take::Stride
+    };
+    if clip.seconds <= 0. {
+        return (take, 0.);
+    }
     let local = elapsed.rem_euclid(clip.seconds);
+    let mut previous: Option<(f32, f32)> = None;
+    let mut next = f32::INFINITY;
     for marker in &clip.notifications {
-        let side = if marker.event.starts_with("footstep_left") {
-            1.
+        let phase = if marker.event.starts_with("footstep_left") {
+            0.
         } else if marker.event.starts_with("footstep_right") {
-            -1.
+            0.5
         } else {
             continue;
         };
-        let mut phase = local - marker.seconds;
-        if phase > half {
-            phase -= clip.seconds;
-        } else if phase < -half {
-            phase += clip.seconds;
+        let age = (local - marker.seconds).rem_euclid(clip.seconds);
+        if previous.is_none_or(|(best, _)| age < best) {
+            previous = Some((age, phase));
         }
-        weight += side * beat(phase, 0.14, 0.28);
+        next = next.min(clip.seconds - age);
     }
-    weight.clamp(-1., 1.)
+    let Some((age, phase)) = previous else {
+        return (take, local / clip.seconds);
+    };
+    (take, phase + 0.5 * age / (age + next).max(0.001))
 }
 
-// Time the shoulder check just before each hit, then let the head and hands
-// carry through. A multi-swipe clip gets a full wind-up per damage marker.
-fn strike(hits: &[f32], elapsed: f32) -> (f32, f32) {
-    let mut drive = 0.;
-    let mut follow = 0.;
-    for hit in hits {
-        let t = elapsed - hit;
-        drive += beat(t, 0.15, 0.19) - 0.7 * beat(t + 0.17, 0.16, 0.12);
-        follow += beat(t - 0.085, 0.12, 0.22);
-    }
-    (drive.clamp(-1., 1.), follow.min(1.))
-}
+// Both strike takes share an impact key, but have opposite leads. Fit each
+// side of the key to its available time. A short second swipe can then start
+// immediately after the first hand recovers without losing the hit marker.
+const IMPACT: f32 = 27. / 56.;
 
-#[derive(Default)]
-struct Pose {
-    // On these rigs the spine's local X is up and Y points forward.
-    // Components are yaw, side bend and forward pitch in degrees.
-    torso: Vec3,
-    head: Vec3,
-    // Shoulder lift, elbow flexion and wrist curl on each arm.
-    left: Vec3,
-    right: Vec3,
-}
-
-impl Pose {
-    fn sample(crew: Crew, elapsed: f32, step: f32, attack: Option<&[f32]>) -> Self {
-        let mut pose = Self::default();
-        match crew {
-            Crew::Diver => {
-                // A heavy helmet keeps moving after the shoulder harness
-                // settles. The diver throws both arms up for a short gasp.
-                let cycle = elapsed % 3.3;
-                let heave = beat(cycle - 1.25, 1.1, 0.47);
-                let drop = beat(cycle - 1.74, 0.39, 0.86);
-                pose.torso = Vec3::new(-4. * step, -6. * step, 9. - 8. * heave + 4. * drop);
-                pose.head = Vec3::new(3. * step, 4. * step, -5. - 6. * heave + 9. * drop);
-                pose.left = Vec3::new(6. + 8. * heave, 7. + 8. * heave, 9. * drop);
-                pose.right = pose.left;
-            }
-            Crew::Signalman => {
-                // Cock the head to the left receiver, pause, then snap back
-                // towards the sound. The hand drops a beat after the head.
-                let cycle = elapsed % 2.7;
-                let listen = beat(cycle - 0.95, 0.64, 0.74);
-                let snap = beat(cycle - 1.66, 0.16, 0.39);
-                let lift = beat(cycle - 1.14, 0.77, 0.81);
-                pose.torso = Vec3::new(6. * listen, -3. * step, 3. + 4. * snap);
-                pose.head = Vec3::new(15. * listen - 11. * snap, -16. * listen, 7. * snap);
-                pose.left = Vec3::new(16. * lift, 43. * lift, -12. * listen);
-                pose.right = Vec3::new(-4. * step, 4., 6. * snap);
-            }
-            Crew::Rigger => {
-                // Haul an imaginary line, bracing the opposite arm as the
-                // right shoulder takes up the slack.
-                let cycle = elapsed % 2.25;
-                let reach = beat(cycle - 0.61, 0.54, 0.39);
-                let pull = beat(cycle - 1.07, 0.4, 0.87);
-                pose.torso = Vec3::new(10. * reach - 12. * pull, 5. * step, 9. * reach - 4. * pull);
-                pose.head = Vec3::new(-7. * reach + 9. * pull, 6. * pull, 3. * step);
-                pose.left = Vec3::new(13. * pull, 5. * reach, 7. * pull);
-                pose.right = Vec3::new(14. * reach, 28. * pull, 14. * pull - 7. * reach);
-            }
-        }
-        if let Some(hits) = attack {
-            let (drive, follow) = strike(hits, elapsed);
-            // Never pull the attacking hand away from its authored target.
-            let (lean, recoil) = match crew {
-                Crew::Diver => (10., 8.),
-                Crew::Signalman => (5., 15.),
-                Crew::Rigger => (8., 10.),
-            };
-            pose.torso = pose.torso * 0.25 + Vec3::Z * (lean * drive);
-            pose.head = pose.head * 0.25 + Vec3::Z * (recoil * follow - lean * drive);
-            pose.left = Vec3::new(0., 8. * (-drive).max(0.), 14. * follow);
-            pose.right = pose.left;
-        }
-        pose
-    }
-}
-
-// The left elbow reaches 140 degrees in one fast walk. Both forearms run
-// along local X and hinge about -Z. Only spend the remaining arc on a pull.
-fn elbow_turn(rotation: Quat, requested: f32) -> Quat {
-    let bend = (rotation * Vec3::X).x.clamp(-1., 1.).acos();
-    let available = (145_f32.to_radians() - bend).max(0.);
-    Quat::from_rotation_z(-requested.min(available))
+fn attack(crew: Crew, hits: &[f32], elapsed: f32) -> (Take, f32) {
+    let n = hits
+        .windows(2)
+        .take_while(|w| elapsed > (w[0] + w[1]) * 0.5)
+        .count();
+    let hit = hits[n];
+    let lead = if n == 0 {
+        hit
+    } else {
+        (hit - hits[n - 1]) * 0.5
+    };
+    let follow = hits.get(n + 1).map_or(0.49, |t| (t - hit) * 0.5);
+    let phase = if elapsed < hit {
+        IMPACT * (1. - (hit - elapsed) / lead.clamp(0.001, 0.45))
+    } else {
+        IMPACT + (1. - IMPACT) * (elapsed - hit) / follow.clamp(0.001, 0.49)
+    };
+    let take = if (n % 2 == 0) != (crew == Crew::Signalman) {
+        Take::Lunge
+    } else {
+        Take::Hook
+    };
+    (take, phase.clamp(0., 1.))
 }
 
 pub(super) fn pose(
@@ -213,46 +250,26 @@ pub(crate) fn perform(
     sockets: &std::collections::HashMap<String, Entity>,
     joints: &mut Query<&mut Transform, With<RestPose>>,
 ) {
-    let step = stride.map_or(0., |clip| footfall(clip, elapsed));
-    let pose = Pose::sample(crew, elapsed, step, hits);
-    // All deltas are relative to this frame's freshly sampled rest/clip
-    // blend. Never move a root, a foot, a wound scale or a ragdoll joint.
-    let fade = 1. - beat(elapsed, 0.16, 0.16);
-    let degrees = fade * std::f32::consts::PI / 180.;
-    let mut rotate = |joint: &str, rotation: Quat| {
-        if let Some(&id) = sockets.get(joint)
-            && let Ok(mut transform) = joints.get_mut(id)
-        {
-            transform.rotation *= rotation;
+    let (take, phase) = if let Some(hits) = hits.filter(|markers| !markers.is_empty()) {
+        attack(crew, hits, elapsed)
+    } else if let Some(clip) = stride {
+        gait(clip, elapsed)
+    } else {
+        (Take::Stand, (elapsed / 2.4).rem_euclid(1.))
+    };
+    let pose = Performance::sample(crew, take, phase);
+    // Ease from the previous native pose on entry. Never write translations,
+    // root offsets, wound scales or the stationary lower chain.
+    let t = (elapsed / 0.135).clamp(0., 1.);
+    let weight = t * t * (3. - 2. * t);
+    for (i, name) in JOINTS.iter().copied().enumerate() {
+        if !primary && !matches!(name, "j_neck" | "j_head") {
+            continue;
         }
-    };
-    let turn = |angles: Vec3| {
-        let a = angles * degrees;
-        Quat::from_euler(EulerRot::XYZ, a.x, a.y, a.z)
-    };
-    rotate("j_neck", turn(pose.head * 0.42));
-    rotate("j_head", turn(pose.head * 0.58));
-    if primary {
-        rotate("j_spinelower", turn(pose.torso * 0.36));
-        rotate("j_spineupper", turn(pose.torso * 0.64));
-        rotate(
-            "j_shoulder_le",
-            Quat::from_rotation_y(-degrees * pose.left.x),
-        );
-        rotate(
-            "j_shoulder_ri",
-            Quat::from_rotation_y(-degrees * pose.right.x),
-        );
-        rotate("j_wrist_le", Quat::from_rotation_z(degrees * pose.left.z));
-        rotate("j_wrist_ri", Quat::from_rotation_z(degrees * pose.right.z));
-        for (elbow, flex) in [("j_elbow_le", pose.left.y), ("j_elbow_ri", pose.right.y)] {
-            if flex > 0.
-                && let Some(&id) = sockets.get(elbow)
-                && let Ok(mut joint) = joints.get_mut(id)
-            {
-                let delta = elbow_turn(joint.rotation, degrees * flex);
-                joint.rotation *= delta;
-            }
+        if let Some(&id) = sockets.get(name)
+            && let Ok(mut joint) = joints.get_mut(id)
+        {
+            joint.rotation = joint.rotation.slerp(pose.joint(i), weight);
         }
     }
 }
@@ -266,31 +283,63 @@ mod tests {
     };
 
     #[test]
-    fn signalman_cannot_overflex_a_bent_elbow() {
-        let bent = Quat::from_rotation_z(-140_f32.to_radians());
-        let turn = elbow_turn(bent, 43_f32.to_radians());
-        let total = ((bent * turn) * Vec3::X).x.acos().to_degrees();
-        assert!((total - 145.).abs() < 0.001);
+    fn dense_takes_close_and_respect_elbow_limits_and_planted_feet() {
+        use Take::*;
+        for name in [
+            "j_mainroot",
+            "j_hip_le",
+            "j_knee_le",
+            "j_ankle_le",
+            "j_ball_ri",
+        ] {
+            assert!(!tracked(name));
+        }
+        for crew in [Crew::Diver, Crew::Rigger, Crew::Signalman] {
+            for (take, samples) in [
+                (Stand, 288),
+                (Stride, 216),
+                (Pursuit, 128),
+                (Lunge, 168),
+                (Hook, 168),
+            ] {
+                let start = Performance::sample(crew, take, 0.);
+                let end = Performance::sample(crew, take, 1.);
+                for i in 0..JOINTS.len() {
+                    assert!(start.joint(i).dot(end.joint(i)).abs() > 0.99999);
+                }
+                for k in 0..=samples {
+                    let pose = Performance::sample(crew, take, k as f32 / samples as f32);
+                    for i in [7, 21] {
+                        let q = pose.joint(i);
+                        assert!(q.is_normalized());
+                        let angle = (q * Vec3::X).x.clamp(-1., 1.).acos().to_degrees();
+                        assert!(angle <= 145., "{crew:?} {take:?} key {k}: {angle}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
-    fn limp_wraps_and_attack_follows_each_hit() {
+    fn uneven_footfalls_and_alternating_impacts_match_the_game_clock() {
         let clip = ACTORS
             .animations
             .iter()
             .find(|clip| clip.id.0.ends_with("body_1a.ai_zombie_walk_v1"))
             .unwrap();
-        for t in [0., 0.27, 1.1, clip.seconds - 0.01] {
-            assert!((footfall(clip, t) - footfall(clip, t + clip.seconds)).abs() < 1e-4);
+        for t in [0., 0.27, 1.11, clip.seconds - 0.01] {
+            assert!((gait(clip, t).1 - gait(clip, t + clip.seconds).1).abs() < 1e-4);
         }
-        assert!(footfall(clip, 0.27) < -0.95);
-        assert!(footfall(clip, 1.1) > 0.95);
-
-        let hits = [0.5, 1.3];
-        for hit in hits {
-            assert!(strike(&hits, hit - 0.17).0 < 0.);
-            assert_eq!(strike(&hits, hit).0, 1.);
-            assert!(strike(&hits, hit + 0.085).1 > 0.99);
+        assert!((gait(clip, 0.266667).1 - 0.5).abs() < 0.001);
+        assert!(gait(clip, 1.10001).1 < 0.001);
+        let hits = [0.5, 1.3, 1.67, 2.6];
+        for (i, hit) in hits.into_iter().enumerate() {
+            let (take, phase) = attack(Crew::Diver, &hits, hit);
+            assert_eq!(phase, IMPACT);
+            assert_eq!(take == Take::Lunge, i % 2 == 0);
+            assert_ne!(attack(Crew::Signalman, &hits, hit).0, take);
+            assert!(attack(Crew::Diver, &hits, hit - 0.1).1 < IMPACT);
+            assert!(attack(Crew::Diver, &hits, hit + 0.1).1 > IMPACT);
         }
     }
 

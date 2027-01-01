@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 const ARMS: usize = 8;
 const STRIDE: usize = 47 * 2;
-const SAMPLES: usize = 896;
+const SAMPLES: usize = 1600;
 const DATA: &[u8; SAMPLES * ARMS * STRIDE] = include_bytes!("viewhands.pose");
 
 #[derive(Clone, Copy)]
@@ -32,15 +32,15 @@ impl Take {
         match self {
             Stand => (0, 180),
             Walk => (181, 68),
-            Fire => (250, 72),
-            Stow => (323, 62),
-            Sight => (386, 44),
-            Bash => (431, 55),
-            Load => (487, 160),
-            Cycle => (648, 72),
-            Insert => (721, 72),
-            Sprint => (794, 58),
-            Dry => (853, 42),
+            Fire => (250, 144),
+            Stow => (395, 62),
+            Sight => (458, 44),
+            Bash => (503, 165),
+            Load => (669, 480),
+            Cycle => (1150, 144),
+            Insert => (1295, 144),
+            Sprint => (1440, 116),
+            Dry => (1557, 42),
         }
     }
 

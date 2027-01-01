@@ -62,20 +62,7 @@ fn bind_walker(
     rig.sockets.clear();
     for entity in children.iter_descendants(ready.entity) {
         if let Ok(name) = names.get(entity)
-            && matches!(
-                name.as_str(),
-                "j_head"
-                    | "j_neck"
-                    | "j_spine4"
-                    | "j_spinelower"
-                    | "j_spineupper"
-                    | "j_shoulder_le"
-                    | "j_shoulder_ri"
-                    | "j_wrist_le"
-                    | "j_wrist_ri"
-                    | "j_elbow_le"
-                    | "j_elbow_ri"
-            )
+            && crate::enemies::dead_air_motion::tracked(name.as_str())
         {
             rig.sockets.insert(name.as_str().to_owned(), entity);
         }
