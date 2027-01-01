@@ -32,7 +32,10 @@ macro_rules! outfits {
     }
 }
 
-outfits! {0 => "mara.glb"}
+outfits! {
+    0 => "mara.glb",
+    1 => "ellis.glb",
+}
 
 pub(super) fn install(app: &mut App) {
     register(app);
