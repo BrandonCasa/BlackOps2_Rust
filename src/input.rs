@@ -143,9 +143,14 @@ pub struct GameInput {
     pub drone: bool,
     pub staff_secondary: bool,
     pub look: Vec2,
+    stick_look: gamepad::StickLook,
 }
 
 impl GameInput {
+    pub(crate) fn take_look(&mut self) -> (Vec2, &mut gamepad::StickLook) {
+        (std::mem::take(&mut self.look), &mut self.stick_look)
+    }
+
     pub(crate) fn continuing_use(&self) -> bool {
         self.use_held && !self.use_pressed
     }
@@ -332,7 +337,8 @@ pub(crate) fn collect(
         .is_ok_and(crate::weapons::WeaponInventory::dual_wielding);
     write_actions(&mut actions, &mut input, dual);
     input.movement = (input.movement + movement).clamp(Vec2::NEG_ONE, Vec2::ONE);
-    input.look += look * time.map_or(0., |time| time.delta_secs());
+    input.stick_look.axes = look;
+    input.stick_look.seconds = time.map_or(0., |time| time.delta_secs());
     for event in motion.read() {
         input.look += event.delta;
     }

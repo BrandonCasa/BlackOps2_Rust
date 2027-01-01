@@ -256,7 +256,7 @@ fn emit(
                 };
                 let profile = trails::profile(&weapon.id.0);
                 let draw = cadence.next(entity, profile);
-                if local && inventory.ads >= 0.96 && inventory.ads_overlay(weapon).is_some() {
+                if local && inventory.ads == 1. && inventory.ads_overlay(weapon).is_some() {
                     continue;
                 }
                 // Sample the animated barrel after this frame's pose modifiers.

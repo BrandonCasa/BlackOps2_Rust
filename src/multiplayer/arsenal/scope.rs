@@ -59,7 +59,7 @@ fn sight<'a>(inventory: &WeaponInventory, soldier: &'a Soldier) -> Option<&'a st
 }
 
 pub(super) fn scoped(inventory: &WeaponInventory, soldier: &Soldier) -> bool {
-    inventory.ads >= 0.96 && sight(inventory, soldier).is_some()
+    inventory.ads == 1. && sight(inventory, soldier).is_some()
 }
 
 pub(super) fn update(
@@ -85,7 +85,7 @@ pub(super) fn update(
         }
         // A newly selected overlay can still be decoding when ADS finishes.
         // Keep the view clear until the actual mask is available.
-        if inventory.ads >= 0.96 && server.is_loaded_with_dependencies(image.image.id()) {
+        if inventory.ads == 1. && server.is_loaded_with_dependencies(image.image.id()) {
             next = Visibility::Inherited;
         }
     }
@@ -124,6 +124,6 @@ fn full_aim_only_reveals_the_scope_after_the_mask_loads() {
     assert_eq!(visibility(world), Visibility::Hidden);
     assets.update();
     assert_eq!(visibility(world), Visibility::Inherited);
-    world.get_mut::<WeaponInventory>(player).unwrap().ads = 0.95;
+    world.get_mut::<WeaponInventory>(player).unwrap().ads = 0.99;
     assert_eq!(visibility(world), Visibility::Hidden);
 }

@@ -1027,22 +1027,56 @@ fn instant_aim_is_finite_even_when_no_time_has_elapsed() {
     }
 }
 #[test]
-fn magnification_is_continuous_and_reversible_including_zero_window_scopes() {
-    for (hip, target, windows) in [
-        (55., 51., [0.6, 0.4]),
-        (58.7, 38.5, [0.5, 0.4]),
-        (55., 3.75, [0., 0.05]),
+fn horizontal_zoom_retraces_its_window_until_the_opposite_endpoint() {
+    let mut rifle = weapon("weapon.mp40_zm").clone();
+    rifle.mechanics.ads_seconds = [1., 1.];
+    rifle.mechanics.ads_zoom_fraction = [0.5, 0.25];
+    let vertical = |angle: f32| 2. * (0.75 * (0.5 * angle.to_radians()).tan()).atan();
+    rifle.mechanics.ads_fov = vertical(40.).to_degrees();
+    let hip = vertical(80.).to_degrees();
+    let weapons = std::slice::from_ref(&rifle);
+    let mut gun = WeaponInventory::default();
+    gun.grant(&rifle).unwrap();
+    for (dt, ads, angle) in [
+        (0.5, true, 80.),
+        (0.25, true, 60.),
+        (0.125, false, 70.),
+        (0.375, true, 40.),
+        (0.125, false, 60.),
+        (0.0625, true, 50.),
+        (0.1875, false, 80.),
+        (0.75, false, 80.),
     ] {
-        let ratio = |tick| {
-            let progress = super::SightZoom::curve(tick as f32 / 60., windows);
-            super::SightZoom::new(hip, target, progress).tangent_ratio
-        };
-        assert_eq!(ratio(0), 1.);
-        for tick in 1..=60 {
-            assert!(ratio(tick) < ratio(tick - 1));
-            assert!(ratio(tick - 1) / ratio(tick) < 1.12);
-        }
-        let visible = 2. * ((hip.to_radians() * 0.5).tan() * ratio(60)).atan();
-        assert!((visible.to_degrees() - target).abs() < 1e-4);
+        gun.tick(dt, WeaponIntent { ads, ..default() }, weapons);
+        let zoom = gun.look_zoom(hip, weapons);
+        let expected = (angle * 0.5_f32).to_radians().tan() / 40_f32.to_radians().tan();
+        assert!((zoom.tangent_ratio - expected).abs() < 1e-5);
+        assert!((gun.ads_fov(hip, &rifle) - vertical(angle)).abs() < 1e-5);
     }
+}
+
+#[test]
+fn sniper_cuts_at_full_aim_then_tracks_the_authored_release_and_zoom_switch() {
+    let rifle = weapon("weapon.dsr50_upgraded_zm");
+    let weapons = std::slice::from_ref(rifle);
+    let mut gun = WeaponInventory::default();
+    gun.grant(rifle).unwrap();
+    let aim = WeaponIntent {
+        ads: true,
+        ..default()
+    };
+    gun.tick(0.399, aim, weapons);
+    assert_eq!(gun.look_zoom(55., weapons).progress, 0.);
+    gun.tick(0.001, aim, weapons);
+    assert_eq!(gun.look_zoom(55., weapons).progress, 1.);
+    gun.tick(0.0125, default(), weapons);
+    assert!((gun.look_zoom(55., weapons).progress - 0.5).abs() < 1e-5);
+    gun.set_attachment(&rifle.id, Some("vzoom".into()));
+    gun.tick(0.1, aim, weapons);
+    gun.toggle_zoom(rifle);
+    gun.tick(0.0625, aim, weapons);
+    let half = gun.ads_fov(55., rifle) * 0.5;
+    assert!((half.tan().atan2(0.75).to_degrees() * 2. - 25.).abs() < 1e-4);
+    gun.tick(0.0625, aim, weapons);
+    assert!((gun.ads_fov(55., rifle).to_degrees() - gun.effective_ads_fov(rifle)).abs() < 1e-4);
 }

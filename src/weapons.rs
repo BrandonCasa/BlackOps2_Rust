@@ -28,6 +28,8 @@ pub struct OwnedWeapon {
     pub magazine: u32,
     pub left_magazine: Option<u32>,
     pub attachment: Option<String>,
+    #[serde(default)]
+    zoomed: bool,
     raised: bool,
     shots_since_cycle: u32,
     rechamber_elapsed: Option<f32>,
@@ -39,6 +41,7 @@ impl OwnedWeapon {
             magazine: definition.magazine,
             left_magazine: definition.dual_weapon.as_ref().map(|_| definition.magazine),
             attachment: None,
+            zoomed: false,
             raised: false,
             shots_since_cycle: 0,
             rechamber_elapsed: None,
@@ -220,6 +223,14 @@ pub(crate) struct WeaponPlayback {
     pub(crate) signal: WeaponSignal,
     pub(crate) sequence: u64,
     pub(crate) ads: f32,
+    #[serde(default)]
+    ads_requested: bool,
+    #[serde(default)]
+    zoom_from_ads: bool,
+    #[serde(default)]
+    zoomed: bool,
+    #[serde(default)]
+    zoom_blend: f32,
     charge: u32,
     burst_shots: u32,
     cooldown: f32,
@@ -251,6 +262,7 @@ impl WeaponPlayback {
         };
         action
             && (0. ..=1.).contains(&self.ads)
+            && (0. ..=1.).contains(&self.zoom_blend)
             && finite(self.cooldown)
             && self.shot.is_none_or(shot)
             && self.hands.iter().flatten().all(|hand| {
@@ -271,6 +283,10 @@ impl WeaponInventory {
             signal: self.signal,
             sequence: self.sequence,
             ads: self.ads,
+            ads_requested: self.ads_requested,
+            zoom_from_ads: self.zoom_from_ads,
+            zoomed: self.active().is_some_and(|weapon| weapon.zoomed),
+            zoom_blend: self.zoom_blend,
             charge: self.charge_level,
             burst_shots: self.shots_in_run,
             cooldown: self.cooldown,
@@ -289,6 +305,12 @@ impl WeaponInventory {
         self.signal = playback.signal;
         self.sequence = playback.sequence;
         self.ads = playback.ads;
+        self.ads_requested = playback.ads_requested;
+        self.zoom_from_ads = playback.zoom_from_ads;
+        if let Some(weapon) = self.slots[self.active].as_mut() {
+            weapon.zoomed = playback.zoomed;
+        }
+        self.zoom_blend = playback.zoom_blend;
         self.charge_level = playback.charge;
         self.shots_in_run = playback.burst_shots;
         self.cooldown = playback.cooldown;
@@ -302,35 +324,28 @@ impl WeaponInventory {
 pub(crate) struct SightZoom {
     pub progress: f32,
     pub tangent_ratio: f32,
+    pub ads: f32,
+    pub vertical_tan: f32,
 }
 
 impl SightZoom {
-    pub const HIP: Self = Self {
-        progress: 0.,
-        tangent_ratio: 1.,
-    };
-
-    fn new(hip: f32, target: f32, progress: f32) -> Self {
-        if progress <= 0. || !(0.01..179.).contains(&target) {
-            return Self::HIP;
-        }
-        let ratio = (target.to_radians() * 0.5).tan() / (hip.to_radians() * 0.5).tan();
-        // Interpolate log magnification. A long scope then takes equal
-        // fractions of the remaining zoom instead of snapping at the end.
+    pub(crate) fn hip(vertical: f32) -> Self {
         Self {
-            progress,
-            tangent_ratio: ratio.powf(progress),
+            progress: 0.,
+            tangent_ratio: 1.,
+            ads: 0.,
+            vertical_tan: (vertical.to_radians() * 0.5).tan(),
         }
     }
 
-    fn curve(ads: f32, windows: [f32; 2]) -> f32 {
-        // Short authored windows concentrate the zoom near shoulder contact.
-        // One reversible curve prevents a jump if the player releases aim
-        // midway, even on scopes with a zero-length zoom-in window.
-        let bias = 1. - (0.5 * (windows[0] + windows[1])).clamp(0., 1.);
-        let t = ads.clamp(0., 1.);
-        let u = t - bias * t * (1. - t);
-        u * u * (3. - 2. * u)
+    fn curve(ads: f32, window: f32) -> f32 {
+        if ads >= 1. {
+            1.
+        } else if window > 0. {
+            ((ads - (1. - window)) / window).clamp(0., 1.)
+        } else {
+            0.
+        }
     }
 }
 
@@ -355,7 +370,8 @@ pub struct WeaponInventory {
     revive_ammo: BTreeMap<WeaponId, (u32, AmmoPool)>,
     alternate_ammo: BTreeMap<WeaponId, u32>,
     melee_override: Option<WeaponId>,
-    zoom_level: usize,
+    zoom_blend: f32,
+    zoom_from_ads: bool,
     stored_staff: BTreeMap<WeaponId, AmmoSnapshot>,
     staff_ammo: BTreeMap<WeaponId, (String, u32, u32)>,
     ads_requested: bool,
@@ -387,7 +403,8 @@ impl Default for WeaponInventory {
             revive_ammo: BTreeMap::new(),
             alternate_ammo: BTreeMap::new(),
             melee_override: None,
-            zoom_level: 0,
+            zoom_blend: 0.,
+            zoom_from_ads: false,
             stored_staff: BTreeMap::new(),
             staff_ammo: BTreeMap::new(),
             ads_requested: false,
@@ -572,14 +589,18 @@ impl WeaponInventory {
         self.charging = 0.;
         self.charge_level = 0;
     }
-    pub fn toggle_zoom(&mut self, definition: &WeaponDefinition) {
-        if definition
-            .attachments
-            .get(self.attachment())
-            .is_some_and(|a| a.ads_fov.len() > 1)
+    pub fn toggle_zoom(&mut self, definition: &WeaponDefinition) -> bool {
+        if self.ads == 1.
+            && let Some(weapon) = self.slots[self.active].as_mut()
+            && definition
+                .attachments
+                .get(weapon.attachment_name())
+                .is_some_and(|a| a.ads_fov.len() > 1)
         {
-            self.zoom_level ^= 1;
+            weapon.zoomed = !weapon.zoomed;
+            return true;
         }
+        false
     }
     pub(crate) fn ads_overlay<'a>(
         &self,
@@ -596,8 +617,11 @@ impl WeaponInventory {
             .attachments
             .get(self.attachment())
             .and_then(|a| {
-                a.ads_fov
-                    .get(self.zoom_level.min(a.ads_fov.len().saturating_sub(1)))
+                if self.active().is_some_and(|gun| gun.zoomed) {
+                    a.ads_fov.first()
+                } else {
+                    a.ads_fov.last()
+                }
             })
             .copied()
             .unwrap_or(definition.mechanics.ads_fov)
@@ -613,38 +637,69 @@ impl WeaponInventory {
             .or(definition.mechanics.ads_sight.as_ref())
     }
     pub fn ads_zoom(&self, mechanics: &crate::origins::content::WeaponMechanics) -> f32 {
-        SightZoom::curve(self.ads, mechanics.ads_zoom_fraction)
+        SightZoom::curve(
+            self.ads,
+            mechanics.ads_zoom_fraction[usize::from(self.zoom_from_ads)],
+        )
     }
     pub(crate) fn native_ads_requested(&self) -> bool {
         self.ads_requested
     }
     fn sight_zoom(&self, hip_vertical: f32, definition: &WeaponDefinition) -> SightZoom {
-        let progress = definition
-            .attachments
-            .get(self.attachment())
+        let mut zoom = SightZoom::hip(hip_vertical);
+        zoom.ads = self.ads;
+        let optic = definition.attachments.get(self.attachment());
+        // Default attachment fractions are zero. Each direction falls back
+        // independently, while a zero on the weapon itself means a hard cut.
+        let progress = optic
             .and_then(|a| a.ads_zoom_fraction)
+            .map(|windows| windows[usize::from(self.zoom_from_ads)])
+            .filter(|&window| window != 0.)
             .map_or_else(
                 || self.ads_zoom(&definition.mechanics),
-                |windows| SightZoom::curve(self.ads, windows),
+                |window| SightZoom::curve(self.ads, window),
             );
-        SightZoom::new(hip_vertical, self.effective_ads_fov(definition), progress)
+        if progress == 0. {
+            return zoom;
+        }
+        // MP 00797eb0 / ZM 00796400 interpolate reference 4:3 horizontal
+        // angles. The catalog and Bevy store vertical FOVs.
+        let hip = zoom.vertical_tan.atan2(0.75);
+        let horizontal = |vertical: f32| (vertical.to_radians() * 0.5).tan().atan2(0.75).min(hip);
+        let angles = optic.map_or(&[][..], |a| a.ads_fov.as_slice());
+        let target = match angles {
+            [narrow, wide, ..] => horizontal(*wide).lerp(horizontal(*narrow), self.zoom_blend),
+            [single] => horizontal(*single),
+            [] => horizontal(definition.mechanics.ads_fov),
+        };
+        if target > 0. {
+            zoom.progress = progress;
+            let half_angle = hip.lerp(target, progress).max(5_f32.to_radians());
+            let current = 0.75 * half_angle.tan();
+            zoom.tangent_ratio = current / zoom.vertical_tan;
+            zoom.vertical_tan = current;
+        }
+        zoom
     }
 
     pub(crate) fn look_zoom(&self, hip_vertical: f32, weapons: &[WeaponDefinition]) -> SightZoom {
         if self.ads <= 0. {
-            return SightZoom::HIP;
+            return SightZoom::hip(hip_vertical);
         }
-        self.definition(weapons).map_or(SightZoom::HIP, |weapon| {
-            self.sight_zoom(hip_vertical, weapon)
-        })
+        self.definition(weapons).map_or_else(
+            || SightZoom::hip(hip_vertical),
+            |weapon| self.sight_zoom(hip_vertical, weapon),
+        )
     }
 
     pub fn ads_fov(&self, hip_vertical: f32, definition: &WeaponDefinition) -> f32 {
         if self.ads <= 0. {
             return hip_vertical.to_radians();
         }
-        let zoom = self.sight_zoom(hip_vertical, definition);
-        2. * ((hip_vertical.to_radians() * 0.5).tan() * zoom.tangent_ratio).atan()
+        2. * self
+            .sight_zoom(hip_vertical, definition)
+            .vertical_tan
+            .atan()
     }
     pub fn set_reload_duration_scale(&mut self, scale: f32) {
         if scale.is_finite() && scale > 0. && scale <= 1. {
@@ -731,6 +786,7 @@ impl WeaponInventory {
         let Some(weapon) = self.slots[self.active].as_mut() else {
             return;
         };
+        self.zoom_blend = f32::from(weapon.zoomed);
         let mechanics = &definition.mechanics;
         let first = !weapon.raised
             && mechanics.first_equip_seconds > 0.
@@ -789,6 +845,7 @@ impl WeaponInventory {
         self.shots_in_run = 0;
         self.ads = 0.;
         self.ads_requested = false;
+        self.zoom_from_ads = false;
     }
     pub(crate) fn restore_offhand(&mut self, seconds: f32) {
         self.cancel_action();

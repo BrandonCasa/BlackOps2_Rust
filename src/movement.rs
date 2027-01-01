@@ -220,6 +220,16 @@ pub struct Dive {
     pub elapsed: f32,
     pub slide_remaining: Option<f32>,
 }
+impl Dive {
+    pub(crate) fn valid(self) -> bool {
+        self.launch_height.is_finite()
+            && self.elapsed.is_finite()
+            && self.elapsed >= 0.
+            && self
+                .slide_remaining
+                .is_none_or(|t| t.is_finite() && t >= 0.)
+    }
+}
 #[derive(Component, Default)]
 pub struct Mobility {
     pub stance: Stance,

@@ -7,8 +7,8 @@ impl ControlSettings {
     // Scripted aiming inverts this exact scale to produce mouse deltas.
     pub(crate) fn mouse_scale(&self, tuning: &Tuning, zoom: SightZoom) -> Vec2 {
         let hip = tuning.mouse_sensitivity * self.sensitivity;
-        // Match motion at the centre of the screen. Apply the player's ADS
-        // multiplier gradually, without changing the hip setting or input lag.
+        // MP 004714f0 / ZM 006993e0 divide the current half-angle tangent
+        // by the configured hip tangent, including during the zoom window.
         let gain = 1_f32.lerp(self.ads_sensitivity, zoom.progress);
         let scale = (hip * zoom.tangent_ratio * gain).max(f32::MIN_POSITIVE);
         Vec2::new(scale, if self.invert_mouse_y { -scale } else { scale })
@@ -18,11 +18,16 @@ impl ControlSettings {
         &self,
         tuning: &Tuning,
         zoom: SightZoom,
-        mouse: Vec2,
+        (mouse, stick): (Vec2, &mut super::gamepad::StickLook),
         yaw: f32,
         pitch: f32,
     ) -> (f32, f32) {
-        let next = Vec2::new(yaw, pitch) - mouse * self.mouse_scale(tuning, zoom);
+        let sensitivity = self.sensitivity * 1_f32.lerp(self.ads_sensitivity, zoom.ads);
+        let mut pad = stick.delta(zoom, sensitivity);
+        if self.invert_mouse_y {
+            pad.y = -pad.y;
+        }
+        let next = Vec2::new(yaw, pitch) - mouse * self.mouse_scale(tuning, zoom) - pad;
         let limit = 85_f32.to_radians();
         if next.is_finite() {
             (next.x, next.y.clamp(-limit, limit))
@@ -133,23 +138,26 @@ fn mouse_and_scripted_turns_agree_through_aim_and_inversion() {
             invert_mouse_y,
             ..default()
         };
+        let mut pad = default();
         for i in 0..=60 {
             let ads = i as f32 / 60.;
             let zoom = SightZoom {
                 progress: ads,
-                tangent_ratio: 0.15_f32.powf(ads),
+                tangent_ratio: 1_f32.lerp(0.15, ads),
+                ..SightZoom::hip(55.)
             };
             let scale = controls.mouse_scale(&tuning, zoom);
             assert_eq!(scale.y.is_sign_negative(), invert_mouse_y);
             assert!(scale.x > 0.);
             let desired = Vec2::new(0.025, -0.01);
-            let (yaw, pitch) = controls.turn(&tuning, zoom, -desired / scale, 0., 0.);
+            let (yaw, pitch) = controls.turn(&tuning, zoom, (-desired / scale, &mut pad), 0., 0.);
             assert!(Vec2::new(yaw, pitch).abs_diff_eq(desired, 1e-7));
         }
-        let (_, pitch) = controls.turn(&tuning, SightZoom::HIP, Vec2::splat(50000.), 0., 0.);
+        let hip = SightZoom::hip(55.);
+        let (_, pitch) = controls.turn(&tuning, hip, (Vec2::splat(50000.), &mut pad), 0., 0.);
         assert_eq!(pitch.abs(), 85_f32.to_radians());
         assert_eq!(
-            controls.turn(&tuning, SightZoom::HIP, Vec2::NAN, 1., -0.5),
+            controls.turn(&tuning, hip, (Vec2::NAN, &mut pad), 1., -0.5),
             (1., -0.5)
         );
     }

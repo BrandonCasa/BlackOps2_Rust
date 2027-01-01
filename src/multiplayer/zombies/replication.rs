@@ -3,6 +3,7 @@ use crate::{
     access::ZoneAccess,
     assets::GameDefinition,
     life::{LifeState, PlayerLethalPolicy, ResolvedDamage, Vitality},
+    movement::{Dive, Mobility, SprintState},
     multiplayer::{
         combat::Control,
         network::{Client, Event, InputBuffer, MAX_ZOMBIES_PLAYERS, Server, valid_pose},
@@ -69,6 +70,7 @@ impl Frame {
                 || s.downed < 0.
                 || !s.revive.is_finite()
                 || s.revive < 0.
+                || s.dive.is_some_and(|d| s.sprinting || !d.valid())
                 || !s.playback.valid()
             {
                 return None;
@@ -100,6 +102,10 @@ struct SurvivorFrame {
     goo_contact: bool,
     crouched: bool,
     prone: bool,
+    #[serde(default)]
+    sprinting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dive: Option<Dive>,
     life: HumanLife,
     points: u32,
     kills: u32,
@@ -156,7 +162,14 @@ impl HumanLife {
 }
 
 impl SurvivorFrame {
-    fn capture(s: &Survivor, pose: &Transform, life: Vitality, game: &GameDefinition) -> Self {
+    fn capture(
+        s: &Survivor,
+        pose: &Transform,
+        life: Vitality,
+        sprint: &SprintState,
+        mobility: &Mobility,
+        game: &GameDefinition,
+    ) -> Self {
         let player = &s.player;
         let inventory = &s.inventory;
         let ammo = inventory
@@ -175,6 +188,8 @@ impl SurvivorFrame {
             goo_contact: s.goo_contact,
             crouched: player.crouched,
             prone: player.prone,
+            sprinting: sprint.sprinting,
+            dive: mobility.dive,
             life: HumanLife::capture(life),
             points: s.points,
             kills: s.kills,
@@ -185,7 +200,13 @@ impl SurvivorFrame {
         }
     }
 
-    fn apply(self, s: &mut Survivor, weapon: Option<&WeaponDefinition>) {
+    fn apply(
+        self,
+        s: &mut Survivor,
+        sprint: &mut SprintState,
+        mobility: &mut Mobility,
+        weapon: Option<&WeaponDefinition>,
+    ) {
         s.name = self.name;
         s.prompt = self.prompt;
         let player = &mut s.player;
@@ -198,6 +219,8 @@ impl SurvivorFrame {
         s.goo_contact = self.goo_contact;
         player.crouched = self.crouched;
         player.prone = self.prone;
+        sprint.sprinting = self.sprinting;
+        mobility.dive = self.dive;
         s.points = self.points;
         s.kills = self.kills;
         s.downed = self.downed;
@@ -328,7 +351,7 @@ fn broadcast(
     game: Res<GameDefinition>,
     survival: Res<Survival>,
     access: Res<ZoneAccess>,
-    players: Query<(&Survivor, &Transform, &Vitality)>,
+    players: Query<(&Survivor, &Transform, &Vitality, &SprintState, &Mobility)>,
     enemies: Query<(&Walker, &Transform, &Vitality)>,
 ) {
     if !server.has_remote_players() {
@@ -351,8 +374,10 @@ fn broadcast(
         frame.open.clone_from(&access.open);
     }
     frame.survivors.fill_with(|| None);
-    for (s, pose, life) in &players {
-        frame.survivors[s.id as usize] = Some(SurvivorFrame::capture(s, pose, *life, &game));
+    for (s, pose, life, sprint, mobility) in &players {
+        frame.survivors[s.id as usize] = Some(SurvivorFrame::capture(
+            s, pose, *life, sprint, mobility, &game,
+        ));
     }
     frame.walkers.clear();
     for (walker, pose, life) in &enemies {
@@ -380,7 +405,17 @@ fn receive_frame(
     mut survival: ResMut<Survival>,
     goo: Option<ResMut<crate::maps::dierise::Goo>>,
     mut access: ResMut<ZoneAccess>,
-    mut players: Query<(Entity, &mut Survivor, &mut Transform, &mut Vitality), Without<Walker>>,
+    mut players: Query<
+        (
+            Entity,
+            &mut Survivor,
+            &mut Transform,
+            &mut Vitality,
+            &mut SprintState,
+            &mut Mobility,
+        ),
+        Without<Walker>,
+    >,
     mut enemies: Query<(Entity, &mut Walker, &mut Transform, &mut Vitality), Without<Survivor>>,
 ) {
     let Some(mut frame) = client.snapshot::<Frame>() else {
@@ -403,14 +438,16 @@ fn receive_frame(
         access.refresh(&game.content);
     }
     // Consume entries as we update persistent entities. Leftovers are new arrivals.
-    for (entity, mut s, mut pose, mut life) in &mut players {
+    for (entity, mut s, mut pose, mut life, mut sprint, mut mobility) in &mut players {
         let Some(update) = roster[s.id as usize].take() else {
             commands.entity(entity).despawn();
             continue;
         };
         *life = update.life;
         pose.translation = update.state.position;
-        update.state.apply(&mut s, update.weapon);
+        update
+            .state
+            .apply(&mut s, &mut sprint, &mut mobility, update.weapon);
     }
     for (slot, update) in roster.into_iter().enumerate() {
         let Some(SurvivorUpdate {
@@ -424,8 +461,18 @@ fn receive_frame(
         let mut survivor = Survivor::new(slot as u8, String::new(), &game);
         let pose = Transform::from_translation(state.position);
         let input = Control::looking(state.yaw, state.pitch);
-        state.apply(&mut survivor, weapon);
-        commands.spawn((survivor, pose, life, Input(input), Visibility::Inherited));
+        let mut sprint = SprintState::new(game.tuning.sprint_seconds);
+        let mut mobility = Mobility::default();
+        state.apply(&mut survivor, &mut sprint, &mut mobility, weapon);
+        commands.spawn((
+            survivor,
+            pose,
+            life,
+            sprint,
+            mobility,
+            Input(input),
+            Visibility::Inherited,
+        ));
     }
     for (entity, mut enemy, mut pose, mut life) in &mut enemies {
         let Some(state) = frame.walkers.remove(&enemy.id) else {
@@ -523,10 +570,14 @@ mod tests {
         let life =
             Vitality::human(37, 100, 1, PlayerLethalPolicy::DownWithEligibleTeammate).unwrap();
         let mut frame = Frame::default();
+        let mut running = SprintState::default();
+        running.sprinting = true;
         frame.survivors[0] = Some(SurvivorFrame::capture(
             &survivor,
             &Transform::IDENTITY,
             life,
+            &running,
+            &Mobility::default(),
             game,
         ));
         frame.walkers.insert(
@@ -550,6 +601,27 @@ mod tests {
         let update = roster[0].take().unwrap();
         assert_eq!(update.life.current(), Some(37));
         assert_eq!(update.weapon.unwrap().id.0, "weapon.c96_zm");
+        let mut replica = Survivor::new(0, "Guest".into(), game);
+        let mut sprint = SprintState::default();
+        let mut mobility = Mobility::default();
+        update
+            .state
+            .apply(&mut replica, &mut sprint, &mut mobility, update.weapon);
+        assert!(sprint.sprinting);
+        packet["survivors"][0]["dive"] = serde_json::json!({
+            "elapsed": 0.25, "launch_height": 1., "slide_remaining": null
+        });
+        assert!(decode(&packet).is_none()); // simultaneous sprint and dive
+        packet["survivors"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("sprinting");
+        let update = decode(&packet).unwrap()[0].take().unwrap();
+        update
+            .state
+            .apply(&mut replica, &mut sprint, &mut mobility, update.weapon);
+        assert!(!sprint.sprinting);
+        assert_eq!(mobility.dive.unwrap().elapsed, 0.25);
         // Each one of these makes the entire update invalid, even if the
         // rest of the entities and their damage values are well-formed.
         for (path, invalid) in [
@@ -557,6 +629,8 @@ mod tests {
             ("/walkers/1/rotation", serde_json::json!([0., 0., 0., 0.])),
             ("/survivors/0/life/maximum", serde_json::json!(0)),
             ("/survivors/0/height", serde_json::json!(0.)),
+            ("/survivors/0/dive/elapsed", serde_json::json!(-0.1)),
+            ("/survivors/0/dive/slide_remaining", serde_json::json!(-1.)),
             ("/survivors/0/playback/ads", serde_json::json!(2.)),
             (
                 "/survivors/0/ammo/weapon/definition",

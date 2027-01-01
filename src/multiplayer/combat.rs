@@ -103,6 +103,14 @@ struct Status {
 }
 
 impl Soldier {
+    pub(super) fn sprint_seconds(&self, weapon: &WeaponDefinition) -> [f32; 3] {
+        let mut times = weapon.mechanics.sprint_seconds;
+        if self.loadout.has_perk("dexterity") {
+            times[2] *= 0.5;
+        }
+        times
+    }
+
     pub(super) fn hearing_range(&self, enemy: &Soldier) -> f32 {
         if enemy.loadout.has_perk("dead_silence") {
             0.

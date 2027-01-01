@@ -87,6 +87,19 @@ impl WeaponInventory {
             });
         }
         self.ads_requested = aiming;
+        // Variable zoom takes 125 ms. Dual optics have separate switch
+        // times for each direction. Neither changes the weapon pose clock.
+        let zoomed = self.active().is_some_and(|gun| gun.zoomed);
+        let change = f32::from(zoomed) - self.zoom_blend;
+        if change != 0. {
+            let duration = definition
+                .attachments
+                .get(self.attachment())
+                .and_then(|a| a.alt_scope_seconds)
+                .map_or(0.125, |times| times[usize::from(!zoomed)]);
+            let step = dt / duration;
+            self.zoom_blend += change.clamp(-step, step);
+        }
         let target = if aiming { 1. } else { 0. };
         let attachment_scale = if aiming && self.attachment() == "is" {
             0.85
@@ -103,6 +116,11 @@ impl WeaponInventory {
         } else {
             self.ads + step.copysign(delta)
         };
+        // The last endpoint selects the zoom window. Reversing the pose
+        // mid-transition must retrace the same FOV curve.
+        if self.ads == 0. || self.ads == 1. {
+            self.zoom_from_ads = self.ads == 1.;
+        }
     }
     pub(super) fn melee_timing(
         &self,

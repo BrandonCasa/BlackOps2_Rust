@@ -135,6 +135,146 @@ fn stocks_replace_aimed_pace_and_leave_hip_speed_unchanged() {
 }
 
 #[test]
+fn ads_timing_and_optic_zoom_use_the_patched_attachment_variants() {
+    for (id, optic, quickdraw, seconds, fractions) in [
+        ("mp7_mp", "reflex", true, [0.1, 0.1], [0., 0.]),
+        ("an94_mp", "rangefinder", true, [0.15, 0.15], [0.3, 0.]),
+        ("mk48_mp", "vzoom", true, [0.3375, 0.3], [0.016, 0.05]),
+        ("fiveseven_mp", "reflex", false, [0.125, 0.125], [0.9, 0.]),
+        ("ballista_mp", "is", false, [0.2975, 0.35], [0.5, 0.4]),
+        ("dsr50_mp", "ir", false, [0.4, 0.6], [0.016, 0.05]),
+    ] {
+        let mut gun = Gun::new(id);
+        gun.attachments.push(optic.into());
+        if quickdraw {
+            gun.attachments.push("fastads".into());
+        }
+        gun.validate(2).unwrap();
+        let weapon = gun.definition().unwrap();
+        for (actual, expected) in weapon.mechanics.ads_seconds.into_iter().zip(seconds) {
+            assert!((actual - expected).abs() < 1e-6, "{id} {optic}");
+        }
+        let fitted = &weapon.attachments["defaultattachment"];
+        assert_eq!(fitted.ads_zoom_fraction, Some(fractions), "{id} {optic}");
+        if optic == "ir" {
+            assert!(fitted.ads_fov.is_empty());
+        }
+    }
+}
+
+#[test]
+fn ads_zoom_and_mouse_response_round_trip_for_every_multiplayer_gun_and_attachment() {
+    let controls = crate::input::ControlSettings::default();
+    let tuning = crate::assets::Tuning::default();
+    let hip = 55.;
+    for entry in &catalog().weapons {
+        for addon in std::iter::once(None).chain(entry.attachments.iter().map(Some)) {
+            let mut gun = Gun::new(&entry.id);
+            gun.attachments.extend(addon.cloned());
+            let weapon = gun.definition().unwrap();
+            let weapons = std::slice::from_ref(&weapon);
+            let mechanics = &weapon.mechanics;
+            let enabled = mechanics.ads_enabled && weapon.dual_weapon.is_none();
+            let mut local = WeaponInventory::default();
+            local.grant(&weapon).unwrap();
+            let mut guest = local.clone();
+            let optic = weapon
+                .attachments
+                .get(local.attachment())
+                .and_then(|a| a.ads_zoom_fraction)
+                .unwrap_or_default();
+            for (direction, aiming) in [true, false].into_iter().enumerate() {
+                let ticks = mechanics.ads_seconds[direction] * 60.;
+                let window = if optic[direction] == 0. {
+                    mechanics.ads_zoom_fraction[direction]
+                } else {
+                    optic[direction]
+                };
+                let input = WeaponIntent {
+                    ads: aiming,
+                    ..Default::default()
+                };
+                for frame in 1..=(ticks - 1e-5).ceil() as u32 {
+                    local.tick(1. / 60., input, weapons);
+                    let elapsed = (frame as f32 / ticks).min(1.);
+                    let pose = if !enabled {
+                        0.
+                    } else if aiming {
+                        elapsed
+                    } else {
+                        1. - elapsed
+                    };
+                    assert!((local.ads - pose).abs() < 1e-5, "{gun:?} frame {frame}");
+                    let expected = if window == 0. {
+                        f32::from(pose == 1.)
+                    } else {
+                        (1. - (1. - pose) / window).max(0.)
+                    };
+                    let zoom = local.look_zoom(hip, weapons);
+                    assert!(
+                        (zoom.progress - expected).abs() < 3e-5,
+                        "{gun:?} frame {frame}"
+                    );
+                    let scale = controls.mouse_scale(&tuning, zoom);
+                    assert!(scale.is_finite() && scale.min_element() > 0.);
+                    guest.apply_playback(local.playback());
+                    assert_eq!(guest.playback(), local.playback());
+                    assert_eq!(guest.ads_fov(hip, &weapon), local.ads_fov(hip, &weapon));
+                }
+                let aimed = enabled && aiming;
+                assert_eq!(local.ads, f32::from(aimed), "{gun:?}");
+                let target = if aimed {
+                    local.effective_ads_fov(&weapon)
+                } else {
+                    hip
+                };
+                assert!((local.ads_fov(hip, &weapon).to_degrees() - target).abs() < 1e-4);
+                if aimed {
+                    local.toggle_zoom(&weapon);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn variable_and_dual_optics_interpolate_from_the_wide_view_on_their_own_clocks() {
+    for (weapon, optic, wide, narrow, enter, leave) in [
+        ("dsr50_mp", "vzoom", 35., 15., 0.125, 0.125),
+        ("mk48_mp", "vzoom", 30., 12.5, 0.125, 0.125),
+        ("mk48_mp", "dualoptic", 45., 30., 0.15, 0.08),
+        ("an94_mp", "dualoptic", 50., 30., 0.15, 0.08),
+    ] {
+        let mut gun = Gun::new(weapon);
+        gun.attachments.push(optic.into());
+        gun.validate(1).unwrap();
+        let def = gun.definition().unwrap();
+        let mut inv = WeaponInventory::default();
+        inv.grant(&def).unwrap();
+        let aim = WeaponIntent {
+            ads: true,
+            ..Default::default()
+        };
+        let tick = |inv: &mut WeaponInventory, dt, angle: f32| {
+            inv.tick(dt, aim, std::slice::from_ref(&def));
+            let half = inv.ads_fov(55., &def) * 0.5;
+            let actual = half.tan().atan2(0.75).to_degrees() * 2.;
+            assert!(
+                (actual - angle).abs() < 1e-4,
+                "{weapon} {optic}: {actual} vs {angle}"
+            );
+        };
+        tick(&mut inv, 1., wide);
+        assert!(inv.toggle_zoom(&def));
+        tick(&mut inv, enter / 2., (wide + narrow) * 0.5);
+        tick(&mut inv, enter / 2., narrow);
+        assert!(inv.toggle_zoom(&def));
+        tick(&mut inv, leave / 2., (wide + narrow) * 0.5);
+        tick(&mut inv, leave / 2., wide);
+    }
+}
+
+#[test]
 fn scopes_follow_the_fitted_optic_and_zoom_controls() {
     for (base, addon, shader) in [
         ("ballista_mp", "is", None),
@@ -154,8 +294,10 @@ fn scopes_follow_the_fitted_optic_and_zoom_controls() {
         );
         if addon == "vzoom" {
             let first = inventory.effective_ads_fov(&weapon);
-            inventory.toggle_zoom(&weapon);
-            assert_ne!(inventory.effective_ads_fov(&weapon), first);
+            assert!(!inventory.toggle_zoom(&weapon));
+            inventory.ads = 1.;
+            assert!(inventory.toggle_zoom(&weapon));
+            assert!(inventory.effective_ads_fov(&weapon) < first);
         }
     }
 }

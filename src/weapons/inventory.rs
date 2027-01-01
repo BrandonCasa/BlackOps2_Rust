@@ -171,13 +171,19 @@ impl WeaponInventory {
             .map_or("defaultattachment", OwnedWeapon::attachment_name)
     }
     pub fn set_attachment(&mut self, id: &WeaponId, attachment: Option<String>) {
+        let active = self.active().is_some_and(|gun| gun.definition == *id);
         if let Some(weapon) = self
             .slots
             .iter_mut()
             .flatten()
             .find(|w| w.definition == *id)
+            && weapon.attachment != attachment
         {
             weapon.attachment = attachment;
+            weapon.zoomed = false;
+            if active {
+                self.zoom_blend = 0.;
+            }
         }
     }
     pub fn attachment_spread(&self) -> f32 {

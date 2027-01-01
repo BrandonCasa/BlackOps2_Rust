@@ -339,12 +339,7 @@ impl Actor<'_> {
             && self.mantle.is_none_or(|m| m.valid() && self.dive.is_none())
             && self.recovery.is_finite()
             && self.recovery >= 0.
-            && self.dive.is_none_or(|d| {
-                d.launch_height.is_finite()
-                    && d.elapsed.is_finite()
-                    && d.elapsed >= 0.
-                    && d.slide_remaining.is_none_or(|t| t.is_finite() && t >= 0.)
-            })
+            && self.dive.is_none_or(Dive::valid)
             && self.playback.valid()
             && rules
                 .player(self.id)

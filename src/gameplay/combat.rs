@@ -104,13 +104,8 @@ pub(crate) fn combat(
     };
     if input.staff_secondary && !suspended {
         if let Some(weapon) = inventory.definition(&definition.content.weapons)
-            && inventory.ads > 0.5
-            && weapon
-                .attachments
-                .get(inventory.attachment())
-                .is_some_and(|a| a.ads_fov.len() > 1)
+            && inventory.toggle_zoom(weapon)
         {
-            inventory.toggle_zoom(weapon);
             sound(&mut commands, &weapon.id, "zoom");
         } else {
             inventory.toggle_staff_mode(&definition.content.weapons);

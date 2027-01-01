@@ -243,7 +243,8 @@ def weapon_mechanics(info, spec, mechanics, reserve, penetration, impacts):
         rate = dict(mode="burst", shots=int(fire[0]))
     hit = spec["locationDamage"]
     damage = spec["damage"]
-    fov = n("adsZoomFov1")
+    # MP 007980c4 / ZM 00796614 map the initial zoom selection (0) to FOV3.
+    fov = n("adsZoomFov3")
     mechanics.update(
         fire=rate, delivery=delivery, starting_reserve=reserve,
         weapon_class=spec["weaponClass"], minimum_damage=int(damage["min"]),
@@ -326,12 +327,21 @@ def attachment_bindings(sources, root, clips):
             if all(name in clips for name in pair):
                 data["ads_animations"] = pair
             optic = shared[kind]
-            fov = dict.fromkeys(optic["adsZoomFov" + k] for k in "123")
+            switch = [optic["altScopeADSTransInTime"], optic["altScopeADSTransOutTime"]]
+            if all(t > 0 for t in switch):
+                # Hybrid optics switch between the alternate sight and the
+                # weapon's base FOV. Slot 2 is for variable magnification.
+                data["alt_scope_seconds"] = switch
+                fov = (optic["adsZoomFov1"], float(info["adsZoomFov3"]))
+            else:
+                fov = dict.fromkeys(optic["adsZoomFov" + k] for k in "123")
             angles = [math.degrees(2 * math.atan(.75 * math.tan(math.radians(v) / 2)))
                       for v in fov if v > 1]
             if angles:
                 data["ads_fov"] = angles
-                data["ads_zoom_fraction"] = [optic["adsZoomInFrac"], optic["adsZoomOutFrac"]]
+            fractions = [optic["adsZoomInFrac"], optic["adsZoomOutFrac"]]
+            if angles or any(fractions):
+                data["ads_zoom_fraction"] = fractions
             result[kind] = data
         return result
 

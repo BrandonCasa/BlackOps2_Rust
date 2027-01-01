@@ -229,7 +229,7 @@ fn look(
         DevicePawn,
     >,
 ) {
-    let delta = std::mem::take(&mut input.look);
+    let delta = input.take_look();
     if blocked.is_some_and(|menu| menu.0) {
         input.clear();
         return;
@@ -242,7 +242,7 @@ fn look(
             let hip = super::presentation::vertical_fov(config.fov, lens.aspect_ratio);
             inventory.look_zoom(hip.to_degrees(), &soldier.weapons)
         }
-        _ => crate::weapons::SightZoom::HIP,
+        _ => crate::weapons::SightZoom::hip(crate::rendering::BASE_FOV_DEGREES),
     };
     (player.yaw, player.pitch) =
         settings.turn(&battle.tuning, zoom, delta, player.yaw, player.pitch);
@@ -329,7 +329,7 @@ mod tests {
             tick: 0,
         };
         let settings = ControlSettings::default();
-        let scale = settings.mouse_scale(&battle.tuning, crate::weapons::SightZoom::HIP);
+        let scale = settings.mouse_scale(&battle.tuning, crate::weapons::SightZoom::hip(55.));
         let mut mobility = Mobility::default();
         mobility.mantle = serde_json::from_str(
             r#"{"start":[0,0,0],"top":[0,1.3,-1],"elapsed":0.2,"seconds":0.8}"#,

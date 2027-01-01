@@ -5466,7 +5466,7 @@
           2.0,
           0.0
         ],
-        "ads_fov": 51.077193466669826,
+        "ads_fov": 42.65386164397123,
         "ads_seconds": [
           0.1,
           0.1
@@ -25221,7 +25221,7 @@
           0.0,
           0.0
         ],
-        "ads_fov": 51.077193466669826,
+        "ads_fov": 42.65386164397123,
         "ads_seconds": [
           0.1,
           0.1
@@ -25417,7 +25417,7 @@
           0.0,
           0.0
         ],
-        "ads_fov": 51.077193466669826,
+        "ads_fov": 42.65386164397123,
         "ads_seconds": [
           0.1,
           0.1
@@ -40613,7 +40613,9 @@
         },
         "longbreath": {
           "alternate": null,
-          "ads_fov": [],
+          "ads_fov": [
+            34.5158770189817
+          ],
           "presentation": "source.model.13d0683cccf2b9fc755792f5.lod0",
           "offset": [
             -0.06466839999999999,
@@ -40633,7 +40635,10 @@
             "viewmodel_type95_ar_eotech_ads_up",
             "viewmodel_type95_ar_eotech_ads_down"
           ],
-          "ads_zoom_fraction": null
+          "ads_zoom_fraction": [
+            0.0,
+            0.0
+          ]
         },
         "mms": {
           "alternate": null,

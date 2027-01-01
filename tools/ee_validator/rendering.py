@@ -4,6 +4,7 @@ import math
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from client import ValidationFailure
+from look import FOV
 from routes import capture
 
 
@@ -82,18 +83,20 @@ def check_scope(client, gun, aim, variable=False):
         commands.extend((dict(hold, ticks=1, held=["aim", "staff_secondary"]), hold))
     receipt = client.send(commands, wait=False)
     state = client.wait(lambda s: s["firing"]["ads"] == 1, seconds=3)
-    views = [scope_frame(client, gun)]
+    views = [scope_frame(client, gun + "-wide" if variable else gun)]
     if variable:
-        narrow = state["firing"]["ads_fov"]
-        state = client.wait(lambda s: s["firing"]["ads_fov"] != narrow, seconds=5)
-        views.append(scope_frame(client, gun + "-wide"))
-        # vzoom specifies 15 and 35 degrees horizontally on the source 4:3 projection.
-        for actual, source in zip((narrow, state["firing"]["ads_fov"]), (15, 35)):
+        # The selected FOV changes immediately. Capture after the lens finishes moving.
+        wide = state["firing"]["ads_fov"]
+        zoomed = client.wait(lambda s: s["firing"]["ads_fov"] != wide and
+                            math.isclose(s["camera"][FOV], s["firing"]["ads_fov"], abs_tol=.002),
+                            seconds=5)
+        views.append(scope_frame(client, gun + "-narrow"))
+        for frame, sample, source in zip(views, (state, zoomed), (35, 15)):
+            actual = sample["firing"]["ads_fov"]
             vertical = math.degrees(2 * math.atan(0.75 * math.tan(math.radians(source) / 2)))
-            if abs(actual - vertical) > 0.001:
+            if abs(actual - vertical) > .001 or abs(sample["camera"][FOV] - vertical) > .002:
                 raise ValidationFailure(f"Unexpected {gun} zoom: {actual} vs {vertical}")
-        for frame, fov in zip(views, (narrow, state["firing"]["ads_fov"])):
-            frame["ads_fov"] = fov
+            frame["ads_fov"] = actual
     client.wait(lambda _: client.receipt(receipt["request"]["id"])["phase"] == "executed", seconds=5)
     return views
 

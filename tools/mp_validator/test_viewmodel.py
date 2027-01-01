@@ -129,6 +129,19 @@ class PixelTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "edge"):
             vm._sniper(hip, scope, scope)
 
+    def test_holographic_sight_requires_a_distinct_dot_and_ring(self):
+        image = Image.new("RGB", (800, 450), "#404040")
+        scene = self.save("scene", image)
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((386, 211, 414, 239), outline="red", width=2)
+        with self.assertRaisesRegex(AssertionError, "dot or ring"):
+            vm._holo_mark(self.save("no-dot", image), scene)
+        draw.ellipse((398, 223, 402, 227), fill="red")
+        self.assertGreater(vm._holo_mark(self.save("ring", image), scene), .002)
+        draw.ellipse((386, 211, 414, 239), fill="red")
+        with self.assertRaisesRegex(AssertionError, "dot or ring"):
+            vm._holo_mark(self.save("solid", image), scene)
+
     def test_aiming_mark_and_housing_cannot_substitute_for_scene_detail(self):
         def fixture(name, lens=False, obstruction=None):
             frame = Image.new("RGB", (320, 180))
@@ -256,10 +269,15 @@ class EvidenceTests(unittest.TestCase):
 
     def test_whole_weapon_recoil_does_not_count_as_bolt_animation(self):
         shot = frame(2, fired=True)
-        self.assertGreater(vm._shot(frame(), shot, frame(70))["j_bolt"]["local_travel"], .001)
+        recoil = frame(4)
+        vm._part(shot, "j_bolt")["local"][0] = -4.31026
+        vm._part(recoil, "j_barrel")["local"][0] = -5.36545
+        self.assertGreater(vm._shot(frame(), shot, recoil, frame(70))["j_bolt"]["local_travel"], 4.)
+        with self.assertRaisesRegex(AssertionError, "j_barrel"):
+            vm._shot(frame(), shot, frame(4), frame(70))
         vm._part(shot, "j_bolt")["local"][0] = 0.
         with self.assertRaisesRegex(AssertionError, "j_bolt"):
-            vm._shot(frame(), shot, frame(70))
+            vm._shot(frame(), shot, recoil, frame(70))
 
     def test_visibility_restored_even_when_capture_fails_or_camera_moves(self):
         for drift in (False, True):

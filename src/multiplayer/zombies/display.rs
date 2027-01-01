@@ -131,7 +131,7 @@ fn look(
     client: Option<Res<Client>>,
     mut players: Query<(&Survivor, &mut Input)>,
 ) {
-    let delta = std::mem::take(&mut input.look);
+    let delta = input.take_look();
     let local = local_slot(client.as_deref());
     let Some((s, mut view)) = players.iter_mut().find(|(s, _)| Some(s.id) == local) else {
         return;

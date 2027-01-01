@@ -4,11 +4,12 @@ use super::{
     sound::Cue,
 };
 use crate::{
-    animation::{BlendGraphHandle, BlendNodeIndex, ClipAssets, ClipBlend, SceneClips},
+    animation::{AimBlend, BlendGraphHandle, BlendNodeIndex, ClipAssets, ClipBlend, SceneClips},
     movement::{Dive, Mobility, SprintState},
     multiplayer::combat::{Soldier, Throw},
     player::Player,
-    weapons::{WeaponAction, WeaponInventory, WeaponSignal},
+    presentation::locomotion::MovementClock,
+    weapons::{WeaponInventory, WeaponSignal},
 };
 use bevy::prelude::*;
 
@@ -17,12 +18,22 @@ pub(super) struct Clock {
     sequence: Option<(u64, WeaponSignal)>,
     elapsed: f32,
     pending_blend: Option<(String, f32)>,
-    aim: Option<BlendNodeIndex>,
+    aim: [Option<BlendNodeIndex>; 2],
+    aim_blend: AimBlend,
     dive: Option<DivePlayback>,
+    movement: MovementClock,
     pub(super) sustained: bool,
 }
 
 impl Clock {
+    // Automatic weapons become ready before the firing clip ends. Keep
+    // sampling that shot until its last frame or the next action, without
+    // starting a second report when the simulation switches back to Idle.
+    fn finishing_shot(&self, stamp: (u64, WeaponSignal)) -> bool {
+        stamp.1 == WeaponSignal::Idle
+            && self.sequence == Some((stamp.0.wrapping_sub(1), WeaponSignal::Fire))
+    }
+
     // A new clip can finish loading on a frame with no simulation delta.
     // Retain just its missed blend time, without replaying sound or action clocks.
     fn sample_pose(&mut self, path: &str, dt: f32, sample: impl FnOnce(f32) -> bool) -> bool {
@@ -115,21 +126,36 @@ fn movement(player: &Player, sprint: &SprintState, inventory: &WeaponInventory) 
     ][direction]
 }
 
-fn action(signal: WeaponSignal, ads: bool, last: bool) -> &'static [&'static str] {
+fn action(
+    signal: WeaponSignal,
+    empty: bool,
+    last: bool,
+    intro: bool,
+) -> (&'static [&'static str], &'static [&'static str]) {
     use WeaponSignal::*;
-    match signal {
+    let keys: &[&str] = match signal {
         Prime => &["holdFireAnim", "pullbackAnim"],
         Idle => &[],
+        Equip if empty => &["emptyRaiseAnim", "raiseAnim"],
         Equip => &["raiseAnim"],
         FirstEquip => &["firstRaiseAnim", "raiseAnim"],
         QuickEquip => &["quickRaiseAnim", "raiseAnim"],
+        Unequip if empty => &["emptyDropAnim", "dropAnim", "quickDropAnim"],
         Unequip => &["dropAnim", "quickDropAnim"],
-        Fire if ads && last => &["adsLastShotAnim", "adsFireAnim", "fireAnim"],
-        Fire if ads => &["adsFireAnim", "fireAnim"],
-        Fire if last => &["lastShotAnim", "fireAnim"],
-        Fire => &["fireAnim"],
-        Rechamber if ads => &["adsRechamberAnim", "rechamberAnim"],
-        Rechamber => &["rechamberAnim"],
+        Fire if last => {
+            return (
+                &["lastShotAnim", "fireAnim"],
+                &["adsLastShotAnim", "adsFireAnim"],
+            );
+        }
+        Fire if intro => {
+            return (
+                &["fireIntroAnim", "fireAnim"],
+                &["adsFireIntroAnim", "adsFireAnim"],
+            );
+        }
+        Fire => return (&["fireAnim"], &["adsFireAnim"]),
+        Rechamber => return (&["rechamberAnim"], &["adsRechamberAnim"]),
         DryFire => &["dryFireAnim"],
         Reload => &["reloadAnim"],
         ReloadEmpty => &["reloadEmptyAnim", "reloadAnim"],
@@ -137,12 +163,49 @@ fn action(signal: WeaponSignal, ads: bool, last: bool) -> &'static [&'static str
         ReloadStart => &["reloadStartAnim", "reloadAnim"],
         ReloadEnd => &["reloadEndAnim"],
         Melee => &["meleeAnim", "meleeChargeAnim"],
-    }
+    };
+    (keys, &[])
 }
 
 fn track<'a>(rig: &Playback, keys: &[&str], library: &'a Library) -> Option<&'a Clip> {
     keys.iter()
         .find_map(|&key| library.clips.get(rig.actions.get(key)?))
+}
+
+fn crawl_direction(actor: &Player, ads: f32) -> Vec2 {
+    if !actor.prone || ads > 0. || actor.velocity.xz().length_squared() <= 0.1 {
+        return Vec2::ZERO;
+    }
+    let local = Quat::from_rotation_y(-actor.yaw) * actor.velocity;
+    Vec2::new(local.x, -local.z)
+}
+
+fn ground_track<'a>(
+    rig: &Playback,
+    empty: bool,
+    library: &'a Library,
+) -> Option<(&'a Clip, f32, bool, f32)> {
+    use crate::origins::content::WeaponAnimation::*;
+    let motion = &rig.clock.movement;
+    let (keys, looping) = match motion.phase? {
+        SprintEnter => (["sprintInEmptyAnim", "sprintInAnim"], false),
+        SprintLoop => (["sprintLoopEmptyAnim", "sprintLoopAnim"], true),
+        SprintLeave => (["sprintOutEmptyAnim", "sprintOutAnim"], false),
+        ProneEnter => (["crawlEmptyInAnim", "crawlInAnim"], false),
+        ProneLoop => (["crawlEmptyForwardAnim", "crawlForwardAnim"], true),
+        ProneBack => (["crawlEmptyBackAnim", "crawlBackAnim"], true),
+        ProneRight => (["crawlEmptyRightAnim", "crawlRightAnim"], true),
+        ProneLeft => (["crawlEmptyLeftAnim", "crawlLeftAnim"], true),
+        ProneLeave => (["crawlEmptyOutAnim", "crawlOutAnim"], false),
+        _ => return None,
+    };
+    let clip = track(rig, if empty { &keys } else { &keys[1..] }, library)?;
+    let rate = if motion.duration > 0. {
+        clip.seconds / motion.duration
+    } else {
+        1.
+    };
+    Some((clip, motion.elapsed * rate, looping, rate))
 }
 
 fn dive_track<'a>(
@@ -174,15 +237,15 @@ fn dive_track<'a>(
     (duration > 0.).then(|| (clip, elapsed / duration * clip.seconds, looping))
 }
 
-#[test]
-fn dive_uses_weapon_timing_between_snapshots_and_lands_once() {
+#[cfg(test)]
+fn movement_rig(keys: &[&str]) -> (Playback, Library) {
     let mut library: Library = serde_json::from_value(serde_json::json!({
         "camos": {"bindings": {}, "finishes": []},
         "roots": {}, "weapons": {}, "clips": {}, "sounds": {}
     }))
     .unwrap();
     let mut actions = std::collections::BTreeMap::new();
-    for key in ["dtp_in", "dtp_loop", "dtp_out", "dtp_empty_in"] {
+    for &key in keys {
         actions.insert(key.to_owned(), key.to_owned());
         library.clips.insert(
             key.to_owned(),
@@ -193,13 +256,155 @@ fn dive_uses_weapon_timing_between_snapshots_and_lands_once() {
             },
         );
     }
-    let mut rig = Playback {
+    let rig = Playback {
         owner: Entity::PLACEHOLDER,
         role: Role::Hands,
         left: false,
         actions: actions.into(),
         clock: default(),
     };
+    (rig, library)
+}
+
+#[test]
+fn an94_intro_survives_cooldown_and_yields_to_sustained_and_last_shots() {
+    use crate::weapons::WeaponIntent;
+    let gun = super::Gun::new("an94_mp").definition().unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(&gun).unwrap();
+    let tick = |inv: &mut WeaponInventory, dt, held| {
+        inv.tick(
+            dt,
+            WeaponIntent { held, ..default() },
+            std::slice::from_ref(&gun),
+        );
+    };
+    let shot = |inv: &WeaponInventory| {
+        let (hip, ads) = action(
+            WeaponSignal::Fire,
+            false,
+            inv.hand_last_shot(false),
+            gun.intro_shot(inv.shots_in_run),
+        );
+        (hip[0], ads[0])
+    };
+    tick(&mut inventory, 0., true);
+    assert_eq!(shot(&inventory), ("fireIntroAnim", "adsFireIntroAnim"));
+    let clock = Clock {
+        sequence: Some((inventory.sequence, inventory.signal)),
+        ..default()
+    };
+    let mut released = inventory.clone();
+    tick(&mut released, 0.08, false);
+    assert!(clock.finishing_shot((released.sequence, released.signal)));
+    assert_eq!(released.hand_shot_elapsed(false), Some(0.08));
+    assert_eq!(shot(&released), ("fireIntroAnim", "adsFireIntroAnim"));
+    tick(&mut inventory, 0.08, true);
+    assert!(!clock.finishing_shot((inventory.sequence, inventory.signal)));
+    assert_eq!(shot(&inventory), ("fireAnim", "adsFireAnim"));
+    for _ in 2..gun.magazine {
+        tick(&mut inventory, gun.fire_interval, true);
+    }
+    assert_eq!(shot(&inventory), ("lastShotAnim", "adsLastShotAnim"));
+}
+
+#[test]
+fn knife_sprint_tracks_weapon_time_instead_of_match_time() {
+    let (mut rig, mut library) = movement_rig(&["sprintInAnim", "sprintLoopAnim", "sprintOutAnim"]);
+    let knife = super::Gun::new("knife_ballistic_mp").definition().unwrap();
+    for (name, duration) in [
+        ("sprintInAnim", 1. / 3.),
+        ("sprintLoopAnim", 1.),
+        ("sprintOutAnim", 1. / 3.),
+    ] {
+        library.clips.get_mut(name).unwrap().seconds = duration;
+    }
+    let mut sample = |running, dt| {
+        let clock = &mut rig.clock.movement;
+        clock.elapsed += dt;
+        clock.advance_ground(
+            running,
+            Vec2::ZERO,
+            false,
+            knife.mechanics.sprint_seconds,
+            knife.mechanics.crawl_seconds,
+        );
+        ground_track(&rig, false, &library)
+            .map(|(clip, at, looping, _)| (clip.path.clone(), (at * 1000.).round() as u32, looping))
+    };
+    assert_eq!(sample(true, 7.3), Some(("sprintInAnim".into(), 0, false)));
+    assert_eq!(sample(true, 0.1), Some(("sprintInAnim".into(), 167, false)));
+    assert_eq!(
+        sample(true, 0.4),
+        Some(("sprintLoopAnim".into(), 500, true))
+    );
+    assert_eq!(
+        sample(false, 0.01),
+        Some(("sprintOutAnim".into(), 0, false))
+    );
+    assert_eq!(
+        sample(false, 0.1),
+        Some(("sprintOutAnim".into(), 167, false))
+    );
+    assert_eq!(sample(false, 0.1), None);
+    assert_eq!(sample(true, 0.1), Some(("sprintInAnim".into(), 0, false)));
+}
+
+#[test]
+fn movement_uses_local_crawl_direction_and_per_hand_empty_tracks() {
+    let (mut rig, library) = movement_rig(&[
+        "sprintInEmptyAnim",
+        "sprintInAnim",
+        "sprintLoopAnim",
+        "crawlInAnim",
+        "crawlEmptyLeftAnim",
+        "crawlLeftAnim",
+        "crawlRightAnim",
+        "crawlBackAnim",
+        "crawlForwardAnim",
+        "crawlOutAnim",
+    ]);
+    let mut actor = Player::standing(&crate::assets::Tuning::default(), 1.2);
+    actor.prone = true;
+    let mut sample = |running, direction, empty, dt| {
+        actor.velocity = Quat::from_rotation_y(actor.yaw) * direction;
+        let clock = &mut rig.clock.movement;
+        clock.elapsed += dt;
+        clock.advance_ground(
+            running,
+            crawl_direction(&actor, 0.),
+            false,
+            [0.25, 1., 0.25],
+            [0.25; 7],
+        );
+        ground_track(&rig, empty, &library).map(|(clip, ..)| clip.path.as_str())
+    };
+    assert_eq!(
+        sample(true, Vec3::ZERO, true, 0.),
+        Some("sprintInEmptyAnim")
+    );
+    assert_eq!(sample(true, Vec3::ZERO, false, 0.), Some("sprintInAnim"));
+    assert_eq!(sample(true, Vec3::ZERO, true, 0.25), Some("sprintLoopAnim"));
+    sample(false, Vec3::ZERO, true, 0.);
+    assert_eq!(sample(false, Vec3::NEG_X, true, 0.25), Some("crawlInAnim"));
+    assert_eq!(
+        sample(false, Vec3::NEG_X, true, 0.25),
+        Some("crawlEmptyLeftAnim")
+    );
+    assert_eq!(sample(false, Vec3::NEG_X, false, 0.), Some("crawlLeftAnim"));
+    assert_eq!(sample(false, Vec3::X, true, 0.), Some("crawlRightAnim"));
+    assert_eq!(sample(false, Vec3::Z, true, 0.), Some("crawlBackAnim"));
+    assert_eq!(
+        sample(false, Vec3::NEG_Z, true, 0.),
+        Some("crawlForwardAnim")
+    );
+    assert_eq!(sample(false, Vec3::Y, true, 0.), Some("crawlOutAnim"));
+    assert_eq!(sample(false, Vec3::Y, true, 0.25), None);
+}
+
+#[test]
+fn dive_uses_weapon_timing_between_snapshots_and_lands_once() {
+    let (mut rig, library) = movement_rig(&["dtp_in", "dtp_loop", "dtp_out", "dtp_empty_in"]);
     let mut sample = |dive, empty, dt| {
         dive_track(&mut rig, dive, [0.125, 1., 0.25], empty, dt, &library)
             .map(|(clip, at, looping)| (clip.path.clone(), at, looping))
@@ -286,10 +491,10 @@ fn burst_report(rig: &Playback, first_round: bool) -> Option<&str> {
     Some(alias)
 }
 
-// Reload timing is authoritative for both the pose and the clip's notes.
+// Action timing is authoritative for both the pose and the clip's notes.
 // Ammo transfer can happen well before the end of this interval. Resuming a
 // paused frame or receiving an older snapshot must never replay a note.
-fn reload_playhead(start: f32, seconds: f32, timing: (f32, f32)) -> f32 {
+fn action_playhead(start: f32, seconds: f32, timing: (f32, f32)) -> f32 {
     let (duration, remaining) = timing;
     start.max((1. - remaining / duration).clamp(0., 1.) * seconds)
 }
@@ -300,7 +505,7 @@ fn crossed_note(at: f32, start: f32, end: f32, changed: bool) -> bool {
 
 #[test]
 fn reload_notes_follow_ordinary_fast_and_interrupted_inventory_actions() {
-    use crate::weapons::{WeaponEmission, WeaponIntent};
+    use crate::weapons::{WeaponAction, WeaponEmission, WeaponIntent};
     let simulate = |fast: bool, interrupt: bool| {
         let mut gun = super::Gun::new("mp7_mp");
         if fast {
@@ -337,7 +542,7 @@ fn reload_notes_follow_ordinary_fast_and_interrupted_inventory_actions() {
         let mut transferred = false;
         while let Some(timing) = inventory.reload_timing(&weapon) {
             assert!(frames < 150);
-            let end = reload_playhead(elapsed, 2.86667, timing);
+            let end = action_playhead(elapsed, 2.86667, timing);
             for (i, at) in [0., 0.43333, 1.9, 2.6].into_iter().enumerate() {
                 if crossed_note(at, elapsed, end, frames == 0) {
                     hits[i] += 1;
@@ -373,7 +578,7 @@ fn reload_notes_follow_ordinary_fast_and_interrupted_inventory_actions() {
     let ordinary = simulate(false, false);
     assert!(simulate(true, false) < ordinary);
     assert_eq!(simulate(false, true), 20);
-    assert_eq!(reload_playhead(1.5, 3., (2., 1.5)), 1.5);
+    assert_eq!(action_playhead(1.5, 3., (2., 1.5)), 1.5);
 }
 
 #[test]
@@ -511,6 +716,18 @@ pub(super) fn sample(
         else {
             continue;
         };
+        // The local action set is fixed for this rig's lifetime. Request it
+        // on equip, including the ADS partners of shots and rechambers.
+        // Otherwise the first burst can hit an unloaded second-shot clip.
+        if rig.role != Role::Body && rig.clock.sequence.is_none() {
+            for clip in rig
+                .actions
+                .values()
+                .filter_map(|name| library.clips.get(name))
+            {
+                scenes.node(&clip.path, &mut graph, &mut graph_assets);
+            }
+        }
         let left = rig.left;
         let held = throwing.and_then(Throw::visual);
         let signal = match held {
@@ -519,7 +736,12 @@ pub(super) fn sample(
             None => inventory.hand_signal(left),
         };
         let stamp = (inventory.hand_sequence(left), signal);
-        let changed = rig.clock.sequence != Some(stamp);
+        let weapon = inventory.definition(&soldier.weapons);
+        let finishing = rig.clock.finishing_shot(stamp)
+            && inventory.hand_shot_elapsed(left).is_some()
+            && !sprint.sprinting
+            && weapon.is_some_and(|weapon| weapon.mechanics.rechamber.is_none());
+        let changed = !finishing && rig.clock.sequence != Some(stamp);
         let start = if changed { 0. } else { rig.clock.elapsed };
         if changed {
             if signal == WeaponSignal::Fire
@@ -542,34 +764,6 @@ pub(super) fn sample(
             signal == WeaponSignal::Fire && start < 0.14,
             &mut cues,
         );
-        let aiming = held.is_none() && inventory.ads > 0.5;
-        let event = track(
-            &rig,
-            action(signal, aiming, inventory.hand_last_shot(left)),
-            &library,
-        );
-        let timing = if matches!(
-            signal,
-            WeaponSignal::Reload
-                | WeaponSignal::ReloadEmpty
-                | WeaponSignal::ShellInsert
-                | WeaponSignal::ReloadStart
-                | WeaponSignal::ReloadEnd
-        ) {
-            inventory.hand_reload_timing(left).or_else(|| {
-                inventory
-                    .definition(&soldier.weapons)
-                    .and_then(|weapon| inventory.reload_timing(weapon))
-            })
-        } else {
-            None
-        };
-        let seconds = event.zip(timing).map_or(start + dt, |(clip, reload)| {
-            reload_playhead(start, clip.seconds, reload)
-        });
-        rig.clock.elapsed = seconds;
-        let active = event
-            .filter(|t| timing.is_some() || seconds < t.seconds || signal == WeaponSignal::Prime);
         let empty = inventory.active().is_some_and(|g| {
             if left {
                 g.left_magazine == Some(0)
@@ -577,11 +771,51 @@ pub(super) fn sample(
                 g.magazine == 0
             }
         });
+        let pose = if finishing {
+            WeaponSignal::Fire
+        } else {
+            signal
+        };
+        let firing = pose == WeaponSignal::Fire && held.is_none();
+        let (keys, aimed_keys) = action(
+            pose,
+            empty,
+            firing && inventory.hand_last_shot(left),
+            firing && weapon.is_some_and(|w| w.intro_shot(inventory.shots_in_run)),
+        );
+        let event = track(&rig, keys, &library);
+        let timing = weapon.filter(|_| held.is_none()).and_then(|weapon| {
+            inventory.hand_reload_timing(left).or_else(|| {
+                let melee = if signal == WeaponSignal::Melee
+                    && weapon.mechanics.delivery != crate::origins::WeaponDelivery::Melee
+                {
+                    inventory
+                        .melee_definition(&soldier.weapons)
+                        .unwrap_or(weapon)
+                } else {
+                    weapon
+                };
+                inventory.presentation_timing(weapon, melee)
+            })
+        });
+        let seconds = if let Some((clip, timing)) = event.zip(timing) {
+            action_playhead(start, clip.seconds, timing)
+        } else if firing && let Some(age) = inventory.hand_shot_elapsed(left) {
+            age.max(start)
+        } else {
+            start + dt
+        };
+        rig.clock.elapsed = seconds;
+        let active = event
+            .filter(|t| timing.is_some() || seconds < t.seconds || signal == WeaponSignal::Prime);
+        if finishing && active.is_none() {
+            rig.clock.sequence = Some(stamp);
+        }
         let dive = if rig.role != Role::Body
             && held.is_none()
             && (mobility.dive.is_some() || rig.clock.dive.is_some())
             && (mobility.busy() || active.is_none() && inventory.ads == 0.)
-            && let Some(weapon) = inventory.definition(&soldier.weapons)
+            && let Some(weapon) = weapon
         {
             dive_track(
                 &mut rig,
@@ -593,6 +827,27 @@ pub(super) fn sample(
             )
         } else {
             rig.clock.dive = None;
+            None
+        };
+        let ground = if rig.role != Role::Body
+            && held.is_none()
+            && active.is_none()
+            && dive.is_none()
+            && !mobility.busy()
+            && (sprint.sprinting || actor.prone || rig.clock.movement.phase.is_some())
+            && let Some(weapon) = weapon
+        {
+            rig.clock.movement.elapsed += dt;
+            rig.clock.movement.advance_ground(
+                sprint.sprinting,
+                crawl_direction(actor, inventory.ads),
+                false,
+                soldier.sprint_seconds(weapon),
+                weapon.mechanics.crawl_seconds,
+            );
+            ground_track(&rig, empty, &library)
+        } else {
+            rig.clock.movement = default();
             None
         };
         if rig.role == Role::Hands
@@ -615,25 +870,11 @@ pub(super) fn sample(
         } else if let Some((clip, at, looping)) = dive {
             (Some(clip), at, looping)
         } else if let Some(clip) = active {
-            let at = match inventory.action {
-                WeaponAction::Equipping {
-                    duration,
-                    remaining,
-                }
-                | WeaponAction::Unequipping {
-                    target: _,
-                    duration,
-                    remaining,
-                } if duration > 0. => (1. - remaining / duration).clamp(0., 1.) * clip.seconds,
-                _ => seconds,
-            };
-            (Some(clip), at, false)
+            (Some(clip), seconds, false)
+        } else if let Some((clip, at, looping, _)) = ground {
+            (Some(clip), at, looping)
         } else {
-            let keys: &[&str] = if sprint.sprinting {
-                &["sprintLoopAnim", "idleAnim"]
-            } else if actor.prone && !mobility.busy() && actor.velocity.length_squared() > 0.1 {
-                &["crawlForwardAnim", "idleAnim"]
-            } else if empty {
+            let keys: &[&str] = if empty {
                 &["emptyIdleAnim", "idleAnim"]
             } else {
                 &["idleAnim"]
@@ -641,52 +882,114 @@ pub(super) fn sample(
             (track(&rig, keys, &library), time.elapsed_secs(), true)
         };
         let Some(clip) = clip else { continue };
-        if let Some(old) = rig.clock.aim.take() {
-            player.stop(old);
-        }
-        let transition = if dive.is_none() && signal == WeaponSignal::Fire && !looping {
+        let transition = if dive.is_none() && pose == WeaponSignal::Fire && !looping {
             0.015
         } else {
             0.085
         };
+        let body = rig.role == Role::Body;
+        let aimed = (!body
+            && active.is_some()
+            && dive.is_none()
+            && held.is_none()
+            && inventory.ads > 0.
+            && clip.seconds > 0.)
+            .then(|| track(&rig, aimed_keys, &library))
+            .flatten()
+            .filter(|aimed| aimed.path != clip.path);
+        let mut pair = None;
         let sampled = rig.clock.sample_pose(&clip.path, dt, |blend_dt| {
-            scenes.sample_transition(
-                Some(&clip.path),
+            let blend = ClipBlend::crossfade(transition);
+            if body {
+                return scenes.sample_transition(
+                    Some(&clip.path),
+                    sample_at,
+                    looping,
+                    blend,
+                    1.,
+                    blend_dt,
+                    &mut player,
+                    &mut graph,
+                    &mut graph_assets,
+                );
+            }
+            if !scenes.ready {
+                return false;
+            }
+            let Some((main, duration)) = scenes.node(&clip.path, &mut graph, &mut graph_assets)
+            else {
+                return false;
+            };
+            // Resolve both clips before changing any player weights. Keep
+            // the last complete pose while either half is still loading.
+            if let Some(aimed) = aimed {
+                let Some((node, length)) = scenes.node(&aimed.path, &mut graph, &mut graph_assets)
+                else {
+                    return false;
+                };
+                pair = Some((main, node, (sample_at / clip.seconds).min(1.) * length));
+            }
+            scenes.blend_preloaded(
+                main,
+                duration,
                 sample_at,
                 looping,
-                ClipBlend::crossfade(transition),
-                1.,
+                blend,
+                ground.map_or(1., |(_, _, _, rate)| rate),
                 blend_dt,
                 &mut player,
-                &mut graph,
-                &mut graph_assets,
-            )
+            );
+            true
         });
-        if sampled
-            && looping
-            && let Some(mut grip) = grip
-            && track(&rig, &["idleAnim"], &library).is_some_and(|idle| idle.path == clip.path)
-            && let Some((node, _)) = scenes.node(&clip.path, &mut graph, &mut graph_assets)
-        {
-            grip.idle = Some(node);
+        if !sampled {
+            continue;
         }
-        if sampled
-            && rig.role == Role::Hands
-            && !left
-            && held.is_none()
-            && dive.is_none()
-            && let Some(aim) = track(&rig, &["adsUpAnim"], &library)
-            && let Some((node, duration)) = scenes.node(&aim.path, &mut graph, &mut graph_assets)
+        if ground.is_some()
+            && matches!(
+                rig.clock.movement.phase,
+                Some(
+                    crate::origins::content::WeaponAnimation::SprintLoop
+                        | crate::origins::content::WeaponAnimation::SprintLeave
+                )
+            )
         {
-            player
-                .play(node)
-                .set_weight(1.)
-                .set_seek_time(inventory.ads * duration)
-                .pause();
-            rig.clock.aim = Some(node);
+            scenes.sample_sprint_seam(&mut player, &graph, &graph_assets);
         }
-        if sampled
-            && matches!(rig.role, Role::Body | Role::Hands)
+        for old in std::mem::take(&mut rig.clock.aim).into_iter().flatten() {
+            player.stop(old);
+        }
+        scenes.stop_pair(&mut player);
+        if let Some(mut grip) = grip {
+            // Keep the grip correction only for the actual idle layer.
+            grip.idle =
+                track(&rig, &["idleAnim"], &library).and_then(|idle| scenes.layer_node(&idle.path));
+        }
+        if let Some((main, node, at)) = pair {
+            scenes.pair_action(&mut player, main, node, inventory.ads, at);
+        }
+        if rig.role == Role::Hands && !left && held.is_none() && dive.is_none() {
+            let samples =
+                rig.clock
+                    .aim_blend
+                    .sample(inventory.native_ads_requested(), inventory.ads, dt);
+            for (index, key) in ["adsUpAnim", "adsDownAnim"].into_iter().enumerate() {
+                let Some(aim) = track(&rig, &[key], &library) else {
+                    continue;
+                };
+                let Some((node, duration)) = scenes.node(&aim.path, &mut graph, &mut graph_assets)
+                else {
+                    continue;
+                };
+                let (weight, fraction) = samples[index];
+                player
+                    .play(node)
+                    .set_weight(weight)
+                    .set_seek_time(fraction * duration)
+                    .pause();
+                rig.clock.aim[index] = Some(node);
+            }
+        }
+        if matches!(rig.role, Role::Body | Role::Hands)
             && let Some(mut visible) = visible
         {
             visible.set_if_neq(Visibility::Inherited);

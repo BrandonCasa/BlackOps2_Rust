@@ -25,7 +25,7 @@ use bevy::{
 use std::collections::{BTreeMap, HashSet};
 
 mod transition;
-pub(crate) use transition::{ClipBlend, GoalWeight};
+pub(crate) use transition::{AimBlend, ClipBlend, GoalWeight};
 
 struct SceneLayer {
     node: BlendNodeIndex,
@@ -34,16 +34,94 @@ struct SceneLayer {
     looping: bool,
     rate: f32,
     goal: GoalWeight,
+    sprint_seam: Option<bool>,
+}
+
+// The 30 Hz sprint tracks normally move the socket at most 4.54 inches
+// per frame. The ballistic knife and some pistols close the stride in a
+// single 5–17 inch step, or start sprint-out with it.
+const SPRINT_FRAME: f32 = 1. / 30.;
+
+fn sprint_seam(clip: &AnimationClip, looping: bool) -> bool {
+    let socket = AnimationTargetId::from_iter(["tag_view", "tag_ads", "tag_torso", "tag_weapon"]);
+    let endpoint = if looping { clip.duration() } else { 0. };
+    let inner = if looping {
+        endpoint - SPRINT_FRAME
+    } else {
+        SPRINT_FRAME
+    };
+    let position = |t| clip.sample_clamped(animated_field!(Transform::translation), socket, t);
+    position(endpoint)
+        .zip(position(inner))
+        .is_some_and(|(a, b)| a.distance_squared(b) > 5. * 5.)
 }
 
 impl SceneLayer {
     fn seek(&self, seconds: f32) -> f32 {
-        if self.looping && self.duration > 0. {
+        let at = if self.looping && self.duration > 0. {
             seconds.rem_euclid(self.duration)
         } else {
             seconds.min(self.duration)
+        };
+        if self.sprint_seam != Some(true) {
+            return at;
+        }
+        // Give the one-frame step the usual movement blend interval while
+        // retaining the complete pose sequence and the original stride time.
+        let span = (0.085 * self.rate).min(self.duration * 0.5);
+        let (split, key) = if self.looping {
+            (self.duration - span, self.duration - SPRINT_FRAME)
+        } else {
+            (span, SPRINT_FRAME)
+        };
+        if at < split {
+            at / split * key
+        } else {
+            key + (at - split) / (self.duration - split) * (self.duration - key)
         }
     }
+}
+
+#[cfg(all(test, not(feature = "renzora")))]
+#[test]
+fn knife_wrap_keeps_the_stride_time_and_continuous_sprints_keep_their_keys() {
+    use bevy::animation::animation_curves::{AnimatableCurve, AnimatableKeyframeCurve};
+    let curve = |last: f32| {
+        let mut clip = AnimationClip::default();
+        clip.add_curve_to_target(
+            AnimationTargetId::from_iter(["tag_view", "tag_ads", "tag_torso", "tag_weapon"]),
+            AnimatableCurve::new(
+                animated_field!(Transform::translation),
+                AnimatableKeyframeCurve::new([
+                    (0., Vec3::X * 8.67),
+                    (29. / 30., Vec3::X * last),
+                    (1., Vec3::X * 8.67),
+                ])
+                .unwrap(),
+            ),
+        );
+        clip
+    };
+    let mut layer = SceneLayer {
+        node: BlendNodeIndex::new(1),
+        duration: 1.,
+        seconds: 0.,
+        looping: true,
+        rate: 1. / 0.6,
+        goal: default(),
+        sprint_seam: Some(sprint_seam(&curve(23.46), true)),
+    };
+    assert_eq!(layer.seek(0.), 0.);
+    assert_eq!(layer.seek(0.6 * layer.rate), 0.);
+    assert!((layer.seek((0.6 - 0.085) * layer.rate) - 29. / 30.).abs() < 1e-5);
+    assert!((layer.seek((0.6 - 0.0425) * layer.rate) - 29.5 / 30.).abs() < 1e-5);
+    layer.sprint_seam = Some(sprint_seam(&curve(13.21), true));
+    assert_eq!(layer.seek(0.98), 0.98);
+    layer.sprint_seam = Some(true);
+    layer.looping = false;
+    layer.duration = 1. / 3.;
+    assert!((layer.seek(0.085 * layer.rate) - SPRINT_FRAME).abs() < 1e-5);
+    assert_eq!(layer.seek(layer.duration), layer.duration);
 }
 
 #[derive(Component, Default)]
@@ -53,6 +131,7 @@ pub(crate) struct SceneClips {
     main: Option<BlendNodeIndex>,
     rest_node: Option<BlendNodeIndex>,
     layers: Vec<SceneLayer>,
+    action_pair: Option<[(BlendNodeIndex, f32); 2]>,
     pub ready: bool,
 }
 
@@ -63,11 +142,14 @@ pub(crate) struct ClipAssets<'w> {
     pub graphs: ResMut<'w, Assets<BlendGraph>>,
 }
 impl ClipAssets<'_> {
-    pub fn duration(&self, node: BlendNodeIndex, graph: &BlendGraphHandle) -> Option<f32> {
+    fn clip(&self, node: BlendNodeIndex, graph: &BlendGraphHandle) -> Option<&AnimationClip> {
         let BlendNodeType::Clip(clip) = &self.graphs.get(&graph.0)?[node].node_type else {
             return None;
         };
-        Some(self.clips.get(clip)?.duration())
+        self.clips.get(clip)
+    }
+    pub fn duration(&self, node: BlendNodeIndex, graph: &BlendGraphHandle) -> Option<f32> {
+        Some(self.clip(node, graph)?.duration())
     }
 }
 
@@ -90,6 +172,43 @@ pub(crate) fn clip_binding<'a>(
 }
 
 impl SceneClips {
+    pub(crate) fn sample_sprint_seam(
+        &mut self,
+        player: &mut AnimationPlayer,
+        graph: &BlendGraphHandle,
+        assets: &ClipAssets,
+    ) {
+        let Some(layer) = self
+            .layers
+            .iter_mut()
+            .find(|layer| Some(layer.node) == self.main)
+        else {
+            return;
+        };
+        if layer.sprint_seam.is_some() || layer.duration <= 2. * SPRINT_FRAME || layer.rate <= 0. {
+            return;
+        }
+        let Some(clip) = assets.clip(layer.node, graph) else {
+            return;
+        };
+        let discontinuous = sprint_seam(clip, layer.looping);
+        layer.sprint_seam = Some(discontinuous);
+        if discontinuous {
+            player
+                .play(layer.node)
+                .set_seek_time(layer.seek(layer.seconds));
+        }
+    }
+
+    /// A graph index can be recycled as soon as a layer finishes fading.
+    pub(crate) fn layer_node(&self, path: &str) -> Option<BlendNodeIndex> {
+        let node = *self.nodes.get(path)?;
+        self.layers
+            .iter()
+            .any(|layer| layer.node == node)
+            .then_some(node)
+    }
+
     #[cfg(feature = "dev-tools")]
     pub(crate) fn playing<'a>(
         &'a self,
@@ -223,6 +342,25 @@ impl SceneClips {
         if !self.ready {
             return false;
         }
+        if self.blend_preloaded(node, duration, seconds, looping, blend, rate, dt, player) {
+            self.retire_unused(graph, assets);
+        }
+        true
+    }
+
+    /// Blend nodes without evicting the other clips pinned by a viewmodel.
+    /// Dynamic scenes can release unused nodes when the active set changed.
+    pub(crate) fn blend_preloaded(
+        &mut self,
+        node: BlendNodeIndex,
+        duration: f32,
+        seconds: f32,
+        looping: bool,
+        blend: ClipBlend,
+        rate: f32,
+        dt: f32,
+        player: &mut AnimationPlayer,
+    ) -> bool {
         let changed = self.main != Some(node) || player.animation(node).is_none();
         if changed {
             let initial = self.layers.is_empty() || player.playing_animations().next().is_none();
@@ -245,6 +383,7 @@ impl SceneClips {
                     looping,
                     rate,
                     goal,
+                    sprint_seam: None,
                 });
             }
             self.main = Some(node);
@@ -271,15 +410,137 @@ impl SceneClips {
                 .pause();
             true
         });
-        if changed || retired {
-            self.retire_unused(graph, assets);
-        }
-        true
+        changed || retired
     }
+
+    pub(crate) fn stop_layers(&mut self, player: &mut AnimationPlayer) {
+        self.stop_pair(player);
+        self.main = None;
+        for layer in self.layers.drain(..) {
+            player.stop(layer.node);
+        }
+    }
+}
+
+#[test]
+fn sprint_crossfade_advances_the_old_pose_without_releasing_prefetched_tracks() {
+    let mut scene = SceneClips::bound();
+    let mut player = AnimationPlayer::default();
+    let [enter, cycle, sights] = [1, 2, 3].map(BlendNodeIndex::new);
+    scene.nodes.insert("sights".into(), sights);
+    let blend = ClipBlend::crossfade(0.1);
+    scene.blend_preloaded(enter, 0.5, 0.45, false, blend, 2., 0.05, &mut player);
+    player.play(sights);
+    scene.blend_preloaded(cycle, 1., 0.08, true, blend, 1., 0.05, &mut player);
+    let outgoing = player.animation(enter).unwrap();
+    assert_eq!(outgoing.seek_time(), 0.5);
+    assert_eq!(outgoing.weight(), 0.5);
+    assert_eq!(player.animation(cycle).unwrap().seek_time(), 0.08);
+    scene.stop_layers(&mut player);
+    assert!(player.animation(enter).is_none() && player.animation(cycle).is_none());
+    assert!(player.animation(sights).is_some());
+    assert_eq!(scene.nodes["sights"], sights);
 }
 
 #[derive(Component)]
 pub(crate) struct RestPose(pub(crate) Transform);
+
+impl SceneClips {
+    /// A hip/ADS action pair shares one timeline and one incoming blend weight.
+    pub(crate) fn pair_action(
+        &mut self,
+        player: &mut AnimationPlayer,
+        main: BlendNodeIndex,
+        aimed: BlendNodeIndex,
+        ads: f32,
+        seek: f32,
+    ) {
+        let base = player.play(main);
+        let weight = base.weight();
+        let hip = weight * (1. - ads);
+        let aiming = weight * ads;
+        base.set_weight(hip);
+        player
+            .play(aimed)
+            .set_weight(aiming)
+            .set_seek_time(seek)
+            .pause();
+        self.action_pair = Some([(main, hip), (aimed, aiming)]);
+    }
+
+    pub(crate) fn stop_pair(&mut self, player: &mut AnimationPlayer) {
+        if let Some([_, (aimed, _)]) = self.action_pair.take() {
+            player.stop(aimed);
+        }
+    }
+
+    fn blending(&self) -> bool {
+        self.layers.len() > 1
+            || self
+                .action_pair
+                .is_some_and(|[(_, hip), (_, ads)]| hip > 0. && ads > 0.)
+    }
+
+    // A paired shot replaces its base layer in MP. Solo plays it directly.
+    // Include each half once: the AN-94's ADS intro, for instance, leaves
+    // tag_weapon rotation at rest while the hip intro keys that channel.
+    fn contributors(&self) -> impl Iterator<Item = (BlendNodeIndex, f32)> {
+        self.layers
+            .iter()
+            .filter(|layer| {
+                self.action_pair
+                    .is_none_or(|[(hip, _), _]| hip != layer.node)
+            })
+            .map(|layer| (layer.node, layer.goal.weight))
+            .chain(self.action_pair.into_iter().flatten())
+    }
+}
+
+#[test]
+fn aiming_keeps_the_incoming_fire_weight_during_a_crossfade() {
+    let mut player = AnimationPlayer::default();
+    let mut scene = SceneClips::bound();
+    let [hip, ads] = [1, 2].map(BlendNodeIndex::new);
+    for position in [0., 0.25, 0.5, 0.75, 1.] {
+        player.play(hip).set_weight(0.5);
+        scene.pair_action(&mut player, hip, ads, position, 0.0625);
+        let aimed = player.animation(ads).unwrap();
+        assert_eq!(aimed.weight(), 0.5 * position);
+        assert_eq!(
+            player.animation(hip).unwrap().weight() + aimed.weight(),
+            0.5
+        );
+        assert_eq!(aimed.seek_time(), 0.0625);
+        assert_eq!(scene.blending(), position > 0. && position < 1.);
+    }
+    scene.stop_pair(&mut player);
+    assert!(player.animation(ads).is_none());
+    assert!(!scene.blending());
+}
+
+#[test]
+fn an94_intro_rotation_blends_to_rest_without_counting_the_hip_layer_twice() {
+    let mut scene = SceneClips::bound();
+    let mut player = AnimationPlayer::default();
+    let [hip, ads] = [1, 2].map(BlendNodeIndex::new);
+    scene.blend_preloaded(hip, 0.2, 0.033, false, ClipBlend::CUT, 1., 0., &mut player);
+    scene.pair_action(&mut player, hip, ads, 0.75, 0.033);
+    let mut total = 0.;
+    let mut keyed = 0.;
+    for (node, weight) in scene.contributors() {
+        total += weight;
+        if node == hip {
+            keyed += weight;
+        }
+    }
+    assert_eq!((total, keyed), (1., 0.25));
+    let mut pose = Transform::from_rotation(Quat::from_rotation_y(0.05));
+    blend_rest_channels(&mut pose, &Transform::IDENTITY, [total, keyed, 0.], total);
+    assert!(
+        pose.rotation
+            .abs_diff_eq(Quat::from_rotation_y(0.0125), 1e-5)
+    );
+}
 
 #[derive(SystemParam)]
 pub(crate) struct SceneJoints<'w, 's> {
@@ -418,7 +679,7 @@ fn blend_scene_rest(
         Changed<Transform>,
     >,
 ) {
-    if !owners.iter().any(|(owner, _)| owner.layers.len() > 1) {
+    if !owners.iter().any(|(owner, _)| owner.blending()) {
         return;
     }
     let translation = animated_field!(Transform::translation);
@@ -433,14 +694,15 @@ fn blend_scene_rest(
         let Ok((owner, graph)) = owners.get(animated.0) else {
             continue;
         };
-        if owner.layers.len() < 2 {
+        if !owner.blending() {
             continue;
         }
         let graph = graphs.get(&graph.0).expect("Sampled scene graph");
-        let total: f32 = owner.layers.iter().map(|layer| layer.goal.weight).sum();
+        let mut total = 0.;
         let mut weights = [0.; 3];
-        for layer in &owner.layers {
-            let BlendNodeType::Clip(clip) = &graph[layer.node].node_type else {
+        for (node, weight) in owner.contributors() {
+            total += weight;
+            let BlendNodeType::Clip(clip) = &graph[node].node_type else {
                 continue;
             };
             let Some(curves) = clips
@@ -453,23 +715,38 @@ fn blend_scene_rest(
             for curve in curves {
                 let id = curve.0.evaluator_id();
                 if let Some(index) = properties.iter().position(|property| *property == id) {
-                    contribution[index] = layer.goal.weight;
+                    contribution[index] = weight;
                 }
             }
             for (weight, value) in weights.iter_mut().zip(contribution) {
                 *weight += value;
             }
         }
-        if total > 0. {
-            pose.translation = rest
-                .0
-                .translation
-                .lerp(pose.translation, (weights[0] / total).min(1.));
-            pose.rotation = rest
-                .0
-                .rotation
-                .slerp(pose.rotation, (weights[1] / total).min(1.));
-            pose.scale = rest.0.scale.lerp(pose.scale, (weights[2] / total).min(1.));
-        }
+        blend_rest_channels(&mut pose, &rest.0, weights, total);
     }
+}
+
+// Independent tracks such as ADS on tag_torso have no base keys.
+// restore_rest_pose already handled any truly unanimated channels.
+fn blend_rest_channels(pose: &mut Transform, rest: &Transform, weights: [f32; 3], total: f32) {
+    if weights[0] > 0. && weights[0] < total {
+        pose.translation = rest.translation.lerp(pose.translation, weights[0] / total);
+    }
+    if weights[1] > 0. && weights[1] < total {
+        pose.rotation = rest.rotation.slerp(pose.rotation, weights[1] / total);
+    }
+    if weights[2] > 0. && weights[2] < total {
+        pose.scale = rest.scale.lerp(pose.scale, weights[2] / total);
+    }
+}
+
+#[test]
+fn crossfading_actions_preserve_the_independent_sight_pose() {
+    let sight = Transform::from_xyz(1., 0., 0.).with_rotation(Quat::from_rotation_y(0.1));
+    let mut pose = sight;
+    blend_rest_channels(&mut pose, &Transform::IDENTITY, [0.; 3], 1.);
+    assert_eq!(pose, sight);
+    blend_rest_channels(&mut pose, &Transform::IDENTITY, [0.25, 0., 1.], 1.);
+    assert_eq!(pose.translation, Vec3::X * 0.25);
+    assert_eq!(pose.rotation, sight.rotation);
 }

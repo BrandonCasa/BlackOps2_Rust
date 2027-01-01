@@ -242,7 +242,7 @@ pub(crate) fn look(
     >,
     state: Res<State<GameState>>,
 ) {
-    let delta = std::mem::take(&mut input.look);
+    let delta = input.take_look();
     if **state != GameState::Playing || !transition.is_empty() {
         return;
     }

@@ -14,28 +14,91 @@ use bevy::prelude::*;
 #[derive(Component, Default)]
 pub(crate) struct WeaponLocomotion {
     weapon: Option<WeaponId>,
-    pub(crate) phase: Option<WeaponAnimation>,
-    pub(crate) elapsed: f32,
-    duration: f32,
+    motion: MovementClock,
     diving: bool,
     landed: bool,
     queued_fire: [bool; 2],
-    sprinting: bool,
 }
 
-impl WeaponLocomotion {
+/// The same weapon timings drive solo, co-op and multiplayer, even when
+/// the source animation is much longer than the configured action.
+#[derive(Default)]
+pub(crate) struct MovementClock {
+    pub(crate) phase: Option<WeaponAnimation>,
+    pub(crate) elapsed: f32,
+    pub(crate) duration: f32,
+}
+
+impl MovementClock {
     fn start(&mut self, phase: WeaponAnimation, duration: f32) {
         self.phase = Some(phase);
         self.elapsed = 0.;
         self.duration = duration;
     }
 
+    fn finished(&self) -> bool {
+        // Summing 60 Hz ticks can put a 200 ms transition just short of its end.
+        self.elapsed + 1e-6 >= self.duration
+    }
+
+    fn cycle(&mut self, phase: WeaponAnimation, duration: f32) {
+        self.elapsed = (self.elapsed - self.duration).max(0.);
+        self.phase = Some(phase);
+        self.duration = duration;
+    }
+
+    pub(crate) fn advance_ground(
+        &mut self,
+        sprinting: bool,
+        crawl: Vec2,
+        firing: bool,
+        sprint_seconds: [f32; 3],
+        crawl_seconds: [f32; 7],
+    ) {
+        use WeaponAnimation::*;
+        if sprinting {
+            if !matches!(self.phase, Some(SprintEnter | SprintLoop)) {
+                self.start(SprintEnter, sprint_seconds[0]);
+            }
+            if self.phase == Some(SprintEnter) && self.finished() {
+                self.cycle(SprintLoop, sprint_seconds[1]);
+            }
+            return;
+        }
+        if matches!(self.phase, Some(SprintEnter | SprintLoop)) {
+            self.start(SprintLeave, sprint_seconds[2]);
+        }
+        if matches!(self.phase, Some(SprintLeave | ProneLeave)) {
+            if !self.finished() {
+                return;
+            }
+            self.phase = None;
+        }
+        if crawl != Vec2::ZERO {
+            let (phase, index) = direction(crawl);
+            if self.phase.is_none() {
+                self.start(ProneEnter, crawl_seconds[0]);
+            }
+            if self.phase == Some(ProneEnter) {
+                if self.finished() {
+                    self.cycle(phase, crawl_seconds[index]);
+                }
+            } else if self.phase != Some(phase) {
+                self.start(phase, crawl_seconds[index]);
+            }
+        } else if self.phase.is_some() {
+            self.start(ProneLeave, crawl_seconds[if firing { 6 } else { 5 }]);
+        }
+    }
+}
+
+impl WeaponLocomotion {
     pub(crate) fn sample(
         &self,
         weapon: &WeaponDefinition,
         empty: bool,
     ) -> Option<(WeaponAnimation, f32, f32, bool)> {
-        let phase = self.phase?;
+        let phase = self.motion.phase?;
         let action = if empty {
             match phase {
                 WeaponAnimation::ProneEnter => WeaponAnimation::ProneEnterEmpty,
@@ -71,8 +134,7 @@ impl WeaponLocomotion {
                 | WeaponAnimation::DiveLoop
                 | WeaponAnimation::SprintLoop
         );
-        let duration = self.duration;
-        Some((action, self.elapsed, duration, looping))
+        Some((action, self.motion.elapsed, self.motion.duration, looping))
     }
 }
 
@@ -230,28 +292,28 @@ fn update(
             ..default()
         };
     }
-    state.elapsed += time.delta_secs();
+    let state = &mut *state;
+    let motion = &mut state.motion;
+    motion.elapsed += time.delta_secs();
     let diving = mobility.dive.is_some();
     let landed = mobility.dive.is_some_and(|d| d.slide_remaining.is_some());
     if diving && !state.diving {
-        state.start(WeaponAnimation::DiveEnter, weapon.mechanics.dive_seconds[0]);
+        motion.start(WeaponAnimation::DiveEnter, weapon.mechanics.dive_seconds[0]);
     }
     if landed && !state.landed {
-        state.start(WeaponAnimation::DiveLeave, weapon.mechanics.dive_seconds[2]);
-    } else if state.phase == Some(WeaponAnimation::DiveEnter) && state.elapsed >= state.duration {
-        let elapsed = state.elapsed - state.duration;
-        state.start(WeaponAnimation::DiveLoop, weapon.mechanics.dive_seconds[1]);
-        state.elapsed = elapsed;
-    } else if state.phase == Some(WeaponAnimation::DiveLoop) && !diving {
-        state.start(WeaponAnimation::DiveLeave, weapon.mechanics.dive_seconds[2]);
+        motion.start(WeaponAnimation::DiveLeave, weapon.mechanics.dive_seconds[2]);
+    } else if motion.phase == Some(WeaponAnimation::DiveEnter) && motion.finished() {
+        motion.cycle(WeaponAnimation::DiveLoop, weapon.mechanics.dive_seconds[1]);
+    } else if motion.phase == Some(WeaponAnimation::DiveLoop) && !diving {
+        motion.start(WeaponAnimation::DiveLeave, weapon.mechanics.dive_seconds[2]);
     }
     state.diving = diving;
     state.landed = landed;
-    if state.phase == Some(WeaponAnimation::DiveLeave) && state.elapsed >= state.duration {
-        state.phase = None;
+    if motion.phase == Some(WeaponAnimation::DiveLeave) && motion.finished() {
+        motion.phase = None;
     }
     if matches!(
-        state.phase,
+        motion.phase,
         Some(WeaponAnimation::DiveEnter | WeaponAnimation::DiveLoop | WeaponAnimation::DiveLeave)
     ) {
         actions.fire = false;
@@ -262,57 +324,7 @@ fn update(
         return;
     }
     if mobility.busy() {
-        state.phase = None;
-        return;
-    }
-    if sprint.sprinting != state.sprinting {
-        state.sprinting = sprint.sprinting;
-        if sprint.sprinting {
-            state.start(
-                WeaponAnimation::SprintEnter,
-                weapon.mechanics.sprint_seconds[0],
-            );
-        } else if matches!(
-            state.phase,
-            Some(WeaponAnimation::SprintEnter | WeaponAnimation::SprintLoop)
-        ) {
-            state.start(
-                WeaponAnimation::SprintLeave,
-                weapon.mechanics.sprint_seconds[2],
-            );
-        }
-    }
-    if state.phase == Some(WeaponAnimation::SprintEnter) && state.elapsed >= state.duration {
-        let elapsed = state.elapsed - state.duration;
-        state.start(
-            WeaponAnimation::SprintLoop,
-            weapon.mechanics.sprint_seconds[1],
-        );
-        state.elapsed = elapsed;
-    }
-    if state.phase == Some(WeaponAnimation::SprintLeave) {
-        state.queued_fire[0] |= actions.fire;
-        state.queued_fire[1] |= actions.secondary_fire;
-        if state.elapsed >= state.duration {
-            actions.fire |= state.queued_fire[0] && input.fire_held;
-            actions.secondary_fire |= state.queued_fire[1] && actions.secondary_fire_held;
-            state.phase = None;
-            state.queued_fire = [false; 2];
-        } else {
-            actions.fire = false;
-            actions.fire_held = false;
-            actions.secondary_fire = false;
-            actions.secondary_fire_held = false;
-        }
-    }
-    if matches!(
-        state.phase,
-        Some(
-            WeaponAnimation::SprintEnter
-                | WeaponAnimation::SprintLoop
-                | WeaponAnimation::SprintLeave
-        )
-    ) {
+        motion.phase = None;
         return;
     }
     let firing = (actions.fire
@@ -322,52 +334,40 @@ fn update(
         && inventory
             .active()
             .is_some_and(|w| w.magazine > 0 || w.left_magazine.is_some_and(|n| n > 0));
-    let crawling = player.prone && input.movement != Vec2::ZERO && !actions.ads && !firing;
-    if state.phase == Some(WeaponAnimation::ProneLeave) {
-        state.queued_fire[0] |= actions.fire;
-        state.queued_fire[1] |= actions.secondary_fire;
-        if state.elapsed < state.duration {
-            actions.fire = false;
-            actions.fire_held = false;
-            actions.secondary_fire = false;
-            actions.secondary_fire_held = false;
-            actions.ads = false;
+    let crawl = if player.prone && !actions.ads && !firing {
+        input.movement
+    } else {
+        Vec2::ZERO
+    };
+    motion.advance_ground(
+        sprint.sprinting,
+        crawl,
+        firing,
+        weapon.mechanics.sprint_seconds,
+        weapon.mechanics.crawl_seconds,
+    );
+    match motion.phase {
+        Some(WeaponAnimation::SprintEnter | WeaponAnimation::SprintLoop) => {
+            state.queued_fire = [false; 2];
             return;
         }
-        actions.fire |= state.queued_fire[0] && input.fire_held;
-        actions.secondary_fire |= state.queued_fire[1] && actions.secondary_fire_held;
-        state.phase = None;
-        state.queued_fire = [false; 2];
-    }
-    if crawling {
-        let (phase, index) = direction(input.movement);
-        if state.phase.is_none() {
-            state.start(
-                WeaponAnimation::ProneEnter,
-                weapon.mechanics.crawl_seconds[0],
-            );
+        None => {
+            actions.fire |= state.queued_fire[0] && input.fire_held;
+            actions.secondary_fire |= state.queued_fire[1] && actions.secondary_fire_held;
+            state.queued_fire = [false; 2];
+            return;
         }
-        if state.phase == Some(WeaponAnimation::ProneEnter) {
-            if state.elapsed >= state.duration {
-                let elapsed = state.elapsed - state.duration;
-                state.start(phase, weapon.mechanics.crawl_seconds[index]);
-                state.elapsed = elapsed;
-            }
-        } else if state.phase != Some(phase) {
-            state.start(phase, weapon.mechanics.crawl_seconds[index]);
+        Some(WeaponAnimation::SprintLeave | WeaponAnimation::ProneLeave) => {
+            state.queued_fire[0] |= actions.fire;
+            state.queued_fire[1] |= actions.secondary_fire;
         }
-    } else if state.phase.is_some() {
-        state.queued_fire = [actions.fire, actions.secondary_fire];
-        state.start(
-            WeaponAnimation::ProneLeave,
-            weapon.mechanics.crawl_seconds[if firing { 6 } else { 5 }],
-        );
+        _ => {}
     }
-    if state.phase.is_some() {
-        actions.fire = false;
-        actions.fire_held = false;
-        actions.secondary_fire = false;
-        actions.secondary_fire_held = false;
+    actions.fire = false;
+    actions.fire_held = false;
+    actions.secondary_fire = false;
+    actions.secondary_fire_held = false;
+    if motion.phase != Some(WeaponAnimation::SprintLeave) {
         actions.ads = false;
     }
 }

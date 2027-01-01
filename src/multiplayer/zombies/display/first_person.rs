@@ -33,7 +33,17 @@ fn sync_owner(
     client: Option<Res<Client>>,
     mut session: ResMut<Session>,
     mut actions: ResMut<TickActions>,
-    players: Query<(&Survivor, &Input, &Transform, &Vitality), Without<ViewOwner>>,
+    players: Query<
+        (
+            &Survivor,
+            &Input,
+            &Transform,
+            &Vitality,
+            &SprintState,
+            &Mobility,
+        ),
+        Without<ViewOwner>,
+    >,
     mut owner: Query<
         (
             &mut Player,
@@ -41,18 +51,21 @@ fn sync_owner(
             &mut Transform,
             &mut Vitality,
             &mut SprintState,
+            &mut Mobility,
         ),
         With<ViewOwner>,
     >,
 ) {
     let local = local_slot(client.as_deref());
-    let Some((s, input, pose, life)) = players.iter().find(|(s, ..)| Some(s.id) == local) else {
+    let Some((s, input, pose, life, running, movement)) =
+        players.iter().find(|(s, ..)| Some(s.id) == local)
+    else {
         return;
     };
     session.character = s.id as usize;
     let control = input.0;
     actions.suspended = life.state() != LifeState::Standing;
-    actions.sprint = control.sprint;
+    actions.sprint = running.sprinting;
     actions.fire = control.fire;
     actions.fire_held = control.fire;
     actions.ads = control.ads;
@@ -68,12 +81,15 @@ fn sync_owner(
         prone: s.player.prone,
         eye_height: s.player.eye_height,
     };
-    if let Ok((mut view, mut inventory, mut position, mut health, mut sprint)) = owner.single_mut()
+    if let Ok((mut view, mut inventory, mut position, mut health, mut sprint, mut mobility)) =
+        owner.single_mut()
     {
         *view = player;
         *position = *pose;
         *health = *life;
-        sprint.sprinting = control.sprint && view.velocity.xz().length_squared() > 1.;
+        // Holding sprint after exhaustion, or during a dive, is not a running pose.
+        sprint.sprinting = running.sprinting;
+        mobility.dive = movement.dive;
         let authoritative = &s.inventory;
         if inventory.sequence != authoritative.sequence
             || inventory
@@ -92,6 +108,8 @@ fn sync_owner(
             .content
             .weapon_named("weapon.frag_grenade_zm")
             .expect("validated starting grenade");
+        let mut sprint = SprintState::new(game.tuning.sprint_seconds);
+        sprint.sprinting = running.sprinting;
         commands.spawn((
             ViewOwner,
             player,
@@ -105,8 +123,11 @@ fn sync_owner(
                     .as_ref()
                     .expect("validated starting grenade"),
             ),
-            SprintState::new(game.tuning.sprint_seconds),
-            Mobility::default(),
+            sprint,
+            Mobility {
+                dive: movement.dive,
+                ..default()
+            },
             Visibility::Inherited,
         ));
     }

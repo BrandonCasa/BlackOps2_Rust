@@ -301,6 +301,37 @@ fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
 }
 
 #[test]
+fn survival_alternate_switches_the_scope_once_per_press_and_replicates_the_blend() {
+    let game = crate::test_support::armed_game();
+    let rifle = crate::test_support::weapon("weapon.dsr50_upgraded_zm");
+    let mut world = World::new();
+    world.init_resource::<ColliderTrees>();
+    let mut clock = Time::<Fixed>::default();
+    clock.advance_by(std::time::Duration::from_secs_f32(0.0625));
+    world.insert_resource(clock);
+    world.init_resource::<Survival>();
+    let mut player = world.spawn(Survivor::spawn(0, "Guest".into(), &game));
+    let mut gun = WeaponInventory::default();
+    gun.grant(rifle).unwrap();
+    gun.set_attachment(&rifle.id, Some("vzoom".into()));
+    gun.ads = 1.;
+    let mut guest = gun.clone();
+    player.get_mut::<Survivor>().unwrap().inventory = gun;
+    player.get_mut::<Input>().unwrap().0.ads = true;
+    player.get_mut::<Input>().unwrap().0.alternate = true;
+    let id = player.id();
+    world.insert_resource(game);
+    for angle in [25., 15., 15.] {
+        world.run_system_once(survivors::shoot).unwrap();
+        let inventory = &world.get::<Survivor>(id).unwrap().inventory;
+        guest.apply_playback(inventory.playback());
+        let fov = guest.ads_fov(55., rifle);
+        assert_eq!(fov, inventory.ads_fov(55., rifle));
+        assert!(((fov * 0.5).tan().atan2(0.75).to_degrees() * 2. - angle).abs() < 1e-4);
+    }
+}
+
+#[test]
 fn survival_aim_button_fires_the_left_pistol_without_spending_right_ammo() {
     use crate::weapons::WeaponSignal;
 

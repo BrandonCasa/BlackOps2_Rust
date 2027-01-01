@@ -83,7 +83,6 @@ pub(crate) struct Rig {
     part_root: Option<Box<str>>,
     playback: Option<WeaponAnimation>,
     main_node: Option<BlendNodeIndex>,
-    ads_action_node: Option<BlendNodeIndex>,
     selected_clip: Option<ContentId>,
     source_index: Option<usize>,
     audio_clip: Option<ContentId>,
@@ -91,8 +90,7 @@ pub(crate) struct Rig {
     audio_scale: f32,
     source_sample: Option<f32>,
     selection_sequence: u64,
-    ads_weights: [crate::animation::GoalWeight; 2],
-    ads_requested: Option<bool>,
+    aim_blend: crate::animation::AimBlend,
     ads_nodes: [Option<BlendNodeIndex>; 2],
 }
 fn owns_action_audio(arms: bool, left: bool, action: WeaponAnimation) -> bool {
@@ -351,7 +349,6 @@ fn spawn_viewmodels(
                             part_root: None,
                             playback: None,
                             main_node: None,
-                            ads_action_node: None,
                             selected_clip: None,
                             source_index: None,
                             audio_clip: None,
@@ -359,8 +356,7 @@ fn spawn_viewmodels(
                             audio_scale: 1.,
                             source_sample: None,
                             selection_sequence: 0,
-                            ads_weights: default(),
-                            ads_requested: None,
+                            aim_blend: default(),
                             ads_nodes: [None; 2],
                         },
                         Transform::default(),
@@ -1254,6 +1250,7 @@ fn animate(
             .map(|s| &s.weapon)
             .or_else(|| inventory.active().map(|w| &w.definition));
         if visible != Some(&rig.weapon) {
+            loaded.stop_layers(&mut player);
             player.pause_all();
             rig.sequence = None;
             rig.phase = None;
@@ -1380,6 +1377,7 @@ fn animate(
         if name.is_some_and(|name| {
             crate::animation::clip_binding(&definition, &rig.source, name) == Some(None)
         }) {
+            loaded.stop_layers(&mut player);
             player.stop_all();
             rig.main_node = None;
             rig.playback = Some(action);
@@ -1523,34 +1521,70 @@ fn animate(
                     );
                 }
             }
-            if let Some(previous) = rig.main_node {
-                player.stop(previous);
+            if locomotion.is_none() {
+                loaded.stop_layers(&mut player);
+                if let Some(previous) = rig.main_node {
+                    player.stop(previous);
+                }
+                player.start(node);
             }
-            if let Some(previous) = rig.ads_action_node.take() {
-                player.stop(previous);
-            }
-            player.start(node);
+            loaded.stop_pair(&mut player);
             rig.main_node = Some(node);
         }
-        let active = player.play(node);
-        active.set_weight(1.).set_repeat(if looping {
+        let dt = if **state == GameState::Playing {
+            time.delta_secs()
+        } else {
+            0.
+        };
+        if let Some((_, elapsed, duration, _)) = locomotion {
+            // The ballistic knife's sprint-in and loop have different wrist
+            // and offhand poses. Crossfade both rigs on the same playhead.
+            let rate = if duration > 0. {
+                clip_duration / duration
+            } else {
+                1.
+            };
+            loaded.blend_preloaded(
+                node,
+                clip_duration,
+                elapsed * rate,
+                looping,
+                crate::animation::ClipBlend::crossfade(0.085),
+                rate,
+                dt,
+                &mut player,
+            );
+            if matches!(
+                action,
+                WeaponAnimation::SprintLoop
+                    | WeaponAnimation::SprintLoopEmpty
+                    | WeaponAnimation::SprintLeave
+                    | WeaponAnimation::SprintLeaveEmpty
+            ) {
+                loaded.sample_sprint_seam(&mut player, &graph, &assets);
+            }
+        } else {
+            let active = player.play(node);
+            active.set_weight(1.);
+            if let Some(seconds) = source_sample {
+                let seconds = seconds / rig.pose_scale;
+                let seek = if looping && clip_duration > 0. {
+                    seconds.rem_euclid(clip_duration)
+                } else {
+                    seconds.min(clip_duration)
+                };
+                active.set_seek_time(seek).pause();
+            } else if **state == GameState::Playing {
+                active.resume();
+            } else {
+                active.pause();
+            }
+        }
+        player.play(node).set_repeat(if looping {
             bevy::animation::RepeatAnimation::Forever
         } else {
             bevy::animation::RepeatAnimation::Never
         });
-        if let Some(seconds) = source_sample {
-            let seconds = seconds / rig.pose_scale;
-            let seek = if looping && clip_duration > 0. {
-                seconds.rem_euclid(clip_duration)
-            } else {
-                seconds.min(clip_duration)
-            };
-            active.set_seek_time(seek).pause();
-        } else if **state == GameState::Playing {
-            active.resume();
-        } else {
-            active.pause();
-        }
         let paired = ads_clip
             .and_then(|id| id.0.rsplit('.').next())
             .and_then(|name| crate::animation::clip_path(&definition, &rig.source, name))
@@ -1560,15 +1594,15 @@ fn animate(
         {
             let sample = source_sample
                 .unwrap_or_else(|| player.animation(node).unwrap().seek_time() * rig.pose_scale);
-            player.play(node).set_weight(1. - inventory.ads);
-            player
-                .play(aim_node)
-                .set_weight(inventory.ads)
-                .set_seek_time((sample / source_duration * aim_duration).min(aim_duration))
-                .pause();
-            rig.ads_action_node = Some(aim_node);
-        } else if let Some(previous) = rig.ads_action_node.take() {
-            player.stop(previous);
+            loaded.pair_action(
+                &mut player,
+                node,
+                aim_node,
+                inventory.ads,
+                (sample / source_duration * aim_duration).min(aim_duration),
+            );
+        } else {
+            loaded.stop_pair(&mut player);
         }
         if rig.arms && selected.is_none() && weapon.mechanics.native_ads_pitch.is_some() {
             let requested = inventory.native_ads_requested();
@@ -1579,27 +1613,11 @@ fn animate(
                 }
             }
             rig.ads_nodes = nodes;
-            if rig.ads_requested != Some(requested) {
-                for (index, weight) in rig.ads_weights.iter_mut().enumerate() {
-                    weight.set(if requested == (index == 0) { 1. } else { 0. }, 0.1);
-                }
-                rig.ads_requested = Some(requested);
-            }
-            let dt = if **state == GameState::Playing {
-                time.delta_secs()
-            } else {
-                0.
-            };
-            for (index, node) in nodes.into_iter().enumerate() {
-                let weight = rig.ads_weights[index].advance(dt);
+            let samples = rig.aim_blend.sample(requested, inventory.ads, dt);
+            for (node, (weight, fraction)) in nodes.into_iter().zip(samples) {
                 let Some(node) = node else { continue };
                 let Some(duration) = assets.duration(node, &graph) else {
                     continue;
-                };
-                let fraction = if index == 0 {
-                    inventory.ads
-                } else {
-                    1. - inventory.ads
                 };
                 player
                     .play(node)

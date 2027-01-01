@@ -12,9 +12,11 @@ HIP = 55.
 def _case(gun, attachment=None):
     mechanics = gun["mechanics"]
     optic = gun["attachments"][attachment] if attachment else {}
+    windows = optic.get("ads_zoom_fraction") or (0., 0.)
+    enter, leave = mechanics["ads_seconds"]
     return dict(weapon=gun["id"], attachment=attachment,
-                seconds=mechanics["ads_seconds"],
-                fractions=optic.get("ads_zoom_fraction") or mechanics["ads_zoom_fraction"],
+                seconds=[enter * .85 if attachment == "is" else enter, leave],
+                fractions=[a or b for a, b in zip(windows, mechanics["ads_zoom_fraction"], strict=True)],
                 targets=optic.get("ads_fov") or [mechanics["ads_fov"]], samples=[])
 
 
@@ -26,7 +28,8 @@ def _plan(case):
     remaining = math.ceil(enter - half + enter / leave - 1e-6)
     phases = ["hip"] + ["enter"] * half + ["interrupt"] + ["resume"] * remaining + ["aimed"] * 2
     if case["attachment"] == "vzoom":
-        phases += ["zoom_out", "wide", "zoom_in"]
+        # A switch takes 7.5 ticks. Include a raw count at each settled zoom.
+        phases += ["zoom_in"] + ["narrow"] * 8 + ["zoom_out"] + ["wide"] * 8
     phases += ["release"] * math.ceil(leave) + ["returned"] * 2
     for i, phase in enumerate(phases):
         held = [] if phase in ("hip", "interrupt", "release", "returned") else ["aim"]
@@ -36,13 +39,21 @@ def _plan(case):
         yield phase, dict(op="input", ticks=1, held=held, look=[17 * sign, -11 * sign])
 
 
-def _lens(ads, windows, target):
-    # Check focal length independently from live mouse displacement.
-    weight = min(1., max(0., sum(windows) / 2))
-    t = weight * ads + (1. - weight) * ads ** 2
-    zoom = t ** 2 * (3. - 2. * t)
-    hip, aimed = (math.tan(math.radians(v) / 2) for v in (HIP, target))
-    return math.degrees(2 * math.atan(hip ** (1 - zoom) * aimed ** zoom))
+def _lens(ads, window, targets, blend=0.):
+    progress = max(0., 1. - (1. - ads) / window) if window else float(ads == 1.)
+    if not progress:
+        return HIP
+    # Project back to the source's horizontal 4:3 angles before interpolation.
+    def horizontal(vertical):
+        return 2 * math.atan(math.tan(math.radians(vertical) / 2) / .75)
+
+    hip = horizontal(HIP)
+    narrow, wide = (min(hip, horizontal(v)) for v in (targets[0], targets[-1]))
+    aimed = wide + blend * (narrow - wide)
+    if aimed <= 0.:
+        return HIP
+    angle = max(math.radians(10), hip + progress * (aimed - hip))
+    return math.degrees(2 * math.atan(.75 * math.tan(angle / 2)))
 
 
 def _sample(case, phase, command, before, after):
@@ -57,18 +68,27 @@ def _sample(case, phase, command, before, after):
     row = dict(tick=tick, phase=phase, counts=[dx, dy], ads=previous["ads"], fov=fov,
                target=previous["ads_fov"], next_ads=current["ads"], next_fov=after["camera"][FOV],
                yaw_rad_per_count=-yaw / dx, pitch_rad_per_count=-pitch / dy)
+    last = case["samples"][-1] if case["samples"] else {}
     case["samples"].append(row)
     where = f"{case['weapon']} {phase} at tick {tick}"
     if (tick != before["control"]["tick"] + 1 or previous["weapon"] != current["weapon"]
             or current["weapon"] != case["weapon"] or current["shots"] != previous["shots"]):
         raise ValidationFailure(f"Discontinuous raw look input for {where}")
     leaving = "aim" not in command["held"]
-    delta = 1 / (60 * case["seconds"][leaving])
+    duration = case["seconds"][leaving]
+    delta = 1 / (60 * duration) if duration else 1.
     ads = max(0., row["ads"] - delta) if leaving else min(1., row["ads"] + delta)
-    target = case["targets"][int(phase in ("zoom_out", "wide"))]
+    if abs(ads - int(not leaving)) <= 1e-6:
+        ads = float(not leaving)
+    # Only a completed raise or lower selects the next zoom window.
+    row["from_ads"] = ads == 1. or (ads > 0. and last.get("from_ads", False))
+    row["zoomed"] = last.get("zoomed", False) ^ ("staff_secondary" in command["held"])
+    step = 1 / (60 * .125)
+    row["blend"] = min(1., max(0., last.get("blend", 0.) + (step if row["zoomed"] else -step)))
+    target = case["targets"][0 if row["zoomed"] else -1]
     if abs(row["next_ads"] - ads) > 1e-5 or abs(current["ads_fov"] - target) > .001:
         raise ValidationFailure(f"Wrong ADS progression or selected zoom for {where}")
-    lens = _lens(ads, case["fractions"], target)
+    lens = _lens(ads, case["fractions"][row["from_ads"]], case["targets"], row["blend"])
     if not math.isclose(row["next_fov"], lens, abs_tol=.002):
         raise ValidationFailure(f"Camera FOV {row['next_fov']} vs {lens} degrees for {where}")
     if not (row["yaw_rad_per_count"] > 0 and
@@ -97,18 +117,20 @@ def _measure(client, case):
         state = client.wait(paused, seconds=20, realtime=True)
         if not math.isclose(state["camera"][FOV], HIP, abs_tol=.002):
             raise ValidationFailure(f"Unexpected starting camera FOV for {weapon}")
-        first = client.next_id
-        client.send([command for _, command in plan], wait=False, label=f"Raw mouse counts with {weapon}")
-        for phase, command in plan:
-            tick = state["control"]["tick"]
-            client.send(dict(op="step"), wait=False)
-            after = client.wait(lambda s: paused(s) and s["control"]["tick"] > tick,
-                                seconds=20, realtime=True)
-            _sample(case, phase, command, state, after)
-            state = after
-        for receipt, row in zip(client.receipts(first, len(plan)), case["samples"], strict=True):
-            if receipt["phase"] != "executed" or receipt["after"]["tick"] != row["tick"]:
-                raise ValidationFailure(f"Unmatched mouse input for {weapon} at tick {row['tick']}")
+        for start in range(0, len(plan), 64):
+            batch = plan[start:start + 64]
+            first = client.next_id
+            client.send([command for _, command in batch], wait=False, label=f"Raw mouse counts with {weapon}")
+            for phase, command in batch:
+                tick = state["control"]["tick"]
+                client.send(dict(op="step"), wait=False)
+                after = client.wait(lambda s: paused(s) and s["control"]["tick"] > tick,
+                                    seconds=20, realtime=True)
+                _sample(case, phase, command, state, after)
+                state = after
+            for receipt, row in zip(client.receipts(first, len(batch)), case["samples"][start:], strict=True):
+                if receipt["phase"] != "executed" or receipt["after"]["tick"] != row["tick"]:
+                    raise ValidationFailure(f"Unmatched mouse input for {weapon} at tick {row['tick']}")
     finally:
         client.send(dict(op="resume"))
 

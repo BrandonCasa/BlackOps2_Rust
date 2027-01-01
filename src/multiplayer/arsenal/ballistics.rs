@@ -39,6 +39,8 @@ pub(super) struct Modifier {
     ads_in: f32,
     ads_out: f32,
     zoom: Vec<f32>,
+    ads_zoom_fraction: Option<[f32; 2]>,
+    alt_scope_seconds: Option<[f32; 2]>,
     sway: Option<[f32; 6]>,
 }
 
@@ -59,6 +61,8 @@ impl Default for Modifier {
             ads_in: 1.,
             ads_out: 1.,
             zoom: Vec::new(),
+            ads_zoom_fraction: None,
+            alt_scope_seconds: None,
             sway: None,
         }
     }
@@ -103,13 +107,23 @@ impl Modifier {
         if let Some(sway) = self.sway {
             m.view_motion.ads_sway = sway;
         }
-        if let Some(fov) = self.zoom.first() {
-            m.ads_fov = *fov;
-            def.attachments
+        if let Some(fractions) = self.ads_zoom_fraction {
+            let optic = def
+                .attachments
                 .entry("defaultattachment".into())
-                .or_default()
-                .ads_fov
-                .clone_from(&self.zoom);
+                .or_default();
+            optic.ads_zoom_fraction = Some(fractions);
+            if let Some(fov) = self.zoom.last() {
+                optic.ads_fov.clone_from(&self.zoom);
+                if self.alt_scope_seconds.is_some() {
+                    // Dual optics switch between slot 3 (inherited weapon)
+                    // and slot 1. Slot 2 is for variable magnification.
+                    optic.ads_fov.push(m.ads_fov);
+                    optic.alt_scope_seconds = self.alt_scope_seconds;
+                } else {
+                    m.ads_fov = *fov;
+                }
+            }
         }
     }
 }

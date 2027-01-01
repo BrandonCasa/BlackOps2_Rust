@@ -149,11 +149,19 @@ def modifier(info):
               "adsMoveSpeedScale": "movement", "adsTransInTimeScale": "ads_in",
               "adsTransOutTimeScale": "ads_out"}
     data = {field: info[k] for k, field in scales.items() if info.get(k) not in (None, 0, 1)}
-    zoom = dict.fromkeys(info.get("adsZoomFov" + n, 0) for n in "123")
+    switch = [info["altScopeADSTransInTime"], info["altScopeADSTransOutTime"]]
+    dual = all(t > 0 for t in switch)
+    if dual:
+        data["alt_scope_seconds"] = switch
+    zoom = dict.fromkeys(info.get("adsZoomFov" + n, 0) for n in ("1" if dual else "123"))
     angles = [math.degrees(2 * math.atan(.75 * math.tan(math.radians(fov) / 2)))
               for fov in zoom if fov > 1]
     if angles:
         data["zoom"] = angles
+    # Dual Band can change the transition while keeping the weapon's FOV.
+    fractions = [info["adsZoomInFrac"], info["adsZoomOutFrac"]]
+    if angles or any(fractions):
+        data["ads_zoom_fraction"] = fractions
     if info.get("adsSwayMaxAngle", 0) > 0:
         data["sway"] = [info["adsSway" + k] for k in
                         ("MaxAngle", "LerpSpeed", "PitchScale", "YawScale", "HorizScale", "VertScale")]

@@ -46,10 +46,15 @@ impl From<&MatchConfig> for Selection {
 #[cfg(feature = "dev-tools")]
 pub fn inspect_players(world: &mut World) -> serde_json::Value {
     let camera = world
-        .query_filtered::<&Transform, With<super::CombatCamera>>()
+        .query_filtered::<(&Transform, &Projection), With<super::CombatCamera>>()
         .single(world)
         .ok()
-        .map(|pose| pose.translation.to_array());
+        .and_then(|(pose, projection)| match projection {
+            Projection::Perspective(lens) => {
+                Some((pose.translation.to_array(), lens.fov.to_degrees()))
+            }
+            _ => None,
+        });
     let props: Vec<_> = world
         .query::<(Entity, &Device)>()
         .iter(world)
@@ -120,7 +125,8 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
                     "jammed": soldier.jammed(),
                 });
                 if local {
-                    value["camera_position"] = serde_json::json!(camera);
+                    value["camera_position"] = serde_json::json!(camera.map(|c| c.0));
+                    value["vertical_fov"] = serde_json::json!(camera.map(|c| c.1));
                 }
                 if inventory
                     .active()

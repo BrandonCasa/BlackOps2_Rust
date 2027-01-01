@@ -327,6 +327,13 @@ pub(super) fn shoot(
             continue;
         }
         let inventory = &mut survivor.inventory;
+        if input.0.alternate
+            && !prev.alternate
+            && !mobility.busy()
+            && let Some(weapon) = inventory.definition(weapons)
+        {
+            inventory.toggle_zoom(weapon);
+        }
         let intent = input.0.weapon_intent(
             prev,
             inventory.dual_wielding(),

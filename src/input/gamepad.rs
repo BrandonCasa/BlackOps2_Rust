@@ -59,7 +59,7 @@ impl Gamepads<'_, '_> {
             return default();
         };
         let left = stick(pad.left_stick());
-        let right = stick(pad.right_stick());
+        let right = view_stick(pad.right_stick());
         if !active {
             events.clear();
             actions.pad.block_move = left != Vec2::ZERO;
@@ -113,12 +113,10 @@ impl Gamepads<'_, '_> {
         } else {
             left * (left.length() / left.abs().max_element())
         };
-        // Mouse counts per second, with stick-up mapped to mouse-up. The
-        // shared turn path applies the player's sensitivity, ADS and inversion.
         let look = if actions.pad.block_look {
             Vec2::ZERO
         } else {
-            right * Vec2::new(1600., -1600.)
+            Vec2::new(right.x, -right.y)
         };
         (movement, look)
     }
@@ -146,6 +144,59 @@ fn stick(raw: Vec2) -> Vec2 {
         return Vec2::ZERO;
     }
     raw * ((radius.min(1.) - DEAD_ZONE) / ((1. - DEAD_ZONE) * radius))
+}
+
+fn view_stick(raw: Vec2) -> Vec2 {
+    let radius = raw.length();
+    if !radius.is_finite() || radius <= 0.2 {
+        return Vec2::ZERO;
+    }
+    let magnitude = ((radius - 0.2) / (0.99 - 0.2)).min(1.);
+    // view_input_3.graph is a gain evaluated at the post-deadzone radius.
+    let mut previous = (0., 0.);
+    for (x, y) in [
+        (0.1242, 0.0423),
+        (0.2238, 0.0885),
+        (0.3210, 0.1553),
+        (0.4118, 0.2419),
+        (0.5116, 0.3508),
+        (1., 1.),
+    ] {
+        let (x0, y0): (f32, f32) = previous;
+        if magnitude <= x {
+            let gain = y0.lerp(y, (magnitude - x0) / (x - x0));
+            let mut axes = raw * (magnitude * gain / radius);
+            let smaller = usize::from(axes.x.abs() > axes.y.abs());
+            axes[smaller] *= 1. - (axes.x.abs() - axes.y.abs()).abs();
+            return axes;
+        }
+        previous = (x, y);
+    }
+    unreachable!()
+}
+
+#[derive(Default)]
+pub(crate) struct StickLook {
+    pub(super) axes: Vec2,
+    pub(super) seconds: f32,
+    rate: Vec2,
+}
+
+impl StickLook {
+    pub(super) fn delta(&mut self, zoom: crate::weapons::SightZoom, sensitivity: f32) -> Vec2 {
+        let dt = std::mem::take(&mut self.seconds);
+        if self.axes == Vec2::ZERO {
+            self.rate = Vec2::ZERO;
+            return Vec2::ZERO;
+        }
+        // MP 007935b0 / ZM 00791ae0 use the weapon fraction for turn
+        // limits, then scale by the lens relative to the 65° reference.
+        let limits = Vec2::new(260., 90.).lerp(Vec2::new(90., 55.), zoom.ads);
+        let scale = zoom.vertical_tan / (0.75 * 32.5_f32.to_radians().tan());
+        let target = self.axes.abs() * limits * (sensitivity * scale);
+        self.rate = target.min(self.rate + Vec2::splat(1200. * sensitivity * dt));
+        self.axes.signum() * self.rate * (dt * std::f32::consts::PI / 180.)
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +298,58 @@ mod tests {
     }
 
     #[test]
+    fn view_graph_scales_radius_then_suppresses_the_smaller_axis() {
+        assert_eq!(view_stick(Vec2::X * 0.2), Vec2::ZERO);
+        assert_eq!(view_stick(Vec2::NAN), Vec2::ZERO);
+        for (radius, gain) in [(0.1242, 0.0423), (0.5116, 0.3508), (1., 1.)] {
+            let raw = Vec2::X * (0.2 + radius * 0.79);
+            assert!((view_stick(raw).x - radius * gain).abs() < 1e-6);
+        }
+        assert!(view_stick(Vec2::new(-0.6, 0.8)).abs_diff_eq(Vec2::new(-0.48, 0.8), 1e-5));
+    }
+
+    #[test]
+    fn controller_uses_pose_for_axis_limits_and_lens_for_magnification() {
+        let reference = 0.75 * 32.5_f32.to_radians().tan();
+        for (ads, lens, expected) in [
+            (0., 1., Vec2::new(260., 90.)),
+            (0.5, 1., Vec2::new(175., 72.5)),
+            (1., 0.5, Vec2::new(45., 27.5)),
+        ] {
+            let zoom = crate::weapons::SightZoom {
+                ads,
+                vertical_tan: reference * lens,
+                ..crate::weapons::SightZoom::hip(55.)
+            };
+            for hz in [30., 60., 120.] {
+                let mut pad = StickLook {
+                    axes: Vec2::ONE,
+                    ..default()
+                };
+                for tick in 1..=hz as usize {
+                    pad.seconds = 1. / hz;
+                    let rate = (pad.delta(zoom, 1.) * hz).map(f32::to_degrees);
+                    let ramp = Vec2::splat(tick as f32 * 1200. / hz);
+                    assert!(
+                        rate.abs_diff_eq(expected.min(ramp), 1e-4),
+                        "{ads} {hz} {tick}: {rate}"
+                    );
+                }
+                pad.axes = -Vec2::ONE;
+                pad.seconds = 1. / hz;
+                assert!(
+                    (pad.delta(zoom, 1.) * hz)
+                        .map(f32::to_degrees)
+                        .abs_diff_eq(-expected, 1e-4)
+                );
+                pad.axes = Vec2::ZERO;
+                assert_eq!(pad.delta(zoom, 1.), Vec2::ZERO);
+                assert_eq!(pad.rate, Vec2::ZERO);
+            }
+        }
+    }
+
+    #[test]
     fn stick_dead_zone_is_radial_and_turn_distance_uses_frame_time() {
         use GamepadAxis::*;
         let (mut app, _, pad) = setup();
@@ -261,22 +364,28 @@ mod tests {
         axis(world, pad, LeftStickY, 0.472);
         axis(world, pad, RightStickX, 0.6);
         axis(world, pad, RightStickY, 0.8);
+        let tuning = crate::assets::Tuning::default();
+        let controls = ControlSettings::default();
+        let zoom = crate::weapons::SightZoom::hip(55.);
         let mut turn = |ms, frames| {
             world
                 .resource_mut::<Time<Real>>()
                 .advance_by(Duration::from_millis(ms));
-            world.resource_mut::<GameInput>().look = Vec2::ZERO;
+            let mut angles = Vec2::ZERO;
             for _ in 0..frames {
                 world.run_schedule(PreUpdate);
+                let mut input = world.resource_mut::<GameInput>();
+                assert_eq!(input.look, Vec2::ZERO);
+                let (yaw, pitch) = controls.turn(&tuning, zoom, input.take_look(), 0., 0.);
+                angles += Vec2::new(yaw, pitch);
             }
-            world.resource::<GameInput>().look
+            angles
         };
+        // Compare steady turns after the per-axis acceleration ramp.
+        turn(25, 10);
         let delta = turn(100, 1);
         assert!(delta.abs_diff_eq(turn(25, 4), 1e-4));
-        let controls = world.resource::<ControlSettings>();
-        let tuning = crate::assets::Tuning::default();
-        let (yaw, pitch) = controls.turn(&tuning, crate::weapons::SightZoom::HIP, delta, 0., 0.);
-        assert!(yaw < 0. && pitch > 0.);
+        assert!(delta.x < 0. && delta.y > 0.);
         let walk = tuning.physics.wish_velocity(
             world.resource::<GameInput>().movement,
             0.,
@@ -401,7 +510,7 @@ mod tests {
         world.run_schedule(PreUpdate);
         let input = world.resource::<GameInput>();
         assert_eq!(input.movement, Vec2::Y);
-        assert!(input.look.x > 0.);
+        assert!(input.stick_look.axes.x > 0.);
     }
 
     #[test]

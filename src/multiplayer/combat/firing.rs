@@ -71,30 +71,15 @@ pub(super) fn fire(
         let Some(weapon) = inventory.definition(&soldier.weapons) else {
             continue;
         };
-        if now.alternate && !previous.alternate && !suspended {
-            if inventory.ads > 0.5
-                && weapon
-                    .attachments
-                    .get(inventory.attachment())
-                    .is_some_and(|a| a.ads_fov.len() > 1)
-            {
-                inventory.toggle_zoom(weapon);
-            } else {
-                inventory.toggle_staff_mode(&soldier.weapons);
-            }
+        if now.alternate && !previous.alternate && !suspended && !inventory.toggle_zoom(weapon) {
+            inventory.toggle_staff_mode(&soldier.weapons);
         }
         let dual = weapon.dual_weapon.is_some();
         let hand_weapon = weapon.mechanics.delivery == WeaponDelivery::Melee;
-        let sprint_out = weapon.mechanics.sprint_seconds[2];
         let requires_lock = weapon.id.0 == "weapon.fhj18_mp";
         let can_lock = requires_lock || weapon.id.0 == "weapon.smaw_mp";
         if sprint.sprinting {
-            let recovery = if soldier.loadout.has_perk("dexterity") {
-                0.5
-            } else {
-                1.
-            };
-            soldier.status.sprint_out = sprint_out * recovery;
+            soldier.status.sprint_out = soldier.sprint_seconds(weapon)[2];
         }
         let was_sprinting = soldier.status.sprint_out > 0.;
         soldier.status.sprint_out = (soldier.status.sprint_out - dt).max(0.);

@@ -120,11 +120,30 @@ def _mark(visible, hidden, box=(.482, .47, .518, .53)):
                for r, g, b, original in zip(rgb[::3], rgb[1::3], rgb[2::3], reference[::3])) / (len(rgb) // 3)
 
 
-def _lens(visible, hidden, lenses=1, expected=0):
+def _holo_mark(visible, hidden):
+    # The holographic sight is a ring plus a dot. Measure the full ring
+    # against its aperture, then check the gap between the core and rim.
+    box = (.465, .44, .535, .56)
+    coverage = _mark(visible, hidden, box)
+    front, back = [_crop(path, box).getchannel("R") for path in (visible, hidden)]
+    w, h = front.size
+    bands = [[], [], []]
+    for y in range(h):
+        for x in range(w):
+            r = math.hypot(x + .5 - w / 2, y + .5 - h / 2) / h
+            for values, (lo, hi) in zip(bands, ((0., .04), (.08, .13), (.24, .28))):
+                if lo <= r < hi:
+                    values.append(front.getpixel((x, y)) - back.getpixel((x, y)))
+    dot, gap, rim = map(median, bands)
+    assert dot > gap + 10 and rim > gap + 40, f"Missing holographic dot or ring: {dot}, {gap}, {rim}"
+    return coverage
+
+
+def _lens(visible, hidden, lenses=1, expected=0, holographic=False):
     assert lenses >= expected, f"Loaded {lenses}/{expected} available lens materials"
     housing = changed_fraction(visible, hidden, (.435, .69, .565, .81))
     assert housing > .2, f"Optic housing missing ({housing:.2%})"
-    reticle = _mark(visible, hidden)
+    reticle = (_holo_mark if holographic else _mark)(visible, hidden)
     assert .002 < reticle < .50, f"Central aiming mark missing or oversized ({reticle:.2%})"
     result = {"housing": housing, "reticle": reticle, "lens_materials": lenses}
     for side, box in (("left", (.44, .435, .47, .55)), ("right", (.53, .435, .56, .55))):
@@ -141,14 +160,16 @@ def _available_lenses(root, optic):
         return 0
     count = 0
     for name in (("acog", "combo") if optic == "dualoptic" else (optic,)):
-        for directory in ("", "levels/tranzit", "levels/dierise", "levels/buried"):
+        for directory in ("multiplayer/arsenal", "", "levels/tranzit", "levels/dierise", "levels/buried"):
             base = root / directory
             path = base / "materials/mc" / f"mtl_t6_attach_optic_{name}_lens.json"
             if not path.is_file():
                 continue
             material = json.loads(path.read_bytes())
+            extension = ".dds" if directory == "multiplayer/arsenal" else ".ktx2"
             if (material["techniqueSet"] == "mc_sw4_3d_optic_lens_4w47028j"
-                    and all((base / "images" / (t["image"] + ".ktx2")).is_file() for t in material["textures"])):
+                    and all((base / "images" / (t["image"] + extension)).is_file()
+                            for t in material["textures"] if t.get("name") != "radiantDiffuseMap")):
                 count += 1
                 break
     return count
@@ -230,19 +251,23 @@ def _muzzle(state, before, firing, after):
     return {"socket_px": [cx, cy], "hot_core_px": core, "jet_sectors_px": sectors}
 
 
-def _shot(idle, fired, recovered):
+def _shot(idle, fired, recoil, recovered):
     before, after, end = map(_player, (idle, fired, recovered))
     assert fired["tick"] == idle["tick"] + 1 and after["signal"] == "Fire"
     assert after["sequence"] > before["sequence"] and end["signal"] == "Idle"
     assert end["magazine"] == after["magazine"] == before["magazine"] - 1
     result = {}
-    for tag in ("j_bolt", "j_barrel"):
-        rest, shot, reset = [_part(s, tag) for s in (idle, fired, recovered)]
+    # viewmodel_an94_intro_fire moves the bolt on key 0 and the barrel
+    # on key 1 (two 60 Hz ticks later). Local coordinates are in inches.
+    assert recoil["tick"] == fired["tick"] + 2
+    for tag, state, displacement in (("j_bolt", fired, -4.31026), ("j_barrel", recoil, -5.36545)):
+        rest, shot, reset = [_part(s, tag) for s in (idle, state, recovered)]
         assert rest["visible"] and shot["visible"] and reset["visible"], tag
         # Whole-weapon recoil cannot change a joint's local translation.
         travel = math.dist(rest["local"], shot["local"])
         error = math.dist(rest["local"], reset["local"])
-        assert travel > .001 and error < travel * .25, f"{tag} travel {travel}, return error {error}"
+        delta = shot["local"][0] - rest["local"][0]
+        assert abs(delta - displacement) < .01 and error < .01, f"{tag} displacement {delta}, return error {error}"
         result[tag] = {"local_travel": travel, "return_error": error}
     return result
 
@@ -428,7 +453,7 @@ def validate(game):
             transition = capture("reflex-raise", ticks=6, raising=True, ads=True)
         aimed = capture(optic, ads=True, pair=True)
         lenses = local_rig(aimed)["channels"]["lenses"]
-        check(optic, _lens, *pair(optic), lenses, _available_lenses(game.asset_root, optic))
+        check(optic, _lens, *pair(optic), lenses, _available_lenses(game.asset_root, optic), optic == "holo")
         if optic == "reflex":
             turned = capture("reflex-turn", ads=True, yaw=.17, pair=True)
 
@@ -465,8 +490,9 @@ def validate(game):
     game.place(slot, STREET, pitch=PITCH)
     idle = capture("rifle-idle")
     fired = capture("rifle-shot", 1, fire=True)
-    recovered = capture("rifle-return", 67)
-    check("rifle", _shot, idle, fired, recovered)
+    recoil = capture("rifle-recoil", 2)
+    recovered = capture("rifle-return", 65)
+    check("rifle", _shot, idle, fired, recoil, recovered)
     check("muzzle", _muzzle, fired, images["rifle-idle"], images["rifle-shot"], images["rifle-return"])
 
     for finish in ("none", "gold"):
@@ -520,5 +546,38 @@ def validate(game):
     capture("sniper-scope", ads=True, scoped=True)
     capture("sniper-return")
     check("sniper", _sniper, images["sniper-ready"], images["sniper-scope"], images["sniper-return"])
+
+    # Read the rendered projection after the camera has consumed each paused
+    # step. The step receipt itself still contains the previous frame's lens.
+    def horizontal(state):
+        half = math.radians(_player(state)["vertical_fov"]) * .5
+        return 2 * math.degrees(math.atan(math.tan(half) / .75))
+
+    def track(state, action):
+        hands = local_rig(state)["hands"]
+        assert any(t["action"] == action and t["weight"] > 0 for t in hands), (action, hands)
+
+    camera.use(gun("dsr50_mp", "vzoom"))
+    before = horizontal(capture("variable-ready"))
+    partial = capture("variable-raising", 22, ads=True, raising=True)
+    wide = capture("variable-wide", 2, ads=True, scoped=True)
+    zooming = capture("variable-switch", 4, ads=True, scoped=True, alternate=True)
+    narrow = capture("variable-narrow", 4, ads=True, scoped=True)
+    angles = list(map(horizontal, (partial, wide, zooming, narrow)))
+    for actual, expected in zip(angles, (before, 35., 35. - 20. * 4 / 7.5, 15.), strict=True):
+        assert abs(actual - expected) < .001, angles
+    checks["variable-zoom"] = angles
+
+    camera.use(gun("an94_mp"))
+    capture("rifle-aim", 15, ads=True)
+    track(capture("rifle-opening", 1, ads=True, fire=True), "adsFireIntroAnim")
+    track(capture("rifle-sustained", 5, ads=True, fire=True), "adsFireAnim")
+    camera.use(gun("knife_ballistic_mp"))
+    run = dict(movement=[0., 1.], sprint=True)
+    track(capture("blade-enter", 6, **run), "sprintInAnim")
+    track(capture("blade-stride", 13, **run), "sprintLoopAnim")
+    track(capture("blade-wrap", 31, **run), "sprintLoopAnim")
+    track(capture("blade-leave", 5), "sprintOutAnim")
+    game.save("viewmodel", report)
     assert not failures, failures
     return report

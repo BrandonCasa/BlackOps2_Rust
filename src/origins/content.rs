@@ -178,6 +178,7 @@ pub struct AttachmentDefinition {
     pub rotation: [f32; 3],
     pub hide_tags: Vec<String>,
     pub ads_zoom_fraction: Option<[f32; 2]>,
+    pub alt_scope_seconds: Option<[f32; 2]>,
     pub ads_animations: Option<[String; 2]>,
 }
 
