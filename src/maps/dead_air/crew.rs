@@ -65,19 +65,14 @@ pub(super) fn install_coop(app: &mut App) {
 fn embed(app: &mut App) {
     bevy::asset::embedded_asset!(app, "art/crew/diver.glb");
     bevy::asset::embedded_asset!(app, "art/crew/rigger.glb");
+    bevy::asset::embedded_asset!(app, "art/crew/signalman.glb");
 }
 
-fn outfit(server: &AssetServer, role: Crew) -> Option<Handle<Gltf>> {
+fn outfit(server: &AssetServer, role: Crew) -> Handle<Gltf> {
     match role {
-        Crew::Diver => Some(bevy::asset::load_embedded_asset!(
-            server,
-            "art/crew/diver.glb"
-        )),
-        Crew::Rigger => Some(bevy::asset::load_embedded_asset!(
-            server,
-            "art/crew/rigger.glb"
-        )),
-        Crew::Signalman => None,
+        Crew::Diver => bevy::asset::load_embedded_asset!(server, "art/crew/diver.glb"),
+        Crew::Rigger => bevy::asset::load_embedded_asset!(server, "art/crew/rigger.glb"),
+        Crew::Signalman => bevy::asset::load_embedded_asset!(server, "art/crew/signalman.glb"),
     }
 }
 

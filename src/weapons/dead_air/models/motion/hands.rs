@@ -236,6 +236,14 @@ impl Arms {
             let desired = mount.translation + basis * (next - origin) / 25.4;
             // The scapula slides forward slightly as the arm reaches.
             // Preserve a small bend instead of snapping the elbow straight.
+            if side == 0 && kind == Mechanism::Harpoon {
+                // The extended butt plate passes the upper sleeve during
+                // a shoulder transition. Keep the humerus outside the pad.
+                let right = basis * pose.root.rotation * Vec3::Z;
+                let lateral = (shoulder.translation - mount.translation).dot(right)
+                    + (origin - pose.root.translation).dot(pose.root.rotation * Vec3::Z) / 25.4;
+                shoulder.translation += right * (5.65 - lateral).max(0.);
+            }
             let extension = desired - shoulder.translation;
             let reach = if placement.stock > 0. { 3.65 } else { 1.86 };
             let slide =

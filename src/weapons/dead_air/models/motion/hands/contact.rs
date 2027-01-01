@@ -71,7 +71,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(19.785, 16.324, 8.626),
                 index: Vec2::new(3.104, -0.503),
                 thumb_bend: 1.275,
-                stock: 79.
+                stock: 79.,
             },
             Grip {
                 palm: Vec3::new(-29.389, -72.793, -5.094),
@@ -81,7 +81,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(-3.292, -7.303, -1.133),
                 index: Vec2::new(-3.025, -13.771),
                 thumb_bend: 3.467,
-                stock: 0.
+                stock: 0.,
             },
         ],
         Mechanism::Morse => [
@@ -93,7 +93,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(-9.564, 24.367, 4.408),
                 index: Vec2::new(-20.760, 6.702),
                 thumb_bend: -7.778,
-                stock: 68.
+                stock: 68.,
             },
             Grip {
                 palm: Vec3::new(17.437, -30.724, -4.022),
@@ -103,7 +103,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(-7.735, -7.826, -9.230),
                 index: Vec2::new(-7.887, 0.630),
                 thumb_bend: -1.915,
-                stock: 0.
+                stock: 0.,
             },
         ],
         Mechanism::Corona => [
@@ -115,7 +115,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(-15.527, -5.925, 1.169),
                 index: Vec2::new(11.892, -5.075),
                 thumb_bend: 11.121,
-                stock: 65.
+                stock: 65.,
             },
             Grip {
                 palm: Vec3::new(10.342, -9.708, 6.869),
@@ -125,7 +125,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(-0.355, -0.073, 0.223),
                 index: Vec2::new(-1.065, -13.914),
                 thumb_bend: -1.508,
-                stock: 0.
+                stock: 0.,
             },
         ],
         Mechanism::Relay => [
@@ -137,7 +137,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(-23.498, -12.820, -4.999),
                 index: Vec2::new(-26.365, -7.811),
                 thumb_bend: -1.673,
-                stock: 76.
+                stock: 76.,
             },
             Grip {
                 palm: Vec3::new(-3.132, -27.307, 9.690),
@@ -147,7 +147,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(8.337, 3.531, 0.166),
                 index: Vec2::new(-1.433, -8.499),
                 thumb_bend: -5.910,
-                stock: 0.
+                stock: 0.,
             },
         ],
         Mechanism::Undertow => [
@@ -159,7 +159,7 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(28.010, 32.687, 26.600),
                 index: Vec2::new(-9.798, -0.230),
                 thumb_bend: 2.442,
-                stock: 65.
+                stock: 65.,
             },
             Grip {
                 palm: Vec3::new(85.368, -35.157, 9.154),
@@ -169,7 +169,29 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 curls: Vec3::new(-3.650, -6.365, -6.226),
                 index: Vec2::new(1.269, -8.362),
                 thumb_bend: 8.281,
-                stock: 0.
+                stock: 0.,
+            },
+        ],
+        Mechanism::Harpoon => [
+            Grip {
+                palm: Vec3::new(6.455, -9.373, 8.660),
+                wrist: angle(-2.956, 26.716, 8.441),
+                thumb: Vec3::new(5.171, 11.391, 5.502),
+                knuckles: Vec3::new(-33.651, -10.309, 3.451),
+                curls: Vec3::new(28.886, 19.990, 11.886),
+                index: Vec2::new(28.593, -5.738),
+                thumb_bend: -20.415,
+                stock: 132.,
+            },
+            Grip {
+                palm: Vec3::new(5.601, -5.221, 1.489),
+                wrist: angle(3.695, -2.446, 4.861),
+                thumb: Vec3::new(-0.651, -2.054, 5.464),
+                knuckles: Vec3::new(-8.148, -2.947, -1.761),
+                curls: Vec3::new(-1.869, -2.675, -1.604),
+                index: Vec2::new(-2.265, -7.302),
+                thumb_bend: -0.063,
+                stock: 0.,
             },
         ],
         _ => default(),
@@ -261,11 +283,11 @@ pub(super) fn feed_offset(kind: Mechanism, pose: &Motion, side: usize) -> Vec3 {
     let (base, duck) = match kind {
         Mechanism::Siren => (Vec3::new(-13., -193., -26.), Vec3::new(15., -108., 0.)),
         Mechanism::Morse => (Vec3::new(9., -117., 0.), Vec3::new(18., -87., -21.)),
+        Mechanism::Harpoon => (Vec3::new(9., -92., -15.), Vec3::new(21., -86., -19.)),
         _ => return Vec3::ZERO,
     };
     let clasp = hold(phase, 0.024, 0.179, 0.75, 0.956);
-    let release = hold(phase, 0., 0.027, 0.112, 0.1875)
-        + hold(phase, 0.75, 0.846, 0.965, 1.);
+    let release = hold(phase, 0., 0.027, 0.112, 0.1875) + hold(phase, 0.75, 0.846, 0.965, 1.);
     let tuck = if kind == Mechanism::Siren {
         Vec3::new(-12., -8., -9.) * hold(phase, 0.42, 0.48, 0.52, 0.58)
     } else {

@@ -59,15 +59,7 @@ impl Fitter<'_, '_> {
         if worn.is_some_and(|w| w.body == body && w.face == face) {
             return;
         }
-        let file = match self.files.entry(role) {
-            std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                let Some(handle) = super::outfit(&self.server, role) else {
-                    return;
-                };
-                slot.insert(handle)
-            }
-        };
+        let file = self.files.entry(role).or_insert_with(|| super::outfit(&self.server, role));
         if !self.server.is_loaded_with_dependencies(file.id()) {
             return;
         }
