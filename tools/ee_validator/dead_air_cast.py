@@ -1,5 +1,6 @@
 """Assisted four-slot lineup on the deck. Placeholders must never pass as skinned originals."""
 import json
+import os
 
 from dead_air_armory import _face
 from range_tests import _require, _stage
@@ -10,11 +11,14 @@ ROSTER = ("Mara Venn", "Ellis Pike", "Kit Beaumont", "Dr. June Park")
 SUITS = ("mara", "ellis", "kit", "june")
 
 
-def _check(cast):
+def _check(cast, only=None):
+    _require(only is None or only in SUITS, f"Unknown survivor {only!r}")
     _require(tuple(cast["names"]) == ROSTER, "Incorrect station roster")
     slots = sorted(cast["costumes"], key=lambda c: c["slot"])
     _require([c["slot"] for c in slots] == list(range(4)), "Expected four distinct survivors")
     for suit, pose in zip(SUITS, slots, strict=True):
+        if only is not None and only != suit:
+            continue
         source = (pose.get("asset") or "").replace("\\", "/")
         _require(source.startswith("embedded://") and source.endswith(f"/maps/dead_air/cast/{suit}.glb"),
                  f"Missing original skinned outfit for {suit}")
@@ -27,7 +31,10 @@ def _check(cast):
 def validate(client):
     state = client.state()
     _require(state.get("map") == "deadair" and "cast" in state, "Needs Station 09 dev-tools")
-    report = dict(assisted=["staged roster", "frozen waves", "teleport", "god"], photos={})
+    only = os.environ.get("DEAD_AIR_REVIEW_CAST")
+    _require(only is None or only in SUITS, f"Unknown survivor {only!r}")
+    report = dict(assisted=["staged roster", "frozen waves", "teleport", "god"], photos={},
+                  review_only=only, required_suits=[only] if only else list(SUITS))
     client.send(dict(op="assist", god=True, points=500, ammo=False, doors=False))
     try:
         _stage(client, [])
@@ -37,8 +44,10 @@ def validate(client):
                             seconds=30)
         report["cast"] = ready["cast"]
         report["photos"]["all"] = capture(client, "cast-lineup")
-        _check(ready["cast"])
+        _check(ready["cast"], only)
         for i, suit in enumerate(SUITS):
+            if only is not None and only != suit:
+                continue
             x = (i - 1.5) * 1.4
             _face(client, [x + .27, .04, 10.16], [x, 1.36, 9.])
             report["photos"][suit] = capture(client, f"cast-{suit}")
