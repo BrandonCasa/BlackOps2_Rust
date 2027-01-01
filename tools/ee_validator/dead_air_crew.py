@@ -46,7 +46,7 @@ def _samples(state):
             "tick": state["control"]["tick"], "position": enemy["position"],
             "distance": distance(enemy["position"], state["player"]["feet"]),
             "head": head["position"], "chest": spine["position"],
-            "custom_attachments": any(p.get("attachment", True) for p in pieces.values()),
+            "custom_attachments": any(p.get("attachment", False) for p in pieces.values()),
             "relative_rotation": _relative(head["rotation"], spine["rotation"]),
         }
 

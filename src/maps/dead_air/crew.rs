@@ -3,6 +3,8 @@
 //! on their original animation hierarchy.
 use bevy::prelude::*;
 
+mod wardrobe;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Crew {
     Diver,
@@ -45,8 +47,23 @@ impl Watch {
     }
 }
 
+pub(super) fn install(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "art/crew/diver.glb");
+    // The title screen has no session or actor definitions yet.
+    app.add_systems(
+        Update,
+        wardrobe::solo.run_if(in_state(crate::GameState::Playing)),
+    );
+}
+
 pub(super) fn install_coop(app: &mut App) {
-    app.add_observer(bind_walker);
+    bevy::asset::embedded_asset!(app, "art/crew/diver.glb");
+    app.add_observer(bind_walker)
+        .add_systems(Update, wardrobe::replicated);
+}
+
+fn diver(server: &AssetServer) -> Handle<Gltf> {
+    bevy::asset::load_embedded_asset!(server, "art/crew/diver.glb")
 }
 
 fn bind_walker(
@@ -108,11 +125,23 @@ pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
                 "position": pose.translation().to_array(),
                 "rotation": pose.rotation().to_array(),
                 "visible": world.get::<InheritedVisibility>(child).is_some_and(|v|v.get()),
-                "attachment":false,
+                "attachment":name == "j_head" && wardrobe::visible(world, owner),
             }));
         }
     }
     Value::Array(samples)
+}
+
+#[test]
+fn costume_system_waits_for_gameplay_before_reading_session_assets() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    install(&mut app);
+    for phase in [crate::GameState::Loading, crate::GameState::MainMenu] {
+        app.insert_resource(State::new(phase));
+        app.update();
+        assert!(!app.world().contains_resource::<crate::assets::GameDefinition>());
+    }
 }
 
 #[test]

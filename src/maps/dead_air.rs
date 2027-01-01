@@ -112,6 +112,7 @@ pub(super) fn install(app: &mut App) {
     install_poster(app);
     stage::install(app);
     cast::install(app);
+    crew::install(app);
     bulkheads::install(app);
     carrier::install(app);
     fabrication::install(app);
