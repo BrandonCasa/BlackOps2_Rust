@@ -161,6 +161,10 @@ pub(super) fn install(app: &mut App) {
     if app.get_sub_app(RenderApp).is_none() {
         return;
     }
+    app.add_systems(
+        Update,
+        exports::fit_props.run_if(in_state(GameState::Playing)),
+    );
     if !app.is_plugin_added::<bevy_light::LightPlugin>() {
         app.add_plugins(bevy_light::LightPlugin);
     }

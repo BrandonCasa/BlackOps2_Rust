@@ -3,60 +3,22 @@
 //! A bench has its origin at the deck centre, parts at the mounting plane.
 use super::*;
 use crate::assets::{GameDefinition, native_scene};
-use crate::maps::dead_air::stage::{Surface, asset_surface, exports::Models};
-use bevy::world_serialization::WorldAssetRoot;
+use crate::maps::dead_air::stage::exports::RigidProp;
 #[cfg(feature = "renzora")]
-use bevy::{light as bevy_light, pbr as bevy_pbr};
+use bevy::light as bevy_light;
+use bevy::world_serialization::WorldAssetRoot;
 use bevy_light::SpotLight;
-use bevy_pbr::MeshMaterial3d;
-use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 
 #[derive(Component)]
 struct Socket(usize);
-
-#[derive(Component)]
-struct Pending(Handle<Gltf>);
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         OnEnter(GameState::StartingSession),
         hardware.after(setup).in_set(SessionSetup::World),
     )
-    .add_systems(
-        Update,
-        (fit, show_collected).run_if(in_state(GameState::Playing)),
-    );
-}
-
-// Use the map's opaque forward pass so the imported PBR maps receive
-// the same room reflection probe and atmospheric lighting as the deck.
-fn fit(
-    mut commands: Commands,
-    pending: Query<(Entity, &Pending)>,
-    models: Models,
-    mut materials: ResMut<Assets<Surface>>,
-) {
-    for (entity, file) in &pending {
-        let Some(draws) = models.read(&file.0) else {
-            continue;
-        };
-        let mut paints = HashMap::new();
-        for part in draws {
-            let paint = paints
-                .entry(part.source.id())
-                .or_insert_with(|| materials.add(asset_surface(part.material, false)));
-            commands.spawn((
-                ChildOf(entity),
-                Name::new(part.name),
-                part.mesh,
-                MeshMaterial3d(paint.clone()),
-                part.bounds,
-                part.transform,
-            ));
-        }
-        commands.entity(entity).remove::<Pending>();
-    }
+    .add_systems(Update, show_collected.run_if(in_state(GameState::Playing)));
 }
 
 fn stand_in(
@@ -107,7 +69,7 @@ fn hardware(
                     .spawn((
                         ChildOf(entity),
                         Name::new("Deck Shaker / service bench"),
-                        Pending(server.load(concat!(
+                        RigidProp(server.load(concat!(
                             "embedded://",
                             env!("CARGO_PKG_NAME"),
                             "/maps/dead_air/art/deck_shaker_bench.glb"

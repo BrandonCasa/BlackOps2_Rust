@@ -14,6 +14,12 @@ To produce a runtime copy, clear pose transforms and select the visible meshes i
 
 The Ellis Pike scene contains the fitted surfaces and the second UV set for baked color variation. The pressure hoses blend between the head sockets and the upper spine at the tank valves. The harness uses the suit's interpolated weights. Export from this scene by following Mara's delivery steps with Sea wear active, a collapse ratio of 0.449 and Ellis rig.001 as the armature. The checked GLB has 97,113 triangles, 17 primitives, 122 joints and 52 weighted joints.
 
+## Kit Beaumont
+
+`kit.blend` contains the broadcast parka, shearling boots, cord trousers, goggles, headphones and field recorder. The active Kit Beaumont scene carries the third player's 122-joint armature. The recorder rides the upper spine, the belt hardware follows the lumbar joint, and the record sleeve hangs from the pelvis. The headset follows the head independently.
+
+For export, use the rig in its rest pose. On a copy, apply the garment modifiers with armature deformation off, join the visible pieces with the parka active and bind to Kit rig.001. Normalize to four influences and triangulate. Use UVMap for the first channel and Salt for the second. Export the armature and garment only with the same axis and skin settings as Mara.
+
 ## Material sources
 
 Poly Haven provides the following CC0 scans. The Blender sources pack the images used for the final materials and bake. The embedded GLBs carry PNG textures, including tangent-space normals and combined occlusion, roughness and metallic maps.

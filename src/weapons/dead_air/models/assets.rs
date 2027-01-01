@@ -35,7 +35,10 @@ catalogue! {
     RIPTIDE => "riptide.glb",
     CUTLASS => "cutlass.glb",
     MORSE => "morse.glb",
+    CORONA => "corona.glb",
+    RELAY => "relay.glb",
     SIREN => "siren.glb",
+    UNDERTOW => "undertow.glb",
 }
 
 pub(super) fn install(app: &mut App) {

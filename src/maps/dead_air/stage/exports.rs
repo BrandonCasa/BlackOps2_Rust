@@ -143,3 +143,43 @@ fn joint_reordering_preserves_the_native_bind_basis_and_filters_extra_skins() {
     let mut native = world.query_filtered::<&SkinnedMesh, Without<Garment>>();
     assert_eq!(native.single(&world).unwrap().joints, [arm, elbow]);
 }
+
+/// A rigid station prop waiting for its complete material set.
+#[derive(Component)]
+pub(crate) struct RigidProp(pub Handle<Gltf>);
+
+#[derive(Component)]
+pub(crate) struct FittedProp;
+
+// Use the map's opaque forward pass so the imported PBR maps receive
+// the same room reflection probe and atmospheric lighting as the deck.
+pub(super) fn fit_props(
+    mut commands: Commands,
+    pending: Query<(Entity, &RigidProp)>,
+    models: Models,
+    mut materials: ResMut<Assets<super::Surface>>,
+) {
+    for (entity, file) in &pending {
+        let Some(draws) = models.read(&file.0) else {
+            continue;
+        };
+        let mut paints = std::collections::HashMap::new();
+        for part in draws {
+            let paint = paints
+                .entry(part.source.id())
+                .or_insert_with(|| materials.add(super::asset_surface(part.material, false)));
+            commands.spawn((
+                ChildOf(entity),
+                Name::new(part.name),
+                part.mesh,
+                bevy_pbr::MeshMaterial3d(paint.clone()),
+                part.bounds,
+                part.transform,
+            ));
+        }
+        commands
+            .entity(entity)
+            .remove::<RigidProp>()
+            .insert(FittedProp);
+    }
+}

@@ -1,6 +1,7 @@
 //! Station 09 vending machines. The standard purchase, bottle, perk row,
 //! four-slot limit and loss rules all consume the same perk definitions.
 
+use super::stage::exports::RigidProp;
 use super::{deck, wings};
 use crate::{
     GameState,
@@ -49,7 +50,11 @@ const VENDORS: [Vendor; 3] = [
         name: "Shortwave Soda",
         price: 2250,
         bottle: "perk.deadshot",
-        cabinet_scene: "model_export/zombie_vending_jugg_on_lod0.glb#Scene0",
+        cabinet_scene: concat!(
+            "embedded://",
+            env!("CARGO_PKG_NAME"),
+            "/maps/dead_air/art/shortwave.glb"
+        ),
         bottle_scene: "model_export/t6_wpn_zmb_perk_bottle_deadshot_world_lod0.glb#Scene0",
         position: Vec3::new(-50.24, wings::RISE, 4.2),
         yaw: -FRAC_PI_2,
@@ -160,6 +165,7 @@ pub(super) fn configure(game: &mut GameDefinition) {
 pub(super) fn install(app: &mut App) {
     if app.get_sub_app(RenderApp).is_some() {
         bevy::asset::embedded_asset!(app, "frequencies/shortwave.svg");
+        bevy::asset::embedded_asset!(app, "art/shortwave.glb");
         bevy::asset::embedded_asset!(app, "frequencies/safe_harbor.svg");
         bevy::asset::embedded_asset!(app, "frequencies/brass_catcher.svg");
         app.add_observer(mount)
@@ -203,6 +209,27 @@ fn mount(
     let Some(vendor) = VENDORS.iter().find(|v| v.id == perk.0) else {
         return;
     };
+    // Cabinet feet and the dispenser niche are registered to the same base
+    // as the machine's interaction shape. The bottle is part of the casting.
+    if vendor.cabinet_scene.starts_with("embedded://") {
+        commands
+            .entity(event.entity)
+            .insert((
+                Name::new(vendor.name),
+                RigidProp(server.load(vendor.cabinet_scene)),
+            ))
+            .with_child((
+                bevy_light::PointLight {
+                    color: Color::srgb_u8(255, 194, 128),
+                    intensity: 74.,
+                    range: 0.68,
+                    radius: 0.036,
+                    ..default()
+                },
+                Transform::from_xyz(-0.05, 1.30, 0.40),
+            ));
+        return;
+    }
     // Leave the cabinet on the existing interaction and collision transform.
     // The rotating bottle and lamp travel with the power-on animation.
     commands
@@ -308,20 +335,28 @@ pub(crate) fn inspect(world: &mut World) -> serde_json::Value {
         &Transform,
         &PerkMachine,
         Has<bevy::world_serialization::WorldAssetRoot>,
+        Has<super::stage::exports::FittedProp>,
     )>();
     let mut players = world.query_filtered::<(&PerkInventory, &WeaponInventory), With<Player>>();
     let Ok((perks, inventory)) = players.single(world) else {
         return serde_json::Value::Null;
     };
-    let machines: Vec<_> = cabinets.iter(world).filter_map(|(usable, pose, machine, mesh)| {
-        let InteractionAction::Perk { perk } = &usable.source.action else { return None };
-        let v = VENDORS.iter().find(|v| v.id == perk.0)?;
-        Some(json!({
-            "id": v.id, "name": v.name, "price": v.price, "online": machine.online(), "mesh": mesh, "temporary_native_scene": v.cabinet_scene,
-            "owned": perks.owned.contains(perk), "position": pose.translation.to_array(),
-            "button": crate::interactions::perk_use_point(pose).to_array(),
-        }))
-    }).collect();
+    let machines: Vec<_> = cabinets
+        .iter(world)
+        .filter_map(|(usable, pose, machine, native, fitted)| {
+            let InteractionAction::Perk { perk } = &usable.source.action else {
+                return None;
+            };
+            let v = VENDORS.iter().find(|v| v.id == perk.0)?;
+            Some(json!({
+                "id": v.id, "name": v.name, "price": v.price, "online": machine.online(),
+                "mesh": if v.cabinet_scene.starts_with("embedded://") { fitted } else { native },
+                "cabinet_scene": v.cabinet_scene,
+                "owned": perks.owned.contains(perk), "position": pose.translation.to_array(),
+                "button": crate::interactions::perk_use_point(pose).to_array(),
+            }))
+        })
+        .collect();
     let game = world.resource::<GameDefinition>();
     let salvage = world.resource::<Salvage>();
     json!({
@@ -358,6 +393,16 @@ mod tests {
                 .unwrap();
             assert!(icon.path.ends_with(&format!("/{}.svg", &vendor.id[5..])));
             for scene in [vendor.cabinet_scene, vendor.bottle_scene] {
+                if scene.starts_with("embedded://") {
+                    let path = scene.rsplit('/').next().unwrap();
+                    assert!(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("src/maps/dead_air/art")
+                            .join(path)
+                            .is_file()
+                    );
+                    continue;
+                }
                 assert!(
                     game.content
                         .presentations

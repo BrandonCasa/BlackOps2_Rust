@@ -246,12 +246,22 @@ impl Arms {
             let pole = upper + basis * pose.elbows[side] / 25.4;
             let (mut swing, mut fold) =
                 aim_bend(upper, lower, desired - shoulder.translation, pole);
-            if placement.stock > 0. {
-                let right = basis * pose.root.rotation * Vec3::Z;
-                let lateral = (pose.root.rotation.inverse() * (next - pose.root.translation)).z;
-                if let Some(corrected) =
-                    contact::clear_stock(fold * lower, right, (lateral - placement.stock) / 25.4)
-                {
+            let local = pose.root.rotation.inverse() * (next - pose.root.translation);
+            let clearance = if placement.stock > 0. {
+                Some((Vec3::Z, (local.z - placement.stock) / 25.4))
+            } else if kind == Mechanism::Relay && side == 1 {
+                // As the battery tilts out, keep the elbow on its near side.
+                let out = pose.feed.rotation * -Vec3::Z;
+                let lateral = (local - pose.feed.translation).dot(out);
+                let reach = super::hold(pose.loading.feed, 0.33, 0.41, 0.565, 0.66);
+                let gap = (lateral - 109.) / 25.4;
+                Some((out, lower.length() + reach * (gap - lower.length())))
+            } else {
+                None
+            };
+            if let Some((axis, limit)) = clearance {
+                let right = basis * pose.root.rotation * axis;
+                if let Some(corrected) = contact::clear_stock(fold * lower, right, limit) {
                     let line = desired - corrected - shoulder.translation;
                     let direction = line.normalize_or_zero();
                     shoulder.translation += line - direction * upper.length();

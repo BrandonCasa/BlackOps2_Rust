@@ -35,6 +35,7 @@ macro_rules! outfits {
 outfits! {
     0 => "mara.glb",
     1 => "ellis.glb",
+    2 => "kit.glb",
 }
 
 pub(super) fn install(app: &mut App) {

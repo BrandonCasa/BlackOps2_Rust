@@ -85,7 +85,7 @@ impl Mechanism {
             Corona => [Vec3::new(-326., -84., 0.), Vec3::new(-304., -97., -18.)],
             Siren => [Vec3::new(-776., -95., 0.), Vec3::new(-487., -95., 0.)],
             Relay => [Vec3::new(-759., -123., 0.), Vec3::new(-185., -77., 0.)],
-            Undertow => [Vec3::new(-410., -74., 0.), Vec3::new(-114., -50., 0.)],
+            Undertow => [Vec3::new(-410., -74., 0.), Vec3::new(-72., -76., 0.)],
         }
     }
 
@@ -98,7 +98,7 @@ impl Mechanism {
             Corona => (-286., -47.),
             Siren => (-728., -43.),
             Relay => (-708., -70.),
-            Undertow => (-371., -45.),
+            Undertow => (-365., -35.),
         };
         Vec3::new(x, y, 0.)
     }
@@ -349,7 +349,7 @@ pub(crate) struct Motion {
     trigger: Transform,
     bolt: Transform,
     feed: Transform,
-    feed_phase: f32,
+    loading: Loading,
     piston: Transform,
     pump: Transform,
     rotor: Transform,
@@ -445,7 +445,7 @@ impl Motion {
         let rotation = |v: Vec3| angle(v.x, v.y, v.z);
         let mut v = Motion {
             root: hinged(grip, rotation(pose.angles), pose.travel),
-            feed_phase: load.feed,
+            loading: load,
             pull: pose.pull,
             elbows: pose.elbows,
             fingers: pose.digits,
@@ -470,7 +470,7 @@ impl Motion {
             Harpoon => Vec3::new(-764., -92., 0.),
             Siren => Vec3::new(-619., -72., 0.),
             Relay => Vec3::new(-367., -117., 0.),
-            Undertow => Vec3::new(-554., -15., -28.),
+            Undertow => Vec3::new(-223., -71., 0.),
             Cutlass => Vec3::new(-516., -44., 0.),
             Corona => Vec3::new(-225., -19., 0.),
         };
