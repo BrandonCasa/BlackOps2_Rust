@@ -3,13 +3,13 @@
 use super::*;
 use crate::maps::dead_air::stage::{Surface, surface, weapon_surface};
 use bevy::ecs::system::EntityCommands;
-#[cfg(feature = "renzora")]
-use bevy::pbr as bevy_pbr;
 use bevy::{
     camera::visibility::{NoFrustumCulling, RenderLayers},
     render::RenderApp,
     world_serialization::WorldInstanceReady,
 };
+#[cfg(feature = "renzora")]
+use bevy::{light as bevy_light, pbr as bevy_pbr};
 use bevy_pbr::MeshMaterial3d;
 use std::{
     collections::HashMap,
@@ -282,7 +282,11 @@ fn mount(
     for piece in pieces {
         let mut part = commands.spawn((ChildOf(tag), piece.clone(), Transform::from_matrix(local)));
         if held {
-            part.insert((RenderLayers::layer(1), NoFrustumCulling));
+            part.insert((
+                RenderLayers::layer(1),
+                NoFrustumCulling,
+                bevy_light::NotShadowCaster,
+            ));
         }
     }
 }

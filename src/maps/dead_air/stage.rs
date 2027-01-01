@@ -18,11 +18,18 @@ use bevy::{
         render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError},
     },
 };
-use bevy_light::{DirectionalLight, GlobalAmbientLight, PointLight};
+use bevy_light::{
+    CascadeShadowConfigBuilder, DirectionalLight, GlobalAmbientLight, NotShadowCaster, PointLight,
+};
 use bevy_pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
     MaterialPlugin, MeshMaterial3d, StandardMaterial,
 };
+
+// World-space direction to the corona in storm.wesl and its linear light tint.
+const ECLIPSE: Vec3 = Vec3::new(0.43, 0.23, -1.);
+const ECLIPSE_TINT: Vec3 = Vec3::new(1., 0.565, 0.30);
+pub(crate) const SKY_FILL: Vec3 = Vec3::new(-0.64, 1., 0.62);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Finish {
@@ -91,22 +98,28 @@ impl MaterialExtension for Storm {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if let Some(fragment) = &mut descriptor.fragment {
-            match key.bind_group_data {
-                Finish::ViewModel => fragment.shader_defs.push("DA_VIEWMODEL".into()),
-                Finish::Horizon => fragment.shader_defs.push("DA_HORIZON".into()),
-                Finish::Metal => {}
-            }
-            if let Some(Some(target)) = fragment.targets.first_mut() {
-                target.format = crate::rendering::frame::NATIVE_COLOR_FORMAT;
-                target.blend = None;
-            }
+        if let Some(depth) = &mut descriptor.depth_stencil {
+            // Apply the sort bias above only to draw order, never to geometry.
+            depth.bias.constant = 0;
+        }
+        // Bevy also specializes this material for its depth-only shadow pass.
+        // Only the forward pass uses the native colour and stencil targets.
+        let Some(fragment) = &mut descriptor.fragment else {
+            return Ok(());
+        };
+        let Some(Some(target)) = fragment.targets.first_mut() else {
+            return Ok(());
+        };
+        target.format = crate::rendering::frame::NATIVE_COLOR_FORMAT;
+        target.blend = None;
+        match key.bind_group_data {
+            Finish::ViewModel => fragment.shader_defs.push("DA_VIEWMODEL".into()),
+            Finish::Horizon => fragment.shader_defs.push("DA_HORIZON".into()),
+            Finish::Metal => {}
         }
         if let Some(depth) = &mut descriptor.depth_stencil {
             depth.format = crate::rendering::frame::NATIVE_DEPTH_FORMAT;
             depth.depth_write_enabled = Some(true);
-            // Apply the sort bias above only to draw order, never to geometry.
-            depth.bias.constant = 0;
         }
         Ok(())
     }
@@ -131,8 +144,8 @@ pub(super) fn install(app: &mut App) {
     bevy::asset::embedded_asset!(app, "stage/storm.wesl");
     app.add_plugins(MaterialPlugin::<Surface>::default())
         .insert_resource(GlobalAmbientLight {
-            color: Color::srgb_u8(159, 195, 218),
-            brightness: 420.,
+            color: Color::srgb_u8(155, 190, 227),
+            brightness: 580.,
             ..default()
         })
         .add_systems(
@@ -223,6 +236,7 @@ fn assemble(
     commands.spawn((
         SessionEntity,
         Horizon,
+        NotShadowCaster,
         Name::new("The eye of the storm"),
         // The lower face coincides with the projected sea (-5 m) so wrecks
         // enter and leave the water as they pitch.
@@ -386,73 +400,111 @@ fn assemble(
             Transform::from_xyz(x, 0., z).with_rotation(Quat::from_rotation_y(yaw)),
         ));
     }
-    for (color, lux, direction) in [
-        (
-            Color::srgb_u8(161, 206, 255),
-            3800.,
-            Vec3::new(0.4, -0.83, 0.6),
-        ),
-        (
-            Color::srgb_u8(241, 146, 96),
-            1750.,
-            Vec3::new(-0.9, -0.28, -0.42),
-        ),
-    ] {
-        commands.spawn((
-            SessionEntity,
-            DirectionalLight {
-                color,
-                illuminance: lux,
-                ..default()
-            },
-            Transform::default().looking_to(direction, Vec3::Y),
-        ));
-    }
-    let mut lamp = |point: Vec3, color: Color| {
+    // The low key casts down the deck from the eclipse in storm.wesl. Spend
+    // the shadow resolution on the playable decks before the mist takes over.
+    commands.spawn((
+        SessionEntity,
+        DirectionalLight {
+            color: Color::linear_rgb(ECLIPSE_TINT.x, ECLIPSE_TINT.y, ECLIPSE_TINT.z),
+            illuminance: 3100.,
+            shadow_maps_enabled: true,
+            shadow_depth_bias: 0.008,
+            shadow_normal_bias: 1.4,
+            ..default()
+        },
+        CascadeShadowConfigBuilder {
+            num_cascades: 3,
+            first_cascade_far_bound: 8.,
+            maximum_distance: 68.,
+            ..default()
+        }
+        .build(),
+        Transform::default().looking_to(-ECLIPSE, Vec3::Y),
+    ));
+    commands.spawn((
+        SessionEntity,
+        DirectionalLight {
+            color: Color::srgb_u8(161, 206, 255),
+            illuminance: 740.,
+            ..default()
+        },
+        Transform::default().looking_to(-SKY_FILL, Vec3::Y),
+    ));
+    let mut lamp = |point: Vec3, color: Color, intensity: f32, range: f32, radius: f32| {
         commands.spawn((
             SessionEntity,
             PointLight {
                 color,
-                intensity: 52_000.,
-                range: 8.,
-                radius: 0.4,
+                intensity,
+                range,
+                radius,
                 ..default()
             },
             Transform::from_translation(point),
         ));
     };
     for &center in &super::BUILDINGS {
+        // Spill from the weapon rack and the two amber pendants on each
+        // awning. Offset the bulbs just clear of their metal housings.
+        lamp(
+            center + Vec3::new(-center.x.signum() * 3.48, 1.9, 0.),
+            rig::zone_color(center),
+            5600.,
+            3.9,
+            0.46,
+        );
         for sign in [-1., 1.] {
-            lamp(
-                center + Vec3::new(0., 2.9, sign * 3.4),
-                rig::zone_color(center),
-            );
+            for x in [-2.33, 2.33] {
+                lamp(
+                    center + Vec3::new(x, 2.76, sign * 3.06),
+                    Color::srgb_u8(255, 186, 114),
+                    17_000.,
+                    5.8,
+                    0.18,
+                );
+            }
         }
     }
     // Keep the centre aisles legible while the wings identify themselves
     // from the deck through distinct pools of light at their entrances.
     for (x, z, rgb) in [
-        (-37.5, -5.25, 0xff9349),
-        (-37.5, 5.25, 0xff9e42),
-        (-45., -5.25, 0xfa3643),
-        (-45., 5.25, 0xff4e46),
-        (-42., 0., 0xffbf58),
-        (-31., 0., 0xff6647),
-        (37.5, -5.25, 0xff295e),
-        (37.5, 5.25, 0x50ffae),
-        (46.5, -5.25, 0x39caea),
-        (46.5, 5.25, 0xffab55),
-        (42., 0., 0x82fcff),
-        (31., 0., 0x30eed4),
+        (-37.5, -5.25, 0xffac69),
+        (-37.5, 5.25, 0xffc389),
+        (-46.5, -5.25, 0xff6053),
+        (-46.5, 5.25, 0xff7450),
+        (-42., 0., 0xffd195),
+        (-31., 0., 0xff8355),
+        (37.5, -5.25, 0xff5079),
+        (37.5, 5.25, 0x89ffc9),
+        (46.5, -5.25, 0x7ed6ff),
+        (46.5, 5.25, 0xffbc79),
+        (42., 0., 0xb6f6ff),
+        (31., 0., 0x6cf4e1),
     ] {
         lamp(
             Vec3::new(x, 3.7 + super::wings::floor(x), z),
             Color::srgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8),
+            49_000.,
+            8.,
+            0.45,
         );
     }
     for x in [-2.8, 2.8] {
         for z in [-2.8, 2.8] {
-            lamp(Vec3::new(x, 2.4, z), Color::srgb_u8(255, 64, 30));
+            lamp(
+                Vec3::new(x, 2.68, z),
+                Color::srgb_u8(255, 72, 43),
+                26_000.,
+                6.5,
+                0.32,
+            );
         }
     }
+    lamp(
+        Vec3::Y * 8.8,
+        Color::srgb_u8(86, 252, 255),
+        62_000.,
+        7.5,
+        1.2,
+    );
 }

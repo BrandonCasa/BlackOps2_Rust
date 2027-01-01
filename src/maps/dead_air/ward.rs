@@ -4,9 +4,9 @@ use super::{stage::rig::Model, wings};
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 
-const STEEL: u32 = 0x8dafa7;
+const STEEL: u32 = 0x8dafa7 | Model::METAL;
 const TILE: u32 = 0xc9d3bd;
-const PIPE: u32 = 0xa75530;
+const PIPE: u32 = 0xa75530 | Model::METAL;
 const ENAMEL: u32 = 0x215754;
 const BLACK: u32 = 0x101920;
 const VEIN: u32 = 0x5a1731;

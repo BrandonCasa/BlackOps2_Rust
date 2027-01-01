@@ -77,11 +77,11 @@ pub(super) fn collision(commands: &mut Commands) {
 
 const LAMP: u32 = 0x1000000;
 const BLACK: u32 = 0x11242e;
-const IRON: u32 = 0x365061;
+const IRON: u32 = 0x365061 | Model::METAL;
 const WHITE: u32 = 0xdde5d8;
 const GOLD: u32 = 0xffb42f;
 const RED: u32 = 0xff4b28;
-const BRASS: u32 = 0xaa602b;
+const BRASS: u32 = 0xaa602b | Model::METAL;
 const ICE: u32 = 0x45e4fa;
 
 fn gallery() -> Model {

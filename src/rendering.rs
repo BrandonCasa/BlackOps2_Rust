@@ -455,6 +455,17 @@ fn source_camera_constants(
         *triggered_bank = FogBank::default();
     }
     let bank = match map.as_deref() {
+        Some(crate::maps::MapId::DeadAir) => {
+            use crate::maps::dead_air::stage::SKY_FILL;
+            // Native rigs have a single primary light and no station mesh
+            // in their ray scene. Use the unoccluded sky, not the low sun
+            // that would otherwise shine through the mast and the hangars.
+            let direction = SKY_FILL.normalize();
+            sun.dir = Vec3::new(direction.x, -direction.z, direction.y);
+            let peak = sun.diffuse_color.truncate().max_element();
+            sun.diffuse_color = (Vec3::new(0.56, 0.74, 0.93) * peak).extend(1.);
+            2
+        }
         Some(crate::maps::MapId::Origins) => {
             let weather = weather.expect("Origins weather");
             sun.diffuse_color = weather.sun_diffuse();

@@ -3,9 +3,9 @@
 use super::rig::Model;
 use bevy::prelude::*;
 
-const IRON: u32 = 0x142230;
-const STEEL: u32 = 0x788a89;
-const BRASS: u32 = 0xab682f;
+const IRON: u32 = 0x142230 | Model::METAL;
+const STEEL: u32 = 0x788a89 | Model::METAL;
+const BRASS: u32 = 0xab682f | Model::METAL;
 const BONE: u32 = 0xe4d9bf;
 const RED: u32 = 0x1ff341a;
 const LAMP: u32 = 0x1ffd383;

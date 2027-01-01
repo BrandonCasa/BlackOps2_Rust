@@ -6,10 +6,10 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 mod props;
 
 const GLOW: u32 = 0x1000000;
-const IRON: u32 = 0x1c292e;
+const IRON: u32 = 0x1c292e | Model::METAL;
 const PAINT: u32 = 0x405563;
-const STEEL: u32 = 0x90a7a7;
-const COPPER: u32 = 0xb0653c;
+const STEEL: u32 = 0x90a7a7 | Model::METAL;
+const COPPER: u32 = 0xb0653c | Model::METAL;
 const CREAM: u32 = 0xe2d6af;
 const RED: u32 = 0xff401e;
 const GOLD: u32 = 0xffb731;
@@ -23,6 +23,13 @@ fn color(c: u32) -> Color {
 pub(in crate::maps::dead_air) struct Model(Option<Mesh>);
 
 impl Model {
+    // All primitives share one draw. Their high byte selects a surface
+    // in storm.wesl, with GLOW taking precedence on illuminated lettering.
+    pub(in crate::maps::dead_air) const METAL: u32 = 1 << 25;
+    pub(in crate::maps::dead_air) const TIMBER: u32 = 1 << 26;
+    pub(in crate::maps::dead_air) const CLOTH: u32 = 1 << 27;
+    pub(in crate::maps::dead_air) const DECK: u32 = 1 << 28;
+
     pub(in crate::maps::dead_air) fn build(self) -> Mesh {
         let mut mesh = self.0.expect("non-empty rig");
         mesh.asset_usage = bevy::asset::RenderAssetUsages::RENDER_WORLD;
@@ -38,7 +45,14 @@ impl Model {
     ) {
         piece.transform_by(Transform::from_translation(position).with_rotation(rotation));
         let mut tint = color(paint).to_linear().to_f32_array();
-        tint[3] = if paint & GLOW != 0 { 0. } else { 1. };
+        tint[3] = match paint & 0xff00_0000 {
+            Self::DECK => 0.875,
+            Self::METAL => 0.75,
+            Self::TIMBER => 0.5,
+            Self::CLOTH => 0.25,
+            0 => 1.,
+            _ => 0.,
+        };
         piece.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![tint; piece.count_vertices()]);
         if let Some(mesh) = &mut self.0 {
             mesh.merge(&piece).expect("indexed rig primitives");
@@ -183,7 +197,11 @@ impl Model {
 
 pub(super) fn deck() -> Model {
     let mut m = Model::default();
-    m.panel(Vec3::NEG_Y * 0.38, Vec3::new(48., 0.76, 40.), PAINT);
+    m.panel(
+        Vec3::NEG_Y * 0.38,
+        Vec3::new(48., 0.76, 40.),
+        PAINT | Model::DECK,
+    );
     for normal in [Vec3::Z, Vec3::NEG_Z] {
         let span = 24;
         let along = Vec3::Y.cross(normal);
@@ -551,6 +569,26 @@ pub(super) fn station(center: Vec3) -> Model {
             }
             for x in [-1.8, 1.8] {
                 let port = wall + Vec3::new(x, 1.5, 0.);
+                // Armoured lamp feed with a removable junction box beneath
+                // the porthole. Mount the conduit proud of the wall ribs.
+                let box_face = port - Vec3::Y * 0.86 + edge * 0.06;
+                m.panel(box_face, Vec3::new(0.46, 0.52, 0.16), IRON);
+                m.panel(box_face + edge * 0.09, Vec3::new(0.39, 0.45, 0.04), PAINT);
+                for y in [-0.12, -0.06, 0., 0.06] {
+                    m.panel(
+                        box_face + edge * 0.12 + Vec3::Y * y,
+                        Vec3::new(0.28, 0.025, 0.04),
+                        IRON,
+                    );
+                }
+                let feed = box_face + edge * 0.016;
+                m.tube(feed + Vec3::Y * 0.26, feed + Vec3::Y * 0.57, 0.038, COPPER);
+                let riser = feed + Vec3::X * (x.signum() * 0.68);
+                m.tube(feed + Vec3::X * (x.signum() * 0.22), riser, 0.04, COPPER);
+                m.tube(riser, riser + Vec3::Y * 1.93, 0.04, COPPER);
+                for y in [0., 0.72, 1.66] {
+                    m.panel(riser + Vec3::Y * y, Vec3::new(0.15, 0.081, 0.12), IRON);
+                }
                 m.tube(port, port + edge * 0.045, 0.32, IRON);
                 m.hoop(port + edge * 0.068, edge, 0.28, 0.035, COPPER);
                 m.tube(
@@ -588,6 +626,27 @@ pub(super) fn station(center: Vec3) -> Model {
             IRON,
         );
         m.sign(label, edge * 2.632 + Vec3::Y * 3.85, edge, 0.7, accent);
+        // Drip cap, faceplate bolts and the two cantilever brackets below
+        // the overhanging light shelf.
+        m.panel(
+            edge * 2.61 + Vec3::Y * 4.37,
+            Vec3::new(5.96, 0.074, 0.42),
+            PAINT,
+        );
+        for x in [-2.6, 2.6] {
+            let post = wall + Vec3::X * x;
+            m.beam(post + Vec3::Y * 2.5, post + Vec3::Y * 3.23, 0.086, IRON);
+            m.beam(
+                post + Vec3::Y * 2.59,
+                post + Vec3::Y * 3.19 + edge * 0.74,
+                0.079,
+                PAINT,
+            );
+            for y in [3.46, 4.21] {
+                let pin = post + Vec3::Y * y + edge * 0.11;
+                m.tube(pin, pin + edge * 0.052, 0.041, STEEL);
+            }
+        }
         m.panel(
             edge * 2.77 + Vec3::Y * 3.27,
             Vec3::new(6.37, 0.145, 1.),
@@ -712,6 +771,41 @@ pub(super) fn mast() -> Model {
         let across = Vec3::Y.cross(normal);
         let face = normal * 2.43;
         m.sign("DEAD AIR", face + Vec3::Y * 3.78, normal, 0.58, RED);
+        // Rain-shedding louvres behind the signal tubes. Tilt each blade
+        // down towards the deck so its lip picks up the low sky.
+        for row in 0..17 {
+            m.add(
+                Cuboid::new(4.13, 0.023, 0.083).into(),
+                normal * 2.407 + Vec3::Y * (0.39 + row as f32 * 0.121),
+                Quat::from_rotation_y(normal.x.atan2(normal.z)) * Quat::from_rotation_x(0.56),
+                PAINT,
+            );
+        }
+        for y in [0.36, 2.38] {
+            let rail = face + normal * 0.042 + Vec3::Y * y;
+            m.beam(rail - across * 2.12, rail + across * 2.12, 0.086, IRON);
+            for stud in -3..=3 {
+                let bolt = rail + across * (stud as f32 * 0.66);
+                m.tube(bolt, bolt + normal * 0.072, 0.032, STEEL);
+            }
+        }
+        // A pair of cable drops runs from the sign ballast to either end
+        // of the grille. Keep the centre clear for the broadcast console.
+        for side in [-1., 1.] {
+            let anchor = face + across * (side * 1.89) + Vec3::Y * 2.82;
+            let terminal = face + across * (side * 0.84) + Vec3::Y * 2.82;
+            for point in [anchor, terminal] {
+                m.panel(
+                    point,
+                    across.abs() * 0.18 + Vec3::Y * 0.26 + normal.abs() * 0.164,
+                    PAINT,
+                );
+                m.tube(point, point + normal * 0.116, 0.046, COPPER);
+            }
+            let lead = normal * 0.11;
+            m.wire(anchor + lead, terminal + lead, 0.22);
+            m.wire(anchor + lead, terminal + lead, 0.35);
+        }
         for i in -6..=6 {
             let p = face + across * (i as f32 * 0.33);
             m.beam(p + Vec3::Y * 0.3, p + Vec3::Y * 2.41, 0.047, COPPER);

@@ -5,7 +5,7 @@ use super::*;
 const MAROON: u32 = 0x74201f;
 const TAR: u32 = 0x14161c;
 const AMBER: u32 = 0xff9f35;
-const BRASS: u32 = 0xc6873c;
+const BRASS: u32 = 0xc6873c | Model::METAL;
 
 // The wayfinding boards face the bow and stern. Keep the reverse sides
 // dark so the cross-deck view never shows two sets of directions.

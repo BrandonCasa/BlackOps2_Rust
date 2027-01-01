@@ -5,12 +5,12 @@ use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
 
 const INK: u32 = 0x140f1d;
-const WALNUT: u32 = 0x472123;
-const BRASS: u32 = 0xbe7739;
-const GOLD: u32 = 0xffce74;
+const WALNUT: u32 = 0x472123 | Model::TIMBER;
+const BRASS: u32 = 0xbe7739 | Model::METAL;
+const GOLD: u32 = 0xffce74 | Model::METAL;
 const PEARL: u32 = 0xf8e5ba;
-const VELVET: u32 = 0x83112b;
-const GARNET: u32 = 0x460d1a;
+const VELVET: u32 = 0x83112b | Model::CLOTH;
+const GARNET: u32 = 0x460d1a | Model::CLOTH;
 const GLOW: u32 = 0x1000000;
 const BULB: u32 = 0xffc460 | GLOW;
 const NEON: u32 = 0xff2349 | GLOW;

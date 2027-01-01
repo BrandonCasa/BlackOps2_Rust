@@ -5,9 +5,9 @@ use bevy::prelude::*;
 use std::f32::consts::TAU;
 
 const TAR: u32 = 0x151923;
-const STEEL: u32 = 0x445863;
+const STEEL: u32 = 0x445863 | Model::METAL;
 const RUST: u32 = 0x994229;
-const WOOD: u32 = 0x996245;
+const WOOD: u32 = 0x996245 | Model::TIMBER;
 const GOLD: u32 = 0xd18932;
 const BONE: u32 = 0xd8ccac;
 const LAMP: u32 = 0x1000000;
@@ -51,7 +51,11 @@ fn landing(m: &mut Model, p: Vec3, end: f32, signal: u32) {
         m.panel(
             board - Vec3::Y * 0.055,
             Vec3::new(0.386, 0.11, 3.96),
-            if i % 7 == 0 { WOOD } else { 0x694437 },
+            if i % 7 == 0 {
+                WOOD
+            } else {
+                0x694437 | Model::TIMBER
+            },
         );
     }
     for s in [-1., 1.] {

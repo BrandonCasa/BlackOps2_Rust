@@ -124,8 +124,8 @@ pub(super) fn hall(side: f32) -> Model {
     m
 }
 
-const IRON: u32 = 0x162635;
-const BRASS: u32 = 0xb27139;
+const IRON: u32 = 0x162635 | Model::METAL;
+const BRASS: u32 = 0xb27139 | Model::METAL;
 const WHITE: u32 = 0xe1e4cf;
 
 pub(super) fn apron(side: f32) -> Model {
@@ -137,7 +137,7 @@ pub(super) fn apron(side: f32) -> Model {
     m.panel(
         deck - Vec3::Y * 0.4,
         Vec3::new(24., 0.8, 40.),
-        if west { 0x61463f } else { 0x385369 },
+        (if west { 0x61463f } else { 0x385369 }) | Model::DECK,
     );
     let grade = Quat::from_rotation_z(-RISE.atan2(RUN));
     let ramp = Vec3::new(side * 27., -side * RISE * 0.5, 0.);
@@ -146,7 +146,7 @@ pub(super) fn apron(side: f32) -> Model {
         Cuboid::new(length, 0.65, 40.).into(),
         ramp - grade * Vec3::Y * 0.325,
         grade,
-        0x38495b,
+        0x38495b | Model::DECK,
     );
     for i in -6..=6 {
         let z = i as f32 * 3.;
