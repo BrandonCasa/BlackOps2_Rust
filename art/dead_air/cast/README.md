@@ -20,6 +20,14 @@ The Ellis Pike scene contains the fitted surfaces and the second UV set for bake
 
 For export, use the rig in its rest pose. On a copy, apply the garment modifiers with armature deformation off, join the visible pieces with the parka active and bind to Kit rig.001. Normalize to four influences and triangulate. Use UVMap for the first channel and Salt for the second. Export the armature and garment only with the same axis and skin settings as Mara.
 
+## Dr. June Park
+
+`june.blend` fits the fourth survivor slot. June and Mara share the station's
+oilskin and protective headgear. June has a longer coat, a shoulder cape,
+twin respirator cartridges, reflective trim and a medical bag sling.
+Preserve the 122 joint names when editing the outfit. The runtime binds
+the skin to the local or remote survivor's existing animation rig.
+
 ## Material sources
 
 Poly Haven provides the following CC0 scans. The Blender sources pack the images used for the final materials and bake. The embedded GLBs carry PNG textures, including tangent-space normals and combined occlusion, roughness and metallic maps.

@@ -273,9 +273,15 @@ def _visuals(client, row):
 
 
 def _review_cases(only):
-    rows = tuple(row for row in GUNS if only is None or row[0] == only)
-    _require(rows, f"Unknown range weapon {only!r}")
-    return rows
+    if only is None:
+        return GUNS
+    # Run selected families in priority order without restarting the client.
+    catalog = {row[0]: row for row in GUNS}
+    names = [name.strip() for name in only.split(",")]
+    for name in names:
+        _require(name in catalog, f"Unknown range weapon {name!r}")
+    _require(len(names) == len(set(names)), f"Duplicate range weapon in {only!r}")
+    return tuple(catalog[name] for name in names)
 
 
 def validate(client):

@@ -1,6 +1,6 @@
 # Station 09 watch
 
-The three performances in [watch.blend](../actions/watch.blend) run on the native zombie rig. The live actor supplies the body, face, wound visibility and lower-body gait. The Diver wears a pressure helmet and flexible neck seal. The Rigger wears a storm helmet with a caged lamp and rain curtain. The Signalman uses the original clothing.
+The three performances in [watch.blend](../actions/watch.blend) run on the native zombie rig. The live actor supplies the body, face, wound visibility and lower-body gait. The Diver wears a pressure helmet and flexible neck seal. The Rigger wears a storm helmet with a caged lamp and rain curtain. The Signalman wears a headset with a boom microphone and weather guard.
 
 ## Diver
 
@@ -15,6 +15,12 @@ For [diver.glb](../../../src/maps/dead_air/art/crew/diver.glb), select `Diver.He
 [rigger.blend](rigger.blend) contains the editable **Rigger | workshop** and **Rigger | bound delivery** scenes. The storm shell carries a steel visor, clamped hearing seals, a crossed lamp guard, concentric amber lenses and an insulated power lead with ferrules. The workshop keeps fifteen components, including the curved cable. The same units and export settings as the Diver apply to `Rigger.Head`, `Rigger.Drape` and `Rigger | skeleton`.
 
 The [Rigger glTF](../../../src/maps/dead_air/art/crew/rigger.glb) contains 34,740 triangles and a 73-joint palette. All 3,259 exported rain curtain vertices blend between `j_head` and `j_neck`. The lamp uses separate emissive materials for the core and its condensing rings.
+
+## Signalman
+
+[signalman.blend](signalman.blend) adapts the Rigger's equipment into a radio headset. The **Signalman | workshop** scene keeps a compressed brow band, burgundy receiver cups, a curved insulated boom, brass fittings and a microphone with seven slats. The same export settings apply to `Signalman.Head`, `Signalman.Guard` and `Signalman | skeleton` in **Signalman | bound delivery**.
+
+The [Signalman glTF](../../../src/maps/dead_air/art/crew/signalman.glb) contains 30,204 triangles and a 73-joint palette. All 3,258 exported weather guard vertices blend between `j_head` and `j_neck`.
 
 ## Surface credits
 

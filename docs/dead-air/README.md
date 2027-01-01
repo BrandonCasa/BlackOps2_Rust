@@ -105,6 +105,20 @@ All three can appear in the Mystery Box. Shoot a live Siren beacon with the
 Relay-9 to trigger an early blast for double damage. Shoot the Undertow
 vortex with it to electrify the whole current and double its final damage.
 
+## Cargo racks
+
+Look on the inward-facing side of the deck cargo. The explosive Corona
+revolver is the cheaper alternative to the three emitters. Aim at a surface
+near the group to detonate the shot.
+
+| Weapon | Points | Magazine | Pack-a-Punch | Upgraded magazine |
+| --- | ---: | ---: | --- | ---: |
+| Cutlass | 1,000 | 7 | Broadside | 10 |
+| Riptide-36 | 1,250 | 36 | Whitewater | 54 |
+| Harpoon | 1,500 | 5 | Leviathan | 9 |
+| Morse M4 | 1,750 | 28 | Mayday | 42 |
+| Corona | 2,250 | 6 | Solar Flare | 12 |
+
 ## Cast and audio
 
 The original Station 09 dialogue was performed with [ElevenLabs](https://elevenlabs.io/)
@@ -116,8 +130,23 @@ The station score, radio cues and handling sounds were created with OpenAI Sound
 
 ## Development notes
 
-The gallery above shows earlier development builds. The workshop, vending
-machines and character models are under revision. Riptide, Cutlass, Morse,
-Harpoon and Corona require their respective Blender exports before they can
-be equipped. The gameplay checks for those weapons require the finished
-exports. The solo route and network survival currently have different objectives.
+The gallery above shows earlier development builds. The solo route and
+network survival currently have different objectives. The editable Blender
+files cover [all eight weapons](../../art/dead_air/weapons/README.md),
+[four survivors](../../art/dead_air/cast/README.md) and
+[the infected crew](../../art/dead_air/crew/README.md).
+
+For a faster local build on Windows, run these commands in PowerShell at
+the repository root with the client assets installed.
+
+```powershell
+$env:CARGO_PROFILE_DEV_DEBUG='0'
+$env:CARGO_PROFILE_DEV_DEBUG_ASSERTIONS='false'
+cargo build --locked --profile dev --config profile.dev.package.origins.opt-level=0 --bin origins
+if ($LASTEXITCODE -eq 0) { & .\target\debug\origins.exe --map deadair }
+```
+
+The BRP validator requires a separate client built with `--features dev-tools`.
+Its `dead-air-range` scenario checks both versions of every weapon by default.
+Set `DEAD_AIR_REVIEW_WEAPON` to a comma-separated selection such as
+`corona,harpoon` to repeat a subset in one session.

@@ -194,7 +194,6 @@ pub(super) fn grips(kind: Mechanism) -> [Grip; 2] {
                 stock: 0.,
             },
         ],
-        _ => default(),
     }
 }
 

@@ -29,6 +29,13 @@ class StationRange(unittest.TestCase):
             with self.assertRaises(ValidationFailure):
                 _review_cases(typo)
 
+    def test_review_batch_preserves_order_and_rejects_partial_matches(self):
+        self.assertEqual(_review_cases("relay, corona"),
+                         (("relay", 9, 18, 0.37), ("corona", 6, 12, 0.44)))
+        for invalid in ("relay,", "relay,relay", "relay,unknown"):
+            with self.assertRaises(ValidationFailure):
+                _review_cases(invalid)
+
     def test_front_and_rear_must_both_meet_the_camera_axis(self):
         rear, front = [0., .0002, -.25], [0., -.0001, -.7]
         self.assertEqual(_check_sights(dict(sights_in_camera=[rear, front]))["error_mm"], [.2, .1])
