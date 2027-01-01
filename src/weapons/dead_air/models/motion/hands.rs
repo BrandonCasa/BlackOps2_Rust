@@ -5,6 +5,7 @@
 use super::{Mechanism, Motion, RestPose, Rig};
 use bevy::{prelude::*, world_serialization::WorldInstanceReady};
 use std::f32::consts::FRAC_PI_2;
+mod contact;
 
 #[derive(Component)]
 pub(super) struct Arms {
@@ -15,6 +16,7 @@ pub(super) struct Arms {
     fingers: [Entity; 4],
     grip: [Entity; 3],
     thumbs: [Entity; 2],
+    knuckles: [[Entity; 5]; 2],
 }
 
 pub(super) fn bind(
@@ -63,6 +65,22 @@ impl Arms {
                 find("j_index_ri_2")?,
             ],
             thumbs: [find("j_thumb_ri_1")?, find("j_thumb_le_1")?],
+            knuckles: [
+                [
+                    find("j_thumb_ri_0")?,
+                    find("j_index_ri_0")?,
+                    find("j_mid_ri_0")?,
+                    find("j_ring_ri_0")?,
+                    find("j_pinky_ri_0")?,
+                ],
+                [
+                    find("j_thumb_le_0")?,
+                    find("j_index_le_0")?,
+                    find("j_mid_le_0")?,
+                    find("j_ring_le_0")?,
+                    find("j_pinky_le_0")?,
+                ],
+            ],
             grip: [
                 find("j_mid_ri_1")?,
                 find("j_ring_ri_1")?,
@@ -181,6 +199,7 @@ impl Arms {
                     + middle.rotation
                         * Quat::from_rotation_z(curl[1].to_radians())
                         * tip.translation);
+        let fit = contact::grips(kind);
         for (side, grip) in kind.grips().into_iter().enumerate() {
             let chain = self.chains[side];
             let hand = pose.hands[side];
@@ -200,21 +219,46 @@ impl Arms {
             } else {
                 support
             };
-            let roll = hand.rotation;
-            let next = pose
-                .root
-                .transform_point(grip + hand.travel + roll * (local + offset - grip));
+            let placement = fit[side];
+            let roll = hand.rotation * placement.wrist;
+            let anchor = if side == 0 && placement.stock > 0. {
+                kind.trigger() + Vec3::new(8., -17., 8.)
+            } else {
+                grip
+            };
+            let next = pose.root.transform_point(
+                anchor
+                    + hand.travel
+                    + contact::feed_offset(kind, pose, side)
+                    + hand.rotation * placement.palm
+                    + roll * (local + offset - anchor),
+            );
             let desired = mount.translation + basis * (next - origin) / 25.4;
             // The scapula slides forward slightly as the arm reaches.
             // Preserve a small bend instead of snapping the elbow straight.
             let extension = desired - shoulder.translation;
+            let reach = if placement.stock > 0. { 3.65 } else { 1.86 };
             let slide =
-                (extension.length() - upper.length() - lower.length() + 0.46).clamp(0., 1.86);
+                (extension.length() - upper.length() - lower.length() + 0.46).clamp(0., reach);
             shoulder.translation += extension.normalize_or_zero() * slide;
             // Preserve the elbow's animated plane as we adapt the Blender
             // solve to this player's static hip/sight registration.
             let pole = upper + basis * pose.elbows[side] / 25.4;
-            let (swing, fold) = aim_bend(upper, lower, desired - shoulder.translation, pole);
+            let (mut swing, mut fold) =
+                aim_bend(upper, lower, desired - shoulder.translation, pole);
+            if placement.stock > 0. {
+                let right = basis * pose.root.rotation * Vec3::Z;
+                let lateral = (pose.root.rotation.inverse() * (next - pose.root.translation)).z;
+                if let Some(corrected) =
+                    contact::clear_stock(fold * lower, right, (lateral - placement.stock) / 25.4)
+                {
+                    let line = desired - corrected - shoulder.translation;
+                    let direction = line.normalize_or_zero();
+                    shoulder.translation += line - direction * upper.length();
+                    swing = Quat::from_rotation_arc(upper.normalize(), direction);
+                    fold = Quat::from_rotation_arc(lower.normalize(), corrected.normalize());
+                }
+            }
             shoulder.rotation = swing * shoulder.rotation;
             elbow.rotation = shoulder.rotation.inverse() * fold * forearm;
             let original = wrist.rotation;
@@ -244,6 +288,9 @@ impl Arms {
         }
         for (id, &angle) in self.fingers.into_iter().zip(&pose.fingers[6..]) {
             curl_joint(id, angle);
+        }
+        for (side, placement) in fit.into_iter().enumerate() {
+            placement.set_fingers(self, side, joints);
         }
     }
 }

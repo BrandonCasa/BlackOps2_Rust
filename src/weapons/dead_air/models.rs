@@ -106,7 +106,7 @@ const DESIGNS: [Design; 8] = [
     Design {
         id: MORSE,
         packed: MAYDAY,
-        sight: [-573., -79., 75., 282.],
+        sight: [-602., -87., 68., 282.],
         colors: [0x9fef4e, 0xffe334],
         grip: Vec3::new(-572., -37., 0.),
     },
@@ -134,7 +134,7 @@ const DESIGNS: [Design; 8] = [
     Design {
         id: SIREN,
         packed: LAST_BROADCAST,
-        sight: [-756., -299.2, 25., 245.],
+        sight: [-683., -286., 143., 245.],
         colors: [0xff6325, 0xffd34b],
         grip: Vec3::new(-754., -22., 0.),
     },

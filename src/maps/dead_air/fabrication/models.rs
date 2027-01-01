@@ -116,20 +116,22 @@ fn hardware(
                         Visibility::Inherited,
                     ))
                     .id();
+                // The service sheet is on the negative-Z backplate. Place the
+                // light below the shade, on the operator's side of the sheet.
                 commands.spawn((
                     ChildOf(root),
                     SpotLight {
                         color: Color::srgb_u8(255, 201, 143),
-                        intensity: 790.,
+                        intensity: 1240.,
                         range: 1.93,
-                        radius: 0.045,
-                        inner_angle: 0.55,
-                        outer_angle: 1.21,
+                        radius: 0.09,
+                        inner_angle: 0.75,
+                        outer_angle: 1.33,
                         shadow_maps_enabled: true,
                         ..default()
                     },
-                    Transform::from_xyz(0.052, 1.847, -0.124)
-                        .looking_at(Vec3::new(0.052, 1.021, -0.18), Vec3::Z),
+                    Transform::from_xyz(0.052, 1.763, 0.227)
+                        .looking_at(Vec3::new(0.052, 1.087, -0.047), Vec3::Z),
                 ));
                 // Centreline through the three roller seats in the source asset.
                 deck.translation + Vec3::new(0.051, 1.024, 0.037)

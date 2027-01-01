@@ -34,6 +34,8 @@ macro_rules! catalogue {
 catalogue! {
     RIPTIDE => "riptide.glb",
     CUTLASS => "cutlass.glb",
+    MORSE => "morse.glb",
+    SIREN => "siren.glb",
 }
 
 pub(super) fn install(app: &mut App) {

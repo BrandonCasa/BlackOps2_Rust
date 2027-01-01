@@ -80,10 +80,10 @@ impl Mechanism {
         match self {
             Riptide => [Vec3::new(-312., -80., 0.), Vec3::new(-118., -36., 0.)],
             Cutlass => [Vec3::new(-680., -83., 0.), Vec3::new(-230., -41., 0.)],
-            Morse => [Vec3::new(-612., -92., 0.), Vec3::new(-201., -39., 0.)],
+            Morse => [Vec3::new(-620., -100., 0.), Vec3::new(-196., -51., 0.)],
             Harpoon => [Vec3::new(-948., -82., 0.), Vec3::new(-535., -54., 0.)],
             Corona => [Vec3::new(-326., -84., 0.), Vec3::new(-304., -97., -18.)],
-            Siren => [Vec3::new(-769., -65., 0.), Vec3::new(-439., -43., 0.)],
+            Siren => [Vec3::new(-776., -95., 0.), Vec3::new(-487., -95., 0.)],
             Relay => [Vec3::new(-759., -123., 0.), Vec3::new(-185., -77., 0.)],
             Undertow => [Vec3::new(-410., -74., 0.), Vec3::new(-114., -50., 0.)],
         }
@@ -93,10 +93,10 @@ impl Mechanism {
         let (x, y) = match self {
             Riptide => (-276., -31.),
             Cutlass => (-624., -45.),
-            Morse => (-572., -37.),
+            Morse => (-568., -59.),
             Harpoon => (-894., -36.),
             Corona => (-286., -47.),
-            Siren => (-729., -36.),
+            Siren => (-728., -43.),
             Relay => (-708., -70.),
             Undertow => (-371., -45.),
         };
@@ -349,6 +349,7 @@ pub(crate) struct Motion {
     trigger: Transform,
     bolt: Transform,
     feed: Transform,
+    feed_phase: f32,
     piston: Transform,
     pump: Transform,
     rotor: Transform,
@@ -444,6 +445,7 @@ impl Motion {
         let rotation = |v: Vec3| angle(v.x, v.y, v.z);
         let mut v = Motion {
             root: hinged(grip, rotation(pose.angles), pose.travel),
+            feed_phase: load.feed,
             pull: pose.pull,
             elbows: pose.elbows,
             fingers: pose.digits,
@@ -487,12 +489,18 @@ impl Motion {
                 let clasp = hold(load.feed, 0.0625, 0.1875, 0.75, 0.9375);
                 if clasp > 0. {
                     let palm = &mut v.hands[1];
-                    palm.travel += v.feed.rotation * Vec3::new(20., 26., -11.) * clasp;
+                    palm.travel += v.feed.rotation * Vec3::new(27., 29., 1.) * clasp;
                     palm.rotation = palm.rotation.slerp(
                         v.feed.rotation * Quat::from_rotation_x(89_f32.to_radians()),
                         clasp,
                     );
                 }
+                // Duck beneath the fore-end on both the reach and return.
+                let release = hold(load.feed, 0., 0.038, 0.075, 0.114)
+                    + hold(load.feed, 0.895, 0.936, 0.968, 1.);
+                v.hands[1].travel += Vec3::new(0., -31., -9.) * release;
+                v.hands[1].travel +=
+                    Vec3::new(0., 12., -30.) * hold(load.feed, 0.75, 0.776, 0.815, 0.852);
                 v.catch = hinged(
                     Vec3::new(-351., 8., 0.),
                     angle(0., 0., 24. * latch),
@@ -510,7 +518,7 @@ impl Motion {
                 );
                 v.bolt.translation.x = -72. * stroke.max(rack);
                 v.lever = hinged(
-                    Vec3::new(-345., 24., 0.),
+                    Vec3::new(-388., 41., 0.),
                     angle(0., 0., -12. * stroke),
                     Vec3::ZERO,
                 );
@@ -555,11 +563,19 @@ impl Motion {
                 }
                 if shells {
                     v.feed.translation = insert.feed;
-                    let target = pin - support + insert.feed + Vec3::new(-16., -35., -26.);
+                    let (seat, turn) = if kind == Cutlass {
+                        (Vec3::new(-31., -2.5, -9.), 11.)
+                    } else {
+                        (Vec3::new(-16., -35., -26.), 31.)
+                    };
+                    let target = pin - support + insert.feed + seat;
                     v.hands[1].travel = v.pump.translation.lerp(target, gate);
+                    if kind == Cutlass {
+                        v.hands[1].travel.y -= 28. * hold(gate, 0., 0.16, 0.79, 1.);
+                    }
                     let wrist = pose.wrists[1];
                     v.hands[1].rotation =
-                        angle(gate * (31. + insert.wrists[1].x), wrist.y, wrist.z);
+                        angle(gate * (turn + insert.wrists[1].x), wrist.y, wrist.z);
                 } else if load.feed <= 0. {
                     v.hands[1].travel = v.pump.translation;
                 }

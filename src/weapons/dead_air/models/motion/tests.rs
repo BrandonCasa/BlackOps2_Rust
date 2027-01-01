@@ -213,7 +213,7 @@ fn blender_takes_loop_with_matching_endpoints_and_keep_the_ik_poles_live() {
 #[test]
 fn fingers_follow_the_magazine_from_its_grasp_through_transfer() {
     for (kind, pin) in [
-        (Riptide, Vec3::new(-331., 50., -11.)),
+        (Riptide, Vec3::new(-324., 53., 1.)),
         (Morse, Vec3::new(-420., -125., 0.)),
         (Harpoon, Vec3::new(-764., -92., 0.)),
         (Siren, Vec3::new(-619., -72., 0.)),
@@ -235,9 +235,9 @@ fn fingers_follow_the_magazine_from_its_grasp_through_transfer() {
             if kind == Riptide {
                 // Resting left index offset measured on the hip-fire rig.
                 // The cassette top is at +42.2 mm and left wall at -17.6 mm.
-                let finger = palm + pose.hands[1].rotation * Vec3::new(5., -13., 3.);
+                let finger = palm + pose.hands[1].rotation * Vec3::new(7., -27., 0.);
                 let local = pose.feed.rotation.inverse() * (finger - pose.feed.translation);
-                assert!((45.0..51.0).contains(&local.y), "sample {k}: {local}");
+                assert!((49.0..55.0).contains(&local.y), "sample {k}: {local}");
                 assert!((-27.0..-22.0).contains(&local.z), "sample {k}: {local}");
             }
             assert!(
