@@ -42,15 +42,24 @@ def validate(client):
         ready = client.wait(lambda s: len(s["cast"]["costumes"]) == 4 and
                             all(c["visible"] or not c["asset"] for c in s["cast"]["costumes"]),
                             seconds=30)
+        # Render all material permutations in the lineup first. The ECS
+        # visibility flag alone can precede GPU pipeline readiness.
+        settled = ready["control"]["simulation_seconds"] + 4.
+        ready = client.wait(lambda s: s["control"]["simulation_seconds"] >= settled,
+                            seconds=10)
+        _check(ready["cast"], only)
         report["cast"] = ready["cast"]
         report["photos"]["all"] = capture(client, "cast-lineup")
-        _check(ready["cast"], only)
         for i, suit in enumerate(SUITS):
             if only is not None and only != suit:
                 continue
             x = (i - 1.5) * 1.4
             _face(client, [x + .27, .04, 10.16], [x, 1.36, 9.])
             report["photos"][suit] = capture(client, f"cast-{suit}")
+            _face(client, [x - .51, .04, 11.32], [x, .95, 9.])
+            report["photos"][suit + "_full"] = capture(client, f"cast-{suit}-full")
+            _face(client, [x + .35, .04, 7.44], [x, 1.21, 9.])
+            report["photos"][suit + "_back"] = capture(client, f"cast-{suit}-back")
     finally:
         (client.report / "cast.json").write_text(json.dumps(report, indent=2), encoding="utf8")
         client.send(dict(op="range", targets=[], close=True), label="Restore ordinary waves")
