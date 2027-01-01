@@ -122,6 +122,20 @@ fn forward_materials() {
         ("/maps/dead_air/stage/storm", &[][..]),
         ("/maps/dead_air/stage/storm", &["VERTEX_COLORS"]),
         ("/maps/dead_air/stage/storm", &["DA_VIEWMODEL"]),
+        ("/maps/dead_air/stage/storm", &["DA_ASSET"]),
+        (
+            "/maps/dead_air/stage/storm",
+            &["DA_ASSET", "VERTEX_TANGENTS", "STANDARD_MATERIAL_NORMAL_MAP"],
+        ),
+        (
+            "/maps/dead_air/stage/storm",
+            &[
+                "DA_ASSET",
+                "DA_VIEWMODEL",
+                "VERTEX_TANGENTS",
+                "STANDARD_MATERIAL_NORMAL_MAP",
+            ],
+        ),
         ("/maps/dead_air/stage/storm", &["DA_HORIZON"]),
         ("/multiplayer/gear", &[]),
         ("/multiplayer/gear", &["MAY_DISCARD"]),

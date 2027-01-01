@@ -57,6 +57,13 @@ fn material_roughness(roughness: f32, normal: vec3<f32>) -> f32 {
     return filtered_roughness(roughness, min(pixel_variance(normal), alpha * alpha));
 }
 
+// Convert a metallic-roughness material to T6's cosine-power scale. Pass
+// native gloss maps through unchanged instead of converting them twice.
+fn equipment_gloss(perceptual_roughness: f32) -> f32 {
+    let roughness = clamp(perceptual_roughness, .04, 1.);
+    return saturate(log2(max(1., 2. / pow(roughness, 4.) - 2.)) / 13.);
+}
+
 // T6 specifies the probe mip separately from the direct highlight. Its
 // cosine power is 2^(13 * gloss). Match the peak of the normalized lobe
 // (power + 2) / 8 to GGX's 1 / (4 * alpha^2) at normal incidence.

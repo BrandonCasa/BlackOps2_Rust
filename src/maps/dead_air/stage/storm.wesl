@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{material_roughness, guide_roughness};
+import package::rendering::native_gbuffer::{equipment_gloss, material_roughness, guide_roughness};
 import package::rendering::native_brdf::direct_specular;
 import package::rendering::native_model_variants::{weapon_detail_diffuse, weapon_detail_specular};
 import package::rendering::native_world::{normal_slope, unit_direction, parallax_ray};
@@ -529,10 +529,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> Pixel {
         // in metal even when a bevel faces away from the key light.
         var gloss = 1. - filtered;
         @if(DA_ASSET) {
-            // Shared with gear_light's fallback for a metallic-roughness
-            // export. Invert the native exponent before choosing probe LOD.
-            let roughness = clamp(filtered, 0.04, 1.);
-            gloss = saturate(log2(max(1., 2. / pow(roughness, 4.) - 2.)) / 13.);
+            gloss = equipment_gloss(filtered);
         }
         let specular_gloss = vec4<f32>(sqrt(max(f0, vec3<f32>(0.))), gloss);
         var environment = native_world_plain_specular_reflection(-s.V, s.N, specular_gloss,
