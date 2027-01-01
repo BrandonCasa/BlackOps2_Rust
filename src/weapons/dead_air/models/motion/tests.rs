@@ -218,7 +218,7 @@ fn fingers_follow_the_magazine_from_its_grasp_through_transfer() {
         (Harpoon, Vec3::new(-764., -92., 0.)),
         (Siren, Vec3::new(-619., -72., 0.)),
         (Relay, Vec3::new(-367., -117., 0.)),
-        (Undertow, Vec3::new(-554., -15., -28.)),
+        (Undertow, Vec3::new(-223., -71., 0.)),
     ] {
         for k in 90..=360 {
             let frame = Frame {
@@ -245,5 +245,29 @@ fn fingers_follow_the_magazine_from_its_grasp_through_transfer() {
                 "{kind:?} sample {k}: {palm} vs {held}"
             );
         }
+    }
+}
+
+#[test]
+fn undertow_support_hand_stays_on_the_cell_during_each_shell_insert() {
+    // Cell_Stack is centred at (-222.94, -71.07, 0.08) mm in the exported
+    // assembly. The support hand clasps the lower, near side of the stack.
+    let center = Vec3::new(-223., -71., 0.);
+    let seat = Vec3::new(-16., -35., -26.);
+    for k in 0..=120 {
+        let pose = Motion::sample(
+            Undertow,
+            Frame {
+                load: Loading {
+                    open: 1.,
+                    shell: Some(k as f32 / 120.),
+                    ..default()
+                },
+                ..rest()
+            },
+        );
+        let hand = Undertow.grips()[1] + pose.hands[1].travel;
+        let held = pose.part(Group::Cell).transform_point(center + seat);
+        assert!(hand.abs_diff_eq(held, 0.1), "insert {k}: {hand} vs {held}");
     }
 }

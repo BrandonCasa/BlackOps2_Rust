@@ -160,6 +160,26 @@ def _check_sights(model):
     return dict(marks=marks, error_mm=error_mm)
 
 
+def _aimed_sights(state, weapon, frame):
+    if weapon != "weapon.harpoon_upgraded_zm":
+        return _check_sights(_assembly(state, weapon))
+    # Leviathan's full-screen optic hides the viewmodel at full ADS.
+    # Check the actual render and require the same rig to stay equipped.
+    from PIL import Image
+    held = [m for m in state["weapon_assemblies"] if m["held"] and m["weapon"] == weapon]
+    _require(len(held) == 1 and not held[0]["visible"] and held[0]["visible_draws"] == 0,
+             "Leviathan must hide the equipped mesh behind the scope")
+    with Image.open(frame["path"]) as image:
+        w, h = image.size
+        gray = image.convert("L")
+        for lo, hi in ((0.04, 0.16), (0.84, 0.96)):
+            side = gray.crop((int(w*lo), h*2//5, int(w*hi), h*3//5))
+            _require(side.getextrema()[1] < 12, "Missing opaque scope surround")
+        center = gray.crop((w*2//5, h*2//5, w*3//5, h*3//5))
+        _require(center.getextrema()[1] > 35, "Black scope aperture")
+    return dict(scope=True, rig=held[0]["rig"])
+
+
 def _check_recoil(row, idle, shot):
     _require(idle["rig"] == shot["rig"], "Replaced the rig during firing")
     before, after = _parts(idle), _parts(shot)
@@ -225,7 +245,7 @@ def _visuals(client, row):
     sighted = client.wait(lambda s: s["control"]["tick"] > lock["control"]["tick"] + 2
                           and s["firing"]["ads"] > .999, seconds=5)
     row["aimed"] = capture(client, f"ads-{stem}")
-    row["sights"] = _check_sights(_assembly(sighted, row["weapon"]))
+    row["sights"] = _aimed_sights(sighted, row["weapon"], row["aimed"])
     client.wait(lambda _: client.receipt(hold["request"]["id"])["phase"] == "executed", seconds=5)
     client.input(42, aim=aim, label="Return the support hand to the foregrip")
     client.send(dict(op="pause"), label="Inspect equipped workshop weapon")
@@ -233,6 +253,8 @@ def _visuals(client, row):
         before = _paused(client)
         _require("muzzle" in before, "Frame inspection was not enabled")
         idle = row["rest"] = _assembly(before, row["weapon"])
+        if row["sights"].get("scope"):
+            _require(row["sights"]["rig"] == idle["rig"], "Scope replaced the weapon rig")
         row["equipped"] = capture(client, f"weapon-{stem}")
         tick = before["control"]["tick"]
         # Tracer countdown is shared across weapons. Observe up to one full
@@ -302,6 +324,11 @@ def validate(client):
         _stage(client, [])
         for family, standard, packed, interval in families:
             for upgraded, capacity in enumerate((standard, packed)):
+                if report["cases"] and report["cases"][-1]["family"] in ("siren", "undertow"):
+                    # The frame-step shot leaves a live beacon or vortex.
+                    # Let its full 2.5 s fuse expire before spawning fresh targets.
+                    _stage(client, [])
+                    client.input(165, label="Clear residual beacon and vortex damage")
                 weapon = f"weapon.{family}{'_upgraded' if upgraded else ''}_zm"
                 row = dict(family=family, weapon=weapon, primary=weapon, upgraded=bool(upgraded),
                            capacity=capacity, attempts=[], status="running")

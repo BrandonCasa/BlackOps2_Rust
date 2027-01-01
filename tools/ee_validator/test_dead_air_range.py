@@ -3,7 +3,7 @@ import math
 import unittest
 
 from client import ValidationFailure
-from dead_air_range import _assembly, _check_recoil, _check_sights, _review_cases
+from dead_air_range import _aimed_sights, _assembly, _check_recoil, _check_sights, _review_cases
 
 
 WEAPON = "weapon.riptide_zm"
@@ -42,6 +42,28 @@ class StationRange(unittest.TestCase):
         for bad in ([front, rear], [[0., .06, -.25], front], [rear, [.06, 0., -.7]]):
             with self.assertRaises(ValidationFailure):
                 _check_sights(dict(sights_in_camera=bad))
+
+    def test_leviathan_scope_requires_mask_open_center_and_hidden_gun(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+
+        name = "weapon.harpoon_upgraded_zm"
+        model = rig() | dict(weapon=name, visible=False, visible_draws=0)
+        state = dict(weapon_assemblies=[model])
+        with TemporaryDirectory() as folder:
+            frame = dict(path=str(Path(folder) / "optic.png"))
+            for fill in (0, 255):
+                Image.new("L", (100, 50), fill).save(frame["path"])
+                with self.assertRaises(ValidationFailure):
+                    _aimed_sights(state, name, frame)
+            image = Image.new("L", (100, 50))
+            image.paste(180, (30, 10, 70, 40))
+            image.save(frame["path"])
+            self.assertEqual(_aimed_sights(state, name, frame), dict(scope=True, rig=1))
+            model["visible_draws"] = 1
+            with self.assertRaises(ValidationFailure):
+                _aimed_sights(state, name, frame)
 
     def test_native_mesh_or_static_display_cannot_pass_as_equipped(self):
         state = dict(weapon_assemblies=[rig() | {"held": False}, rig()])
