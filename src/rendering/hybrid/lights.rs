@@ -76,21 +76,39 @@ const GRID_COUNT: usize = GRID_SIDE * GRID_SIDE;
 
 #[derive(ShaderType)]
 pub(super) struct LightGrid {
-    cells: [UVec2; GRID_COUNT],
+    offsets: [u32; GRID_COUNT + 1],
     #[shader(size(runtime))]
-    lights: Vec<Light>,
+    data: Vec<UVec4>,
 }
 
 impl Default for LightGrid {
     fn default() -> Self {
         Self {
-            cells: [UVec2::ZERO; GRID_COUNT],
-            lights: Vec::new(),
+            offsets: [0; GRID_COUNT + 1],
+            data: Vec::new(),
         }
     }
 }
 
 impl Light {
+    // Keep the grid in one storage binding. Its prefix contains four light
+    // indices per vector, followed by one lossless five-vector record per light.
+    fn grid_record(&self) -> [UVec4; 5] {
+        [
+            self.position_radius,
+            self.rgb_inner,
+            self.direction_outer,
+            self.projector,
+            Vec4::new(
+                self.shell,
+                self.inv_falloff_sq,
+                self.beam_length,
+                self.emitter_radius,
+            ),
+        ]
+        .map(|v| UVec4::from_array(v.to_array().map(f32::to_bits)))
+    }
+
     fn grid_rows(&self) -> impl Iterator<Item = std::ops::Range<usize>> {
         let pos = self.position_radius.xz();
         let radius = self.position_radius.w;
@@ -127,47 +145,45 @@ impl Light {
 
 impl LightGrid {
     fn rebuild(&mut self, fixed: &[Light], fx: &[Light], limit: u64) -> bool {
-        self.cells.fill(UVec2::ZERO);
+        self.offsets.fill(0);
+        self.data.clear();
         let lights = fixed.iter().chain(fx);
-        // Count before allocating. A large projector can cover every cell,
-        // and a device may support much less storage than the host.
-        let capacity = (limit.saturating_sub(self.cells.size().get()) / Light::min_size().get())
-            .min(u32::MAX as u64);
-        let mut count = 0;
+        // The runtime array starts at a 16-byte boundary. Reject oversized
+        // grids before allocating, including a projector covering every cell.
+        let header = Self::min_size().get() - UVec4::min_size().get();
+        let records = (fixed.len() + fx.len()) as u64 * Light::min_size().get();
+        let capacity = limit.saturating_sub(header + records) / 16 * 4;
+        let mut count = 0usize;
         for light in lights.clone() {
             for row in light.grid_rows() {
                 count += row.len();
-                if count as u64 > capacity {
-                    self.cells.fill(UVec2::ZERO);
-                    self.lights.clear();
-                    self.lights.push(default());
+                if count as u64 > capacity.min(u32::MAX as u64) {
+                    self.offsets.fill(0);
+                    self.data.push(UVec4::ZERO);
                     return false;
                 }
-                for cell in &mut self.cells[row] {
-                    cell.y += 1;
+                for cell in &mut self.offsets[1..][row] {
+                    *cell += 1;
                 }
             }
         }
 
-        // Each cell gets a contiguous slice in the final GPU buffer. Its
-        // end cursor advances in source order to preserve shadow selection.
+        // Advance each start cursor to its end, leaving the preceding word
+        // as the start. Maintain source order for equal-power shadow ties.
         let mut offset = 0;
-        for cell in &mut self.cells {
-            let len = cell.y;
-            *cell = UVec2::splat(offset);
-            offset += len;
+        for cell in &mut self.offsets[1..] {
+            offset += std::mem::replace(cell, offset);
         }
-        self.lights.resize(count, default());
-        if self.lights.is_empty() {
-            self.lights.push(default());
-        }
-        for light in lights {
+        self.data.resize(count.div_ceil(4).max(1), UVec4::ZERO);
+        for (id, light) in lights.enumerate() {
             for row in light.grid_rows() {
-                for cell in &mut self.cells[row] {
-                    self.lights[cell.y as usize] = *light;
-                    cell.y += 1;
+                for cursor in &mut self.offsets[1..][row] {
+                    let i = *cursor as usize;
+                    self.data[i / 4][i % 4] = id as u32;
+                    *cursor += 1;
                 }
             }
+            self.data.extend(light.grid_record());
         }
         true
     }
@@ -427,17 +443,22 @@ mod tests {
         let fixed = [lamp(1., 8.), lamp(2., 4.)];
         let fx = [lamp(3., 7.5)];
         let mut grid = LightGrid::default();
-        let limit = 4096 * 8 + 5 * 80;
+        let limit = 4100 * 4 + 2 * 16 + 3 * 80;
         let i = 32 * GRID_SIDE + 32;
         for _ in 0..2 {
             assert!(grid.rebuild(&fixed, &fx, limit));
             assert_eq!(grid.size().get(), limit);
-            assert_eq!(grid.cells[i], UVec2::new(0, 3));
-            assert_eq!(grid.cells[i + 1], UVec2::new(3, 5));
-            assert!(grid.lights == [fixed[0], fixed[1], fx[0], fixed[0], fx[0]]);
+            assert_eq!(grid.offsets[i..=i + 2], [0, 3, 5]);
+            assert_eq!(grid.offsets[GRID_COUNT], 5);
+            assert_eq!(grid.data[0], UVec4::new(0, 1, 2, 0));
+            assert_eq!(grid.data[1].x, 2);
+            for (id, light) in fixed.iter().chain(&fx).enumerate() {
+                let start = 2 + id * 5;
+                assert_eq!(grid.data[start..start + 5], light.grid_record());
+            }
             assert!(!grid.rebuild(&fixed, &fx, limit - 1));
-            assert!(grid.cells.iter().all(|v| *v == UVec2::ZERO));
-            assert_eq!(grid.lights.len(), 1);
+            assert!(grid.offsets.iter().all(|&v| v == 0));
+            assert_eq!(grid.data, [UVec4::ZERO]);
         }
         assert!(grid.rebuild(&[], &[], limit));
         assert_eq!(grid.size(), LightGrid::min_size());
@@ -457,12 +478,11 @@ mod tests {
         };
         let mut grid = LightGrid::default();
         assert!(grid.rebuild(&[spot, far], &[], 128 << 10));
-        let corner = grid.cells[33 * GRID_SIDE + 34];
-        assert_eq!(corner.y - corner.x, 1);
-        assert!(grid.lights[corner.x as usize] == spot);
-        let edge = grid.cells[GRID_COUNT - 1];
-        assert_eq!(edge.y - edge.x, 1);
-        assert!(grid.lights[edge.x as usize] == far);
+        for (cell, id) in [(33 * GRID_SIDE + 34, 0), (GRID_COUNT - 1, 1)] {
+            let start = grid.offsets[cell] as usize;
+            assert_eq!(grid.offsets[cell + 1] as usize, start + 1);
+            assert_eq!(grid.data[start / 4][start % 4], id);
+        }
     }
 
     #[test]
