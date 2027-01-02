@@ -463,7 +463,7 @@ fn assemble(
             }
         }
         if let InteractionAction::Weapon { weapon, .. } = &source.action {
-            if definition.map != crate::maps::MapId::Origins {
+            if definition.map.assets() != crate::maps::MapId::Origins {
                 let trigger = entity.id();
                 crate::maps::walls::place(
                     &mut commands,
@@ -487,6 +487,7 @@ fn assemble(
                     entity.with_child((model, Transform::from_translation(offset)));
                 } else {
                     entity.insert(model);
+                    crate::weapons::dead_air::decorate(&mut entity, weapon);
                 }
             }
         }
@@ -1073,7 +1074,7 @@ pub(crate) fn interact(
                 crate::audio::SoundSource::attached(player_entity),
             );
             crate::audio::voice(&mut commands, "wall_buy", player_entity);
-            if definition.map != crate::maps::MapId::Origins {
+            if definition.map.assets() != crate::maps::MapId::Origins {
                 crate::maps::walls::purchased(&mut commands, entity);
             }
             None

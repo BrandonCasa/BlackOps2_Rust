@@ -49,7 +49,7 @@ pub(super) fn prepare(mut commands: Commands, game: Res<GameDefinition>, library
     }
     // The Victis levels export the same player skeleton with only scripted
     // clips. The base asset library supplies the matching locomotion tracks.
-    if game.map != MapId::Origins {
+    if game.map.assets() != MapId::Origins {
         #[derive(Deserialize)]
         struct Model {
             model: String,

@@ -35,7 +35,7 @@ fn load(
     map: Res<crate::maps::MapId>,
     server: Res<AssetServer>,
 ) -> Result<PackMaterials, String> {
-    let overrides: Option<HashMap<String, Binding>> = (*map != crate::maps::MapId::Origins)
+    let overrides: Option<HashMap<String, Binding>> = (map.assets() != crate::maps::MapId::Origins)
         .then(|| crate::origins::try_read(&options.asset_root.join("pack_camos.json")))
         .transpose()?;
     let names: BTreeSet<_> = match &overrides {

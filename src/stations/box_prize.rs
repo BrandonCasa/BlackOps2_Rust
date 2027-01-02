@@ -101,7 +101,13 @@ pub(super) fn present(
     unlocks: Res<crate::tablets::TabletProgress>,
     mut boxes: Query<(&mut BoxVisual, &ChildOf)>,
     mut poses: Query<&mut Transform>,
-    bound: Query<(), With<crate::rendering::animated_models::NativeSkinPalette>>,
+    bound: Query<
+        (),
+        Or<(
+            With<crate::rendering::animated_models::NativeSkinPalette>,
+            With<crate::weapons::dead_air::Assembly>,
+        )>,
+    >,
 ) {
     for (mut visual, parent) in &mut boxes {
         let index = visual.index;
@@ -177,14 +183,14 @@ pub(super) fn present(
             let scene = display.models[selection].scene.clone();
             let count = if display.models[selection].dual { 2 } else { 1 };
             for offset in offsets.into_iter().take(count) {
-                let entity = commands
-                    .spawn((
-                        ChildOf(owner),
-                        WorldAssetRoot(scene.clone()),
-                        Transform::from_translation(offset).with_rotation(rotation),
-                        Visibility::Inherited,
-                    ))
-                    .id();
+                let mut pickup = commands.spawn((
+                    ChildOf(owner),
+                    WorldAssetRoot(scene.clone()),
+                    Transform::from_translation(offset).with_rotation(rotation),
+                    Visibility::Inherited,
+                ));
+                crate::weapons::dead_air::decorate(&mut pickup, &display.models[selection].weapon);
+                let entity = pickup.id();
                 // A part shares the gun's rotation, motion and removal on a switch.
                 for (part, translation) in &display.models[selection].parts {
                     commands.spawn((

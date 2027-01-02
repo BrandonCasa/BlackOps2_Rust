@@ -3,7 +3,7 @@ use crate::assets::ModelLoad::RenderOnly;
 use crate::{
     animation::{AnimationPoseModifiers, SceneClips},
     assets::native_scene,
-    maps::MapId,
+    maps::{MapId, dead_air::crew::Watch},
     origins::content::{ContentId, EnemyDefinition},
     weapons::WeaponSignal,
 };
@@ -29,7 +29,13 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (parts::align_roots, parts::follow)
+            (
+                parts::align_roots,
+                crew_motion,
+                parts::animate_mechanisms,
+                parts::follow,
+                grip::reach,
+            )
                 .chain()
                 .in_set(AnimationPoseModifiers),
         );
@@ -119,7 +125,7 @@ fn phase(seed: u32) -> f32 {
 fn model(map: MapId, id: u8) -> String {
     let character = map.characters()[id as usize];
     match map {
-        MapId::Origins => format!("c_zom_tomb_{character}_fb"),
+        MapId::Origins | MapId::DeadAir => format!("c_zom_tomb_{character}_fb"),
         MapId::DieRise => format!("c_zom_player_{character}_dlc1_fb"),
         MapId::Buried if character == "reporter" => "c_zom_player_reporter_dam_fb".to_owned(),
         _ => format!("c_zom_player_{character}_fb"),
@@ -172,6 +178,11 @@ fn spawn(
                 Visibility::Inherited,
             ))
             .id();
+        if game.map == MapId::DeadAir {
+            commands
+                .entity(body)
+                .insert(crate::maps::dead_air::cast::Outfit(s.id));
+        }
         commands.entity(anchor).insert(parts::Hands::new(body));
     }
 
@@ -204,11 +215,15 @@ fn spawn(
                 Visibility::Inherited,
             ))
             .id();
+        if game.map == MapId::DeadAir {
+            commands.entity(anchor).insert(CrewClips::new(&game, index));
+            commands.entity(body).insert(Watch::new(walker.id, true));
+        }
         for part in &enemy.parts {
             let Some(path) = scene(&game, &part.presentation) else {
                 continue;
             };
-            commands.spawn((
+            let mut attachment = commands.spawn((
                 ChildOf(anchor),
                 RenderOnly.root(&server, path),
                 clips::Rig::walker(&game, enemy, path),
@@ -220,7 +235,69 @@ fn spawn(
                 Transform::IDENTITY,
                 Visibility::Hidden,
             ));
+            if game.map == MapId::DeadAir && part.socket == "j_spine4" {
+                attachment.insert(Watch::new(walker.id, false));
+            }
         }
+    }
+}
+
+// Resolve the exact clips used by Rig::walker once per replicated actor.
+// Both the face and body share the anchor's pose clock and footfall markers.
+#[derive(Component)]
+struct CrewClips {
+    enemy: usize,
+    walk: Option<usize>,
+    run: Option<usize>,
+}
+
+impl CrewClips {
+    fn new(game: &GameDefinition, enemy: usize) -> Self {
+        use crate::origins::content::EnemyAnimation;
+        let find = |action| {
+            let id = game.content.enemies[enemy].animation_actions.get(&action)?;
+            game.content.animations.iter().position(|a| &a.id == id)
+        };
+        Self {
+            enemy,
+            walk: find(EnemyAnimation::Walk),
+            run: find(EnemyAnimation::Run),
+        }
+    }
+}
+
+fn crew_motion(
+    game: Res<GameDefinition>,
+    actors: Query<(&Actor, &CrewClips)>,
+    rigs: Query<(&Watch, &ChildOf, &SceneClips)>,
+    mut joints: Query<&mut Transform, With<crate::animation::RestPose>>,
+) {
+    for (rig, parent, scene) in &rigs {
+        if !scene.ready || rig.sockets.is_empty() {
+            continue;
+        }
+        let Ok((actor, clips)) = actors.get(parent.parent()) else {
+            continue;
+        };
+        let (stride, hits) = match actor.pose {
+            Pose::Walk => (clips.walk, None),
+            Pose::Run => (clips.run, None),
+            Pose::Idle => (None, None),
+            Pose::Attack => (
+                None,
+                Some(game.content.enemies[clips.enemy].attack_hits.as_slice()),
+            ),
+            _ => continue,
+        };
+        crate::enemies::dead_air_motion::perform(
+            rig.crew,
+            actor.elapsed,
+            stride.map(|i| &game.content.animations[i]),
+            hits,
+            rig.primary,
+            &rig.sockets,
+            &mut joints,
+        );
     }
 }
 
@@ -341,6 +418,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replicated_walk_and_attack_keep_the_separate_face_in_sync() {
+        use crate::{
+            animation::RestPose,
+            test_support::{ACTORS, GAME},
+        };
+
+        let mut game = GAME.clone();
+        game.map = MapId::DeadAir;
+        game.content.enemies = ACTORS.enemies.clone();
+        game.content.animations = ACTORS.animations.clone();
+        let index = game
+            .content
+            .enemies
+            .iter()
+            .position(|e| e.id.0 == "enemy.zombie")
+            .unwrap();
+        let clips = CrewClips::new(&game, index);
+        assert!(clips.walk.is_some() && clips.run.is_some());
+        let hit = game.content.enemies[index].attack_hits[0];
+        let mut app = App::new();
+        app.insert_resource(game).add_systems(Update, crew_motion);
+        let world = app.world_mut();
+        let actor = world
+            .spawn((
+                Actor::new(Entity::PLACEHOLDER, &Transform::IDENTITY, 2),
+                clips,
+            ))
+            .id();
+        let [body, face] = [true, false].map(|primary| {
+            let head = world
+                .spawn((Transform::IDENTITY, RestPose(Transform::IDENTITY)))
+                .id();
+            let mut rig = Watch::new(2, primary);
+            rig.sockets.insert("j_head".into(), head);
+            let mut scene = SceneClips::default();
+            scene.ready = true;
+            world.spawn((ChildOf(actor), rig, scene));
+            head
+        });
+        for (action, t) in [(Pose::Walk, 1.1), (Pose::Attack, hit)] {
+            let world = app.world_mut();
+            world
+                .get_mut::<Actor>(actor)
+                .unwrap()
+                .set_pose(action, 0., t);
+            for id in [body, face] {
+                *world.get_mut::<Transform>(id).unwrap() = Transform::IDENTITY;
+            }
+            app.update();
+            let world = app.world();
+            let rotation = world.get::<Transform>(body).unwrap().rotation;
+            assert!(rotation.angle_between(Quat::IDENTITY) > 0.01);
+            assert_eq!(rotation, world.get::<Transform>(face).unwrap().rotation);
+        }
+    }
+
+    #[test]
     fn remote_sidearms_switch_from_ready_to_aiming_with_the_weapon() {
         assert_eq!(alert_pose(Some("pistol"), 0.), Pose::Pistol);
         assert_eq!(alert_pose(Some("pistol"), 1.), Pose::PistolAim);
@@ -369,7 +503,7 @@ mod tests {
 
     #[test]
     fn each_map_assigns_four_distinct_survivor_models() {
-        for map in MapId::ALL {
+        for map in MapId::EXPORTED.into_iter().chain([MapId::DeadAir]) {
             let models = (0..4)
                 .map(|slot| model(map, slot))
                 .collect::<std::collections::HashSet<_>>();

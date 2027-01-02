@@ -38,7 +38,7 @@ impl Roster {
         let mut archetypes = BTreeMap::<&str, Archetype>::new();
         let mut counters = BTreeMap::new();
         for (i, enemy) in game.content.enemies.iter().enumerate() {
-            if game.map == MapId::Origins && enemy.family != "german" {
+            if game.map.assets() == MapId::Origins && enemy.family != "german" {
                 continue;
             }
             let Some(index) = enemy.character_index else {

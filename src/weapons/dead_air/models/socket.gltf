@@ -1,0 +1,12 @@
+{
+  "asset": { "version": "2.0", "generator": "Station 09" },
+  "scene": 0,
+  "scenes": [{ "name": "Station 09", "nodes": [0] }],
+  "nodes": [
+    { "name": "j_gun", "rotation": [-0.70710678,0,0,0.70710678], "scale": [0.0254,0.0254,0.0254], "children": [1] },
+    { "name": "datum", "rotation": [0.70710678,0,0,0.70710678], "scale": [0.03937008,0.03937008,0.03937008], "children": [2] },
+    { "name": "mechanism", "children": [3,4] },
+    { "name": "tag_flash", "rotation": [-0.70710678,0,0,0.70710678], "scale": [25.4,25.4,25.4] },
+    { "name": "tag_brass", "rotation": [-0.5,-0.5,-0.5,0.5], "scale": [25.4,25.4,25.4] }
+  ]
+}

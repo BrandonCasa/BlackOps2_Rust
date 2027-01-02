@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1152" height="648" viewBox="0 0 1152 648">
+  <defs>
+    <linearGradient id="stock" x1="0" x2="0.14" y1="0" y2="1">
+      <stop offset="0" stop-color="#b9a376"/><stop offset=".16" stop-color="#d8ca9f"/>
+      <stop offset=".66" stop-color="#e3d3ac"/><stop offset=".94" stop-color="#cab68c"/>
+      <stop offset="1" stop-color="#b19a68"/>
+    </linearGradient>
+    <radialGradient id="water">
+      <stop offset=".28" stop-color="#876130" stop-opacity=".11"/>
+      <stop offset=".80" stop-color="#876130" stop-opacity=".19"/>
+      <stop offset=".87" stop-color="#825733" stop-opacity=".31"/>
+      <stop offset="1" stop-color="#825733" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="hatch" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path d="M0 12L12 0" stroke="#523824" stroke-width="2"/>
+    </pattern>
+    <path id="port" d="M-21-38Q-63-54-47-102Q-43-115-29-111Q-9-107 7-74Q15-58 8-44Q1-31-21-38Z" fill="#decca5"/>
+    <g id="nut" fill="#d9c9a3">
+      <path d="M-13-7L0-13L13-7V7L0 13L-13 7Z"/><circle r="5"/>
+    </g>
+    <g id="turn">
+      <rect x="-94" y="-7" width="188" height="14" rx="7" transform="rotate(-2)"/>
+    </g>
+  </defs>
+  <rect width="1152" height="648" fill="url(#stock)"/>
+  <g fill="url(#water)">
+    <ellipse cx="106" cy="64" rx="190" ry="152"/>
+    <ellipse cx="1131" cy="575" rx="257" ry="156"/>
+    <ellipse cx="956" cy="598" rx="64" ry="42"/>
+    <ellipse cx="431" cy="694" rx="150" ry="132"/>
+    <circle cx="322" cy="553" r="28"/>
+    <circle cx="302" cy="527" r="9"/>
+  </g>
+  <g fill="none" stroke="#302925" stroke-width="5">
+    <rect x="35" y="35" width="1082" height="578"/>
+    <path d="M35 115H1117 M35 486H1117 M35 572H1117"/>
+    <path d="M396 116V571M756 116V571" stroke-width="2"/>
+  </g>
+  <g font-family="Barlow Condensed" font-weight="700" text-anchor="middle" fill="#282829">
+    <text x="576" y="94" font-size="62" letter-spacing="4">DECK SHAKER    /    SERVICE PARTS</text>
+    <text x="220" y="550" font-size="58">FLYWHEEL</text>
+    <text x="576" y="550" font-size="58">HAMMER</text>
+    <text x="936" y="550" font-size="58">INDUCTOR</text>
+    <text x="576" y="601" font-size="26" letter-spacing="3">D.A.  214   •   ISOLATE BEFORE FITTING   •   REV. B</text>
+  </g>
+  <g stroke="#302925" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g transform="translate(218 327)">
+      <circle r="136" fill="url(#hatch)"/><circle r="124" fill="#b78970"/>
+      <use xlink:href="#port"/><use xlink:href="#port" transform="rotate(72)"/>
+      <use xlink:href="#port" transform="rotate(144)"/><use xlink:href="#port" transform="rotate(216)"/><use xlink:href="#port" transform="rotate(288)"/>
+      <circle r="34" fill="#d6bf95"/><circle r="17"/>
+      <path d="M-5-17V-24H5V-17M-155 0H155M0-155V152" stroke-dasharray="17 5 5 5" stroke-width="2"/>
+    </g>
+    <g transform="translate(578 313)">
+      <path d="M-99 125V-135H-85V125M99 125V-135H85V125" fill="url(#hatch)"/>
+      <path d="M-53-97H53V-14H-53Z"/><path d="M-39-96V-18M-29-96V-18M41-96V-18" stroke-width="2"/>
+      <path d="M-65-15V-29H65V-15M-77 20V114H77V20" fill="url(#hatch)"/>
+      <path d="M-108-125H108V-98H-108ZM-105-9H105V16H-105ZM-116 114H116V140H-116Z" fill="#b78970"/>
+      <path d="M-82 21H82M-82 109H82M-71-19H71M-65-36H65M-65-42H65"/>
+      <use xlink:href="#nut" x="-92" y="-134"/><use xlink:href="#nut" x="92" y="-134"/>
+      <use xlink:href="#nut" x="-92" y="103"/><use xlink:href="#nut" x="92" y="103"/>
+      <path d="M105 1H134V-24M127-24H141V-35H127Z"/><circle cx="134" cy="-61" r="26"/>
+      <path d="M134-61L124-71M-42 44H42V89H-42ZM-30 56H27M-30 65H22M-30 74H17" stroke-width="3"/>
+    </g>
+    <g transform="translate(938 335)">
+      <path d="M-112-105Q-116-113-105-115H105Q112-113 112-106V-86H-112ZM-110 83H110V111H-110Z"/>
+      <path d="M-65-115V-128H-45V-115M45-115V-128H65V-115M-55-128V-145H-11V-133M55-128V-158H85Q134-158 134-100V64Q134 123 101 123H56V111"/>
+      <path d="M-98-99H98M-98 97H98" stroke-dasharray="4 14"/>
+      <g fill="#b78970" stroke-width="3">
+        <use xlink:href="#turn" y="-77"/><use xlink:href="#turn" y="-63"/><use xlink:href="#turn" y="-49"/>
+        <use xlink:href="#turn" y="-35"/><use xlink:href="#turn" y="-21"/><use xlink:href="#turn" y="-7"/>
+        <use xlink:href="#turn" y="7"/><use xlink:href="#turn" y="21"/><use xlink:href="#turn" y="35"/>
+        <use xlink:href="#turn" y="49"/><use xlink:href="#turn" y="63"/><use xlink:href="#turn" y="77"/>
+      </g>
+    </g>
+  </g>
+  <g stroke="#87241c" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M102 137C34 129 35 226 96 218C144 211 148 133 92 136L76 139M84 155Q67 163 72 190T88 194Q98 148 84 155ZM107 166L114 157L111 197"/>
+    <path d="M462 136C397 133 396 219 458 220C517 219 502 118 445 136M443 156C427 160 429 199 439 199S456 150 443 156M462 167C473 146 490 154 472 179L458 196L481 194"/>
+    <path d="M814 137C763 137 744 210 811 217C863 226 870 132 813 135L796 138M802 155C790 155 777 196 793 197C808 197 813 154 802 155ZM820 161Q840 147 836 166L824 175Q846 173 831 191L816 198"/>
+  </g>
+  <path d="M381 0L388 648M770 0L762 648M0 323L1152 320" stroke="#6e593f" stroke-width="7" opacity=".14"/>
+  <path d="M384 0L391 648M773 0L765 648M0 326L1152 323" stroke="#f8eecd" stroke-width="3" opacity=".34"/>
+</svg>

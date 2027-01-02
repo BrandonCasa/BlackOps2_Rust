@@ -32,6 +32,12 @@ pub struct Attractions {
 #[derive(Component, Default)]
 pub(crate) struct LureTarget(pub Option<Attraction>);
 
+/// A stationary sound that draws ordinary zombies to a single point.
+#[derive(Component)]
+pub(crate) struct Signal {
+    pub range: f32,
+}
+
 struct LureField {
     bomb: Entity,
     center: Vec3,
@@ -73,6 +79,7 @@ fn project_lures(
         &Transform,
         Has<crate::tablets::BeaconAccepted>,
     )>,
+    signals: Query<(Entity, &Transform, &Signal)>,
     enemies: Query<(Entity, &Transform, &Vitality, &PopulationKind), With<crate::enemies::Zombie>>,
     query: SpatialQuery,
     sensors: crate::environment::SceneSensors,
@@ -80,6 +87,17 @@ fn project_lures(
     mut attractions: ResMut<Attractions>,
 ) {
     attractions.fields.clear();
+    for (bomb, pose, signal) in &signals {
+        attractions.fields.push(LureField {
+            bomb,
+            center: pose.translation,
+            range: signal.range,
+            capacity: u32::MAX,
+            slots: [pose.translation; 4],
+            slot_count: 1,
+            used: 0,
+        });
+    }
     let filter = crate::environment::actor_solids([]);
     for (entity, grenade, pose, beacon_accepted) in &bombs {
         if grenade.definition.0 == "weapon.beacon_zm" && !beacon_accepted {

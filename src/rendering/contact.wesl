@@ -171,7 +171,9 @@ fn contacts(input: Input, late_pass: bool) -> vec4<f32> {
     r.pixel = vec2<i32>(input.position.xy);
     let d = textureLoad(depth, r.pixel, 0);
     r.weapon = d > WEAPON_PLANE;
-    if d <= 0.0 || (!r.weapon && view.projection.w == 0.0) { discard; }
+    // Solid equipment and Dead Air scenery write depth after the hybrid
+    // resolve. These receivers have no visibility rays, even in RT mode.
+    if d <= 0.0 || (!late_pass && !r.weapon && view.projection.w == 0.0) { discard; }
     if late_pass && d <= textureLoad(before_transparency, r.pixel, 0).r { discard; }
     r.z = metres(d, r.weapon);
     r.radius = select(0.18, 0.118, r.weapon);

@@ -199,7 +199,7 @@ pub(super) fn select_visible(
     definition: Option<Res<GameDefinition>>,
     owners: Owners,
     portals: Query<(), With<crate::portals::Transit>>,
-    rigs: Query<(Entity, &Rig)>,
+    rigs: Query<(Entity, &Rig, Has<crate::weapons::dead_air::Assembly>)>,
     assets: crate::rendering::animated_models::ViewmodelReadiness,
     mut views: Query<(&FirstPerson, &Children, &mut Visibility, &mut Transform)>,
     mut scopes: Query<(&scope::Scope, &mut Visibility), Without<FirstPerson>>,
@@ -245,11 +245,17 @@ pub(super) fn select_visible(
                     && children
                         .iter()
                         .filter_map(|child| rigs.get(child).ok())
-                        .all(|(entity, rig)| {
+                        .all(|(entity, rig, assembled)| {
                             rig.knife
                                 || (rig.attached
                                     && rig.playback.is_some()
-                                    && (*visibility != Visibility::Hidden || assets.ready(entity)))
+                                    && if !rig.arms
+                                        && crate::weapons::dead_air::is_custom(&rig.weapon)
+                                    {
+                                        assembled
+                                    } else {
+                                        *visibility != Visibility::Hidden || assets.ready(entity)
+                                    })
                         })
             });
             if let Some(weapon) = ready {

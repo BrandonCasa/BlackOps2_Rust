@@ -1,5 +1,6 @@
 mod actions;
 mod ballistics;
+pub(crate) mod dead_air;
 mod inventory;
 #[cfg(test)]
 mod tests;

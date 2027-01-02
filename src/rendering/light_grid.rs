@@ -36,7 +36,12 @@ struct SkyVolume {
     entry: Entry,
 }
 
-pub(crate) struct LightGrid {
+pub(crate) enum LightGrid {
+    Volume(Box<Volume>),
+    OpenSky,
+}
+
+pub(crate) struct Volume {
     definition: GridDefinition,
     rows: Vec<u16>,
     raw: Vec<u8>,
@@ -157,7 +162,7 @@ impl GridDefinition {
                 })
             })
             .collect::<Result<_, _>>()?;
-        let grid = LightGrid {
+        let grid = Volume {
             definition: self,
             rows,
             raw,
@@ -167,12 +172,12 @@ impl GridDefinition {
         grid.validate_rows()?;
         Ok(super::model_lighting::ModelLightingSource {
             coefficients: coefficients.into(),
-            grid: grid.into(),
+            grid: LightGrid::Volume(Box::new(grid)).into(),
         })
     }
 }
 
-impl LightGrid {
+impl Volume {
     fn validate_rows(&self) -> Result<(), String> {
         for &row in &self.rows {
             if row == u16::MAX {
@@ -302,7 +307,9 @@ impl LightGrid {
         };
         [left[0], left[1], right[0], right[1]]
     }
+}
 
+impl LightGrid {
     pub(crate) fn sample(&self, origin: Vec3) -> GridSample {
         self.sample_inner(origin, false)
     }
@@ -313,6 +320,26 @@ impl LightGrid {
 
     fn sample_inner(&self, origin: Vec3, particle: bool) -> GridSample {
         assert!(origin.is_finite());
+        match self {
+            Self::Volume(volume) => volume.sample_inner(origin, particle),
+            Self::OpenSky => {
+                // One irradiance record, exposed to the sky everywhere. 255
+                // is the native sky index, never a local lamp.
+                let mut coefficients = [(0, 0.); 8];
+                coefficients[0].1 = 1.;
+                GridSample {
+                    coefficients,
+                    count: 1,
+                    visibility: 1.,
+                    primary_light: 255,
+                }
+            }
+        }
+    }
+}
+
+impl Volume {
+    fn sample_inner(&self, origin: Vec3, particle: bool) -> GridSample {
         let source = origin.to_array();
         let mut cell: [u32; 3] = std::array::from_fn(|i| {
             ((source[i].floor() as i32).wrapping_add(131072) >> if i == 2 { 6 } else { 5 }) as u32
@@ -424,6 +451,15 @@ impl LightGrid {
         }
         output
     }
+}
+
+#[test]
+fn open_sky_never_indexes_a_donor_volume_or_local_lamp() {
+    let sky = LightGrid::OpenSky;
+    let actor = sky.sample(Vec3::new(-250., 400., 60.));
+    assert_eq!(actor, sky.sample_particle(Vec3::new(105., -800., 0.)));
+    assert_eq!(&actor.coefficients[..actor.count], &[(0, 1.)]);
+    assert_eq!((actor.primary_light, actor.visibility), (255, 1.));
 }
 
 #[test]

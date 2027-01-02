@@ -39,7 +39,7 @@ struct VisionSources(Vec<NativeFilmControls>);
 impl VisionSources {
     fn load(root: &Path, map: MapId) -> Result<Self, String> {
         let names = match map {
-            MapId::Origins => ["zm_tomb", "zm_tomb_rain", "zm_tomb_snow"],
+            MapId::Origins | MapId::DeadAir => ["zm_tomb", "zm_tomb_rain", "zm_tomb_snow"],
             MapId::DieRise => ["zm_highrise_off", "zm_highrise_on", "zm_whos_who"],
             MapId::Buried => ["zm_buried", "zm_buried_maxis", "cheat_bw"],
             MapId::TranZit => {
@@ -76,6 +76,7 @@ fn selection(
 ) -> (usize, i32) {
     let powered = usize::from(power.is_some_and(|p| p.on));
     match map {
+        MapId::DeadAir => (1, 1000),
         MapId::Origins => (
             match weather.expect("Origins weather").vision {
                 WeatherKind::Clear => 0,
@@ -245,7 +246,7 @@ fn load_vision(
     let sources = VisionSources::load(&options.asset_root, *map)?;
     let (selected, _) = selection(*map, weather.as_deref(), power.as_deref(), 0);
     let lut_file = match *map {
-        MapId::Origins => "images/zm_tomb_lut_win.ktx2",
+        MapId::Origins | MapId::DeadAir => "images/zm_tomb_lut_win.ktx2",
         MapId::TranZit => "images/zm_lut_win.ktx2",
         MapId::DieRise => "images/zm_highrise_lut_win.ktx2",
         MapId::Buried => "images/zm_buried_lut_win.ktx2",

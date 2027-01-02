@@ -55,7 +55,7 @@ pub(crate) fn bind_machines(
 fn light(map: MapId, perk: &PerkId) -> Option<&'static str> {
     match perk.0.as_str() {
         "perk.quick_revive" => Some("misc/fx_zombie_cola_revive_on"),
-        _ if map == MapId::Origins => None,
+        _ if map.assets() == MapId::Origins => None,
         "perk.juggernog" => Some("misc/fx_zombie_cola_jugg_on"),
         "perk.double_tap" => Some("misc/fx_zombie_cola_dtap_on"),
         "perk.mule_kick" => Some("misc/fx_zombie_cola_arsenal_on"),

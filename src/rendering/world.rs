@@ -106,7 +106,65 @@ pub(crate) struct LoadedWorld {
     visibility: super::culling::VisibilityWorld,
 }
 
+/// The procedural deck only needs the inputs consumed by the native
+/// character, viewmodel and particle shaders. No BSP draws or PVS.
+pub(crate) struct ActorLighting {
+    grid: super::model_lighting::ModelLightingSource,
+    reflection: super::reflection::ReflectionWorld,
+    fog: super::fog::WorldFogDefinition,
+    lights: crate::native_fx::lighting::Source,
+    outdoor: String,
+    lookup: [Vec4; 4],
+}
+
+impl ActorLighting {
+    pub(crate) fn install(self, commands: &mut Commands, server: &AssetServer) {
+        commands.insert_resource(self.grid);
+        commands.insert_resource(self.reflection);
+        commands.insert_resource(self.fog);
+        commands.insert_resource(self.lights);
+        commands.insert_resource(super::native_effect::NativeOutdoorMap {
+            image: super::material::image(server, &self.outdoor),
+            lookup_rows: self.lookup,
+            sampler: super::material::code_sampler(
+                bevy::render::render_resource::MipmapFilterMode::Nearest,
+            ),
+        });
+    }
+}
+
 impl WorldDrawDefinition {
+    pub(crate) fn actor_lighting(
+        mut self,
+        fog: super::fog::WorldFogDefinition,
+        (sky, terms): (Handle<Image>, [Vec3; 9]),
+        direct: Vec3,
+    ) -> Result<ActorLighting, String> {
+        fog.validate()?;
+        self.reflection.validate()?;
+        self.reflection.actor_sky = Some((sky, super::lighting::pack_irradiance(&terms)));
+        // The standalone probe stores linear stage radiance. The atlas and
+        // particles use pre-exposure native light units. Leave the probe SH
+        // in its own units so the model shader's grid/probe ratio also
+        // corrects the reflected term. Reserve two stops for direct light.
+        let ambient = terms.map(|v| v * (0.25 * fog.sky_exposure()));
+        Ok(ActorLighting {
+            grid: super::model_lighting::ModelLightingSource {
+                grid: super::light_grid::LightGrid::OpenSky.into(),
+                coefficients: super::lighting::LightingCoefficients::sky(&ambient).into(),
+            },
+            reflection: self.reflection,
+            lights: crate::native_fx::lighting::Source {
+                primary: vec![],
+                sun: direct,
+                sun_index: 255,
+            },
+            fog,
+            outdoor: self.outdoor_image,
+            lookup: self.outdoor_lookup_matrix.map(Vec4::from_array),
+        })
+    }
+
     pub(crate) fn reflection_probes(&self) -> &[ReflectionProbe] {
         &self.reflection.probes
     }

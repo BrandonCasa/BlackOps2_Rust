@@ -127,6 +127,7 @@ impl RoundCue {
 
 #[derive(Default)]
 struct SceneAudio {
+    performance: Option<(Entity, crate::maps::dead_air::voice::Performance)>,
     round: Option<RoundCue>,
     music: Vec<Entity>,
     emitters: Vec<Entity>,
@@ -184,6 +185,7 @@ impl SceneAudio {
 
 fn play(
     mut commands: Commands,
+    time: Res<Time>,
     game: Res<GameDefinition>,
     survival: Res<Survival>,
     client: Option<Res<Client>>,
@@ -197,6 +199,7 @@ fn play(
     let round = RoundCue::current(&survival).filter(|_| listening);
     scene.update(&mut commands, &game, round, &exists);
     if round.is_none() || survival.over {
+        scene.performance = None;
         return;
     }
     for (entity, s, life, previous) in &mut players {
@@ -210,6 +213,22 @@ fn play(
             continue;
         };
         let is_local = Some(s.id) == local;
+        if is_local && game.map == crate::maps::MapId::DeadAir && s.downed == 0. {
+            let (owner, track) = scene.performance.get_or_insert_with(|| (entity, default()));
+            if *owner != entity {
+                *owner = entity;
+                *track = default();
+            }
+            track.combat(
+                &mut commands,
+                &game,
+                entity,
+                s.id,
+                &s.inventory,
+                s.kills,
+                time.delta_secs(),
+            );
+        }
         let source = SoundSource::attached(entity);
         if is_local && cue.health < previous.health {
             audio::emit(&mut commands, "evt_player_swiped", source);
@@ -413,6 +432,7 @@ fn replicated_rounds_replace_music_once_and_release_map_emitters_on_reset() {
     world.spawn(Survivor::spawn(0, "Local".into(), &game));
     let actor = world.spawn(Walker::new(1)).id();
     app.insert_resource(game)
+        .init_resource::<Time>()
         .init_resource::<Survival>()
         .add_systems(Update, play);
     let world = app.world_mut();

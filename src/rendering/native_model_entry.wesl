@@ -16,6 +16,7 @@ import package::rendering::native_model::{
     NativeModelVaryings, native_model_vertex_lighting_with_basis, native_model_vertex, native_model_vertex_lighting, native_model_fragment,
 };
 import package::rendering::native_model_variants::{
+    weapon_detail_diffuse, weapon_detail_specular,
     native_model_specular_lighting, native_model_atlas_irradiance, native_model_detail_diffuse_fragment, NativeModelOcclusion, NativeModelGeometricVertexInput, NativeModelGeometricVaryings,
     native_model_geometric_vertex, native_model_geometric_vertex_lighting, native_model_diffuse_fragment,
     native_model_geometric_diffuse_fragment, native_model_alpha_diffuse_fragment,
@@ -472,19 +473,14 @@ fn weapon_detail_lighting(input: Varyings) -> vec3<f32> {
     let detail_sample = sample_material(scene.world.texture_mip_scale, detail_map, detail_sampler, detail_uv);
     let occ = sample_material(scene.world.texture_mip_scale, occlusion_map, occlusion_sampler, input.uv);
     capture_specular_occlusion(occ.r);
-    let detail_color = clamp(detail_sample.rgb + vec3<f32>(occ.b) - vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
     let color = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
-    let masked_color = fma(vec3<f32>(color.a), color.rgb - detail_color, detail_color);
-    let colored = fma(vec3<f32>(weapon_detail.w), masked_color - color.rgb, color.rgb) * input.color.rgb;
-    let diffuse = colored * colored;
+    let diffuse = weapon_detail_diffuse(color, detail_sample, occ, weapon_detail.w, input.color.rgb);
     let normal = native_model_mapped_normal(source(input), sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv).rg);
     capture_diffuse(normal, diffuse);
     let irradiance = native_model_atlas_irradiance(normal, input.grid_coords_and_vis.xyz, scene, model_lighting, model_lighting_sampler);
     let diffuse_lit = diffuse * (occ.r * irradiance);
     let specular = sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv);
-    let detail_specular = clamp(vec3<f32>(detail_sample.a - 0.5) + specular.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let masked_specular = fma(vec3<f32>(color.a), specular.rgb - detail_specular, detail_specular);
-    let specular_gamma = fma(vec3<f32>(weapon_detail.w), masked_specular - specular.rgb, specular.rgb);
+    let specular_gamma = weapon_detail_specular(specular, detail_sample, color.a, weapon_detail.w);
     let reflected = native_world_plain_specular_reflection(input.eye_to_vertex.xyz, normal,
         vec4<f32>(specular_gamma, specular.a), reflection_probe, reflection_sampler);
     let reflection = (occ.g * reflected) * input.reflection_correction;

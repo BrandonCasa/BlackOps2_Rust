@@ -206,7 +206,7 @@ impl MapId {
             Self::DieRise => include_str!("../../gameplay/dierise/parts.json"),
             Self::TranZit => include_str!("../../gameplay/tranzit/parts.json"),
             Self::Buried => include_str!("../../gameplay/buried/parts.json"),
-            Self::Origins => return Vec::new(),
+            Self::Origins | Self::DeadAir => return Vec::new(),
         };
         serde_json::from_str(source).expect("valid part definitions")
     }

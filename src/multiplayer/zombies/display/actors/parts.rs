@@ -1,5 +1,6 @@
 use super::*;
 use crate::origins::content::WeaponId;
+use crate::weapons::dead_air::{self, Carried, Group};
 
 #[derive(Component)]
 pub(super) struct Hands {
@@ -97,8 +98,13 @@ pub(super) fn held_weapons(
                     Transform::IDENTITY,
                 ))
                 .id();
-            if grip::applies(&weapon.id.0) {
-                commands.entity(entity).insert(grip::Model(model));
+            if game.map == MapId::DeadAir && dead_air::is_custom(&weapon.id) {
+                let pins = dead_air::carry(&mut commands.entity(model), &weapon.id, actor.owner);
+                commands
+                    .entity(entity)
+                    .insert(grip::Model(model, Some(pins)));
+            } else if grip::applies(&weapon.id.0) {
+                commands.entity(entity).insert(grip::Model(model, None));
             }
             for part in &weapon.pickup_parts {
                 commands.spawn((
@@ -148,7 +154,7 @@ pub(super) fn bind(
         if let Ok(model) = models.get(entity) {
             commands.entity(entity).remove::<grip::Model>();
             if let Some(grip) =
-                grip::Grip::bind(mount.body, parent.parent(), model.0, entity, find, &parents)
+                grip::Grip::bind(mount.body, parent.parent(), model, entity, find, &parents)
             {
                 commands.entity(entity).insert(grip);
             }
@@ -164,6 +170,40 @@ pub(super) fn align_roots(mut roots: Query<&mut Transform, With<PartialRoot>>) {
     for mut transform in &mut roots {
         transform.translation = Vec3::ZERO;
         transform.rotation = Quat::from_rotation_x(-FRAC_PI_2);
+    }
+}
+
+// Resolve the remote weapon from the replicated inventory on this frame.
+// Socket alignment below then keeps the animated rear grip against the palm.
+pub(super) fn animate_mechanisms(
+    game: Res<GameDefinition>,
+    time: Res<Time>,
+    survivors: Query<&Survivor>,
+    mut mechanisms: Query<(&mut Carried, &Children, &mut Transform), Without<Group>>,
+    mut groups: Query<(&Group, &mut Transform)>,
+) {
+    for (mut gun, children, mut action) in &mut mechanisms {
+        gun.support = None;
+        let Ok(s) = survivors.get(gun.owner) else {
+            continue;
+        };
+        let Some(def) = s
+            .inventory
+            .definition(&game.content.weapons)
+            .filter(|w| w.id == gun.weapon)
+        else {
+            continue;
+        };
+        let Some(pose) = dead_air::remote(&s.inventory, def, &s.player, time.elapsed_secs()) else {
+            continue;
+        };
+        action.set_if_neq(pose.root());
+        gun.support = Some(pose.support(&gun.weapon));
+        for part in children.iter() {
+            if let Ok((group, mut local)) = groups.get_mut(part) {
+                local.set_if_neq(pose.part(*group));
+            }
+        }
     }
 }
 

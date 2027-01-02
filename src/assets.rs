@@ -109,7 +109,7 @@ impl LaunchOptions {
                 let name = argument("--map", &mut args)?;
                 map = Some(
                     MapId::parse(&name.to_string_lossy())
-                        .ok_or("--map must be origins, tranzit, dierise or buried")?,
+                        .ok_or("--map must be origins, tranzit, dierise, buried or deadair")?,
                 );
             }
         }
@@ -131,18 +131,18 @@ impl LaunchOptions {
     ) -> Result<(Self, MapId), String> {
         let mut current = MapId::try_at(&root)?;
         if let Some(id) = requested
-            && current != id
+            && current != id.assets()
         {
             root = id.root(&root);
             current = MapId::try_at(&root)?;
         }
         let id = requested.unwrap_or(current);
-        if current != id || !root.join("world.json").is_file() {
+        if current != id.assets() || !root.join("world.json").is_file() {
             return Err(format!(
                 "Missing {} export at {}. Run pwsh -File tools/export_assets.ps1 -Map {}",
-                id.title(),
+                id.assets().title(),
                 root.display(),
-                id.key()
+                id.assets().key()
             ));
         }
         Ok((Self { asset_root: root }, id))
@@ -456,12 +456,34 @@ pub(crate) fn install_preview(app: &mut App) {
 }
 
 #[derive(Resource)]
-struct DefinitionTask(bevy::tasks::Task<Result<(GameDefinition, WorldGraphics), String>>);
+struct DefinitionTask(bevy::tasks::Task<Result<(GameDefinition, LevelGraphics), String>>);
+
+enum LevelGraphics {
+    Exported(Box<WorldGraphics>),
+    Platform(Box<crate::rendering::world::ActorLighting>),
+}
 
 pub(crate) struct WorldGraphics {
     models: crate::rendering::models::LoadedModels,
     fog: crate::rendering::fog::WorldFogDefinition,
     draws: crate::rendering::world::LoadedWorld,
+}
+
+/// Keep native fog and effect bindings without placing the donor level's
+/// geometry, local lamps or baked lighting volumes under the deck.
+pub(crate) fn platform_lighting(
+    root: &Path,
+    game: &GameDefinition,
+) -> Result<crate::rendering::world::ActorLighting, String> {
+    let data: WorldMetadata = crate::origins::try_read(&root.join(&game.world_metadata))?;
+    if data.zone != game.map.assets().zone() {
+        return Err("Dead Air requires the Origins export".into());
+    }
+    data.draws.actor_lighting(
+        data.fog,
+        crate::maps::dead_air::stage::actor_sky(),
+        crate::maps::dead_air::stage::ACTOR_FILL,
+    )
 }
 
 impl WorldGraphics {
@@ -540,6 +562,7 @@ pub(crate) fn release_world(commands: &mut Commands) {
 
 pub(crate) fn begin_load(
     mut commands: Commands,
+    map: Res<MapId>,
     options: Res<LaunchOptions>,
     roots: Query<
         Entity,
@@ -558,12 +581,18 @@ pub(crate) fn begin_load(
     }
     release_world(&mut commands);
     let root = options.asset_root.clone();
+    let map = *map;
     let task = bevy::tasks::IoTaskPool::get().spawn(async move {
         info!("Zombies asset root: {}", root.display());
+        if map == MapId::DeadAir {
+            let game = GameDefinition::load_dead_air(&root)?;
+            let lighting = platform_lighting(&root, &game)?;
+            return Ok((game, LevelGraphics::Platform(Box::new(lighting))));
+        }
         let definition = GameDefinition::try_load_from_root(&root)?;
         let graphics =
             WorldGraphics::load(&root, &definition.world_metadata, definition.map.zone())?;
-        Ok((definition, graphics))
+        Ok((definition, LevelGraphics::Exported(Box::new(graphics))))
     });
     commands.insert_resource(DefinitionTask(task));
 }
@@ -584,10 +613,18 @@ fn poll_definition(
         Ok(loaded) => loaded,
         Err(reason) => return commands.queue(LoadFailure(reason)),
     };
-    if let Err(reason) = assets.spawn(&mut commands, graphics, &definition.environment) {
-        return commands.queue(LoadFailure(reason));
+    match graphics {
+        LevelGraphics::Exported(graphics) => {
+            if let Err(reason) = assets.spawn(&mut commands, *graphics, &definition.environment) {
+                return commands.queue(LoadFailure(reason));
+            }
+            spawn_collision(&mut commands, &assets.server, &definition);
+        }
+        LevelGraphics::Platform(lighting) => {
+            lighting.install(&mut commands, &assets.server);
+            crate::maps::dead_air::collision(&mut commands);
+        }
     }
-    spawn_collision(&mut commands, &assets.server, &definition);
     commands.insert_resource(definition);
 }
 
@@ -789,6 +826,7 @@ pub(crate) fn asset_failures(
 
 fn finish_load(
     mut commands: Commands,
+    map: Res<MapId>,
     roots: Query<(&WorldAssetRoot, Option<&WorldInstance>), With<MapRoot>>,
     solids: Query<(), With<WorldCollider>>,
     spawner: Res<WorldInstanceSpawner>,
@@ -797,6 +835,12 @@ fn finish_load(
     native_models: Query<(Entity, &crate::rendering::models::NativeModelsRoot)>,
     mut next: ResMut<NextState<GameState>>,
 ) {
+    if *map == MapId::DeadAir {
+        if !solids.is_empty() {
+            next.set(GameState::StartingSession);
+        }
+        return;
+    }
     if roots.is_empty()
         || solids.is_empty()
         || native_worlds.is_empty()
@@ -835,7 +879,7 @@ mod tests {
             let root = id.root(&library);
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(root.join("world.json"), "{}").unwrap();
-            if id != MapId::Origins {
+            if id.assets() != MapId::Origins {
                 std::fs::write(root.join("map.json"), serde_json::to_vec(&id).unwrap()).unwrap();
             }
             for input in [&library, &root] {
@@ -1074,11 +1118,20 @@ fn load_each_zombie_world_with_its_own_lighting_and_brushes() {
         world.insert_resource(LaunchOptions {
             asset_root: map.root(&library),
         });
+        world.insert_resource(map);
         world.run_system_once(begin_load).unwrap();
         let task = world.remove_resource::<DefinitionTask>().unwrap();
         let (definition, graphics) = bevy::tasks::block_on(task.0).unwrap();
         assert_eq!(definition.map, map);
-        assert!(!definition.environment.brush_entities.is_empty());
-        graphics.fog.validate().unwrap();
+        match graphics {
+            LevelGraphics::Exported(graphics) => {
+                assert!(!definition.environment.brush_entities.is_empty());
+                graphics.fog.validate().unwrap();
+            }
+            LevelGraphics::Platform(_) => {
+                assert_eq!(map, MapId::DeadAir);
+                assert!(definition.environment.brush_entities.is_empty());
+            }
+        }
     }
 }

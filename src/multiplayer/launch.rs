@@ -644,6 +644,14 @@ mod tests {
             assert_eq!(lobby.map, map.key());
             assert_eq!(lobby.capacity, 4);
         }
+        let options = parse("--host --map deadair --capacity 4").unwrap();
+        let Launch::Multiplayer(host) = options.selection else {
+            panic!()
+        };
+        let (_, lobby) = host.host_lobby(false).unwrap();
+        assert!(lobby.zombies);
+        assert_eq!(lobby.map, "deadair");
+        assert_eq!(lobby.capacity, 4);
         assert!(parse("--dedicated zombies --map mp_raid").is_err());
         assert!(parse("--host --join 127.0.0.1:49760").is_err());
         assert!(parse("--host --capacity 6 --bots 6").is_err());

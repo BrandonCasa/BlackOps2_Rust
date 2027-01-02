@@ -4,6 +4,7 @@ use crate::{
     damage::{DamageQueue, EnemyDeath, Impact, ImpactSource},
     gameplay::{GameStep, Session, SessionEntity, Zombie},
     life::{LifeState, Vitality},
+    maps::dead_air::salvage::Salvage,
     origins::content::{DamageCategory, PowerupDefinition},
     player::Player,
     weapons::{HitRegion, WeaponInventory},
@@ -165,7 +166,7 @@ impl Drops {
                     .powerups
                     .iter()
                     .enumerate()
-                    .filter(|(_, powerup)| supported(powerup) && powerup.presentation.is_some())
+                    .filter(|(_, powerup)| supported(powerup))
                     .map(|(index, _)| index)
                     .collect();
                 crate::economy::source_shuffle(&mut self.cycle, session);
@@ -197,12 +198,13 @@ impl Drops {
             .position(|p| {
                 p.id.0 == id
                     && supported(p)
-                    && p.presentation.as_ref().is_some_and(|id| {
-                        game.content
-                            .presentations
-                            .iter()
-                            .any(|p| p.id == *id && p.scene.is_some())
-                    })
+                    && (Salvage::from_id(id).is_some()
+                        || p.presentation.as_ref().is_some_and(|id| {
+                            game.content
+                                .presentations
+                                .iter()
+                                .any(|p| p.id == *id && p.scene.is_some())
+                        }))
             })
             .ok_or("Powerup has no supported native pickup")?;
         if self.selection.is_some()
@@ -215,8 +217,40 @@ impl Drops {
             );
         }
         self.selection = Some(index);
+        // A requested salvage test still needs a qualifying death, floor
+        // and zone. Skip only the random eligibility roll.
+        if Salvage::from_id(id).is_some() {
+            self.earned = true;
+        }
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "dev-tools"))]
+#[test]
+fn salvage_choices_need_dead_air_and_obey_the_shuffle_bag_and_round_cap() {
+    let mut game = crate::test_support::armed_game();
+    let mut drops = Drops::default();
+    let mut session = Session::default();
+    let id = "powerup.static_field";
+    assert!(drops.select(id, &game).is_err());
+    game.content.enemies = crate::test_support::ACTORS.enemies.clone();
+    crate::maps::dead_air::configure(&mut game);
+    for name in [id, "powerup.hot_feed", "powerup.headline"] {
+        drops.select(name, &game).unwrap();
+        assert!(drops.earned);
+        assert!(drops.select(name, &game).is_err());
+        let index = drops
+            .next_powerup(&game, &mut session, false, false)
+            .unwrap();
+        assert_eq!(game.content.powerups[index].id.0, name);
+        drops.earned = false;
+        assert!(drops.select(name, &game).is_err());
+    }
+    drops.cycle.clear();
+    drops.count = 4;
+    assert!(drops.select(id, &game).is_err());
+    assert!(!drops.earned);
 }
 
 #[derive(Component)]
@@ -346,6 +380,7 @@ enum PickupKind {
     RandomPerk,
     BonusPlayer,
     BonusTeam,
+    Salvage(Salvage),
 }
 
 impl PickupKind {
@@ -361,7 +396,7 @@ impl PickupKind {
             "powerup.random_perk" => Self::RandomPerk,
             "powerup.bonus_points_player" => Self::BonusPlayer,
             "powerup.bonus_points_team" => Self::BonusTeam,
-            _ => return None,
+            _ => Self::Salvage(Salvage::from_id(id)?),
         })
     }
     fn solo(self) -> bool {
@@ -369,35 +404,45 @@ impl PickupKind {
     }
     fn accepts(self, state: LifeState) -> bool {
         state == LifeState::Standing
-            || (state == LifeState::Downed && !matches!(self, Self::ZombieBlood | Self::RandomPerk))
+            || (state == LifeState::Downed
+                && !matches!(
+                    self,
+                    Self::ZombieBlood | Self::RandomPerk | Self::Salvage(_)
+                ))
     }
     fn callouts(self) -> (Option<&'static str>, &'static str) {
         match self {
-            Self::Carpenter => (Some("powerup_carpenter"), "carpenter"),
-            Self::InstaKill => (Some("powerup_insta"), "instakill"),
-            Self::FullAmmo => (Some("powerup_ammo"), "maxammo"),
-            Self::DoublePoints => (None, "doublepoints"),
-            Self::ZombieBlood => (Some("powerup_zombie_blood"), "zombie_blood"),
-            Self::FireSale => (Some("powerup_firesale"), "firesale"),
-            Self::RandomPerk => (None, "perk"),
-            Self::BonusPlayer | Self::BonusTeam => (None, "blood_money"),
-            Self::Nuke => (Some("powerup_nuke"), "nuke"),
+            Self::Carpenter => (Some("powerup_carpenter"), "vox_zmba_powerup_carpenter_0"),
+            Self::InstaKill => (Some("powerup_insta"), "vox_zmba_powerup_instakill_0"),
+            Self::FullAmmo => (Some("powerup_ammo"), "vox_zmba_powerup_maxammo_0"),
+            Self::DoublePoints => (None, "vox_zmba_powerup_doublepoints_0"),
+            Self::ZombieBlood => (
+                Some("powerup_zombie_blood"),
+                "vox_zmba_powerup_zombie_blood_0",
+            ),
+            Self::FireSale => (Some("powerup_firesale"), "vox_zmba_powerup_firesale_0"),
+            Self::RandomPerk => (None, "vox_zmba_powerup_perk_0"),
+            Self::BonusPlayer | Self::BonusTeam => (None, "vox_zmba_powerup_blood_money_0"),
+            Self::Nuke => (Some("powerup_nuke"), "vox_zmba_powerup_nuke_0"),
+            Self::Salvage(kind) => (None, kind.sound()),
         }
     }
 }
 fn supported(definition: &PowerupDefinition) -> bool {
-    matches!(
-        PickupKind::from_id(&definition.id.0),
-        Some(
-            PickupKind::Nuke
-                | PickupKind::FullAmmo
-                | PickupKind::Carpenter
-                | PickupKind::InstaKill
-                | PickupKind::DoublePoints
-                | PickupKind::FireSale
-                | PickupKind::ZombieBlood
-        )
-    )
+    Salvage::from_id(&definition.id.0).is_some()
+        || definition.presentation.is_some()
+            && matches!(
+                PickupKind::from_id(&definition.id.0),
+                Some(
+                    PickupKind::Nuke
+                        | PickupKind::FullAmmo
+                        | PickupKind::Carpenter
+                        | PickupKind::InstaKill
+                        | PickupKind::DoublePoints
+                        | PickupKind::FireSale
+                        | PickupKind::ZombieBlood
+                )
+            )
 }
 fn sound(commands: &mut Commands, game: &GameDefinition, alias: &str, position: Vec3) {
     if game.audio.aliases.contains_key(alias) {
@@ -431,25 +476,35 @@ fn spawn_pickup(
     position: Vec3,
 ) -> Option<Entity> {
     let powerup = &game.content.powerups[index];
-    let scene = game
-        .content
-        .presentations
-        .iter()
-        .find(|p| Some(&p.id) == powerup.presentation.as_ref())?
-        .scene
-        .as_ref()?;
-    let entity = commands
-        .spawn((
-            SessionEntity,
-            Pickup {
-                definition: index,
-                remaining: 26.5,
-            },
-            WorldAssetRoot(server.load(scene.clone())),
-            Transform::from_translation(position),
-            Visibility::Inherited,
-        ))
-        .id();
+    let salvage = Salvage::from_id(&powerup.id.0);
+    let scene = if salvage.is_none() {
+        let presentation = powerup.presentation.as_ref()?;
+        let scene = game
+            .content
+            .presentations
+            .iter()
+            .find(|p| &p.id == presentation)?
+            .scene
+            .as_ref()?;
+        Some(WorldAssetRoot(server.load(scene.clone())))
+    } else {
+        None
+    };
+    let mut root = commands.spawn((
+        SessionEntity,
+        Pickup {
+            definition: index,
+            remaining: 26.5,
+        },
+        Transform::from_translation(position),
+        Visibility::Inherited,
+    ));
+    if let Some(kind) = salvage {
+        root.insert(kind);
+    } else if let Some(scene) = scene {
+        root.insert(scene);
+    }
+    let entity = root.id();
     sound(commands, game, "zmb_spawn_powerup", position);
     if game.audio.aliases.contains_key("zmb_spawn_powerup_loop") {
         crate::audio::emit_loop(
@@ -670,6 +725,8 @@ pub(crate) fn collect(
                 continue;
             }
             match kind {
+                // Map-specific effects consume PowerupCollected below.
+                PickupKind::Salvage(_) => {}
                 PickupKind::Carpenter => {
                     carpenter::start(&mut commands, &definition, pose.translation);
                 }
@@ -742,12 +799,7 @@ pub(crate) fn collect(
             if let Some(voice) = voice {
                 crate::audio::voice(&mut commands, voice, owner);
             }
-            sound(
-                &mut commands,
-                &definition,
-                &format!("vox_zmba_powerup_{announcer}_0"),
-                pose.translation,
-            );
+            sound(&mut commands, &definition, announcer, pose.translation);
             drops.collected += 1;
             commands.write_message(PowerupCollected(d.id.clone()));
             break;

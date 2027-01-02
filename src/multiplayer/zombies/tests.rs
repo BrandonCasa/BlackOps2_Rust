@@ -6,6 +6,170 @@ fn game() -> GameDefinition {
     crate::test_support::GAME.clone()
 }
 
+pub(super) fn station() -> GameDefinition {
+    let mut game = crate::test_support::armed_game();
+    game.content.enemies = crate::test_support::ACTORS.enemies.clone();
+    crate::maps::dead_air::configure(&mut game);
+    game
+}
+
+#[test]
+fn dead_air_starts_a_four_seat_wave_without_donor_collision() {
+    let game = station();
+    let mut app = crate::test_support::fixed_physics_app();
+    collision::install(&mut app, std::path::Path::new(""), &game).unwrap();
+    assert_eq!(game.spawn_points.len(), 4);
+    for slot in 0..4 {
+        app.world_mut()
+            .spawn(Survivor::spawn(slot, format!("Crew{slot}"), &game));
+    }
+    app.insert_resource(game)
+        .init_resource::<Session>()
+        .init_resource::<Survival>();
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    world
+        .resource_mut::<Time<Fixed>>()
+        .advance_by(std::time::Duration::from_secs(60));
+    world.run_system_once(encounters::rounds).unwrap();
+    let round = world.resource::<Survival>();
+    assert_eq!(round.round, 1);
+    assert!(round.remaining > world.resource::<GameDefinition>().rounds.population(1));
+    let mut walkers = world.query_filtered::<&Transform, With<Walker>>();
+    let feet = walkers.single(world).unwrap().translation;
+    assert!(feet.y > -3. && feet.y < 4.);
+    let mut players = world.query_filtered::<&Transform, With<Survivor>>();
+    assert!(
+        players
+            .iter(world)
+            .all(|p| p.translation.distance(feet) > 2.9)
+    );
+}
+
+#[test]
+fn dead_air_host_and_three_peers_share_positions_doors_and_custom_weapons() {
+    use crate::multiplayer::network::{
+        Lobby, NetworkPlugin,
+        tests::{connect, loopback, wait_until},
+    };
+    fn tick(app: &mut App) {
+        app.world_mut().run_schedule(PreUpdate);
+        app.world_mut().run_schedule(FixedUpdate);
+    }
+    fn channel(app: &mut App, game: &GameDefinition) {
+        app.add_plugins(NetworkPlugin)
+            .insert_resource(game.clone())
+            .init_resource::<Time<Fixed>>()
+            .init_resource::<Survival>()
+            .insert_resource(LevelReady)
+            .configure_sets(
+                FixedUpdate,
+                (SurvivalStep::Receive, SurvivalStep::Publish).chain(),
+            );
+        replication::install(app);
+    }
+    let game = station();
+    let lobby = Lobby {
+        name: "Station 09".into(),
+        map: "deadair".into(),
+        mode: "survival".into(),
+        zombies: true,
+        capacity: 4,
+        bots: 0,
+        public: false,
+    };
+    let mut server = Server::bind(loopback(), lobby, String::new()).unwrap();
+    server.reserve_host();
+    let mut clients = [1, 2, 3].map(|id| {
+        let client = connect(&mut server, &format!("Crew{id}"), "");
+        assert_eq!(client.slot(), Some(id));
+        assert_eq!(client.lobby().unwrap().map, "deadair");
+        let mut app = App::new();
+        app.insert_resource(client);
+        channel(&mut app, &game);
+        app
+    });
+    let mut host = App::new();
+    host.insert_resource(server);
+    channel(&mut host, &game);
+    let mut captain = Survivor::new(0, "Captain".into(), &game);
+    let gun = game
+        .content
+        .weapon_named(crate::weapons::dead_air::RELAY)
+        .unwrap();
+    captain.inventory.equip_from_menu(gun);
+    host.world_mut().spawn(captain.into_bundle(&game));
+    let mut team = salvage::Team::default();
+    team.effects
+        .take(crate::maps::dead_air::salvage::Salvage::Headline);
+    host.world_mut().resource_mut::<Survival>().salvage = Some(team);
+    let door = game.access.doors[0].connection.clone();
+    host.world_mut()
+        .resource_mut::<crate::access::ZoneAccess>()
+        .open
+        .insert(door.clone());
+    wait_until(|| {
+        tick(&mut host);
+        for app in &mut clients {
+            tick(app);
+        }
+        clients.iter_mut().all(|app| {
+            let mut survivors = app.world_mut().query::<&Survivor>();
+            survivors.iter(app.world()).count() == 4
+        })
+    });
+    for app in &mut clients {
+        let world = app.world_mut();
+        let team = world.resource::<Survival>().salvage.as_ref().unwrap();
+        assert!(
+            team.effects
+                .active(crate::maps::dead_air::salvage::Salvage::Headline)
+        );
+        assert!(world.resource::<crate::access::ZoneAccess>().opened(&door));
+        let mut occupants = world.query::<(&Survivor, &Transform)>();
+        for (player, pose) in occupants.iter(world) {
+            let feet = pose.translation - Vec3::Y * (player.player.height * 0.5);
+            assert!(feet.abs_diff_eq(
+                Vec3::from_array(game.spawn_points[player.id as usize]),
+                0.001
+            ));
+            if player.id == 0 {
+                assert_eq!(player.inventory.active().unwrap().definition, gun.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn dead_air_pack_replaces_the_buyers_active_slot_only_once() {
+    let game = station();
+    let mut world = World::new();
+    let mut survivor = Survivor::new(1, "Guest".into(), &game);
+    let gun = game
+        .content
+        .weapon_named(crate::weapons::dead_air::RELAY)
+        .unwrap();
+    let expected = gun.upgraded.clone().unwrap();
+    survivor.inventory.equip_from_menu(gun);
+    survivor.inventory.cancel_action();
+    survivor.points = 5500;
+    let entity = world.spawn(survivor.into_bundle(&game)).id();
+    let pack = Vec3::from_array(game.stations.as_ref().unwrap().pack.position);
+    world.get_mut::<Transform>(entity).unwrap().translation = pack + Vec3::Y - Vec3::Z;
+    world.get_mut::<Input>(entity).unwrap().0.interact = true;
+    world.init_resource::<Survival>();
+    world.insert_resource(collision::initial_access(&game));
+    world.insert_resource(game);
+    world.run_system_once(survivors::interact).unwrap();
+    let player = world.get::<Survivor>(entity).unwrap();
+    assert_eq!(player.points, 500);
+    assert_eq!(
+        player.inventory.active().unwrap().definition,
+        expected
+    );
+}
+
 #[test]
 fn admission_waits_for_a_loaded_client_before_starting_survival() {
     use crate::multiplayer::network::{

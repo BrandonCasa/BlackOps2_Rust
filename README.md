@@ -145,6 +145,47 @@ Use the D-pad to navigate menus, A to select and B to go back. LB and RB
 switch tabs in solo settings. Text entry and keyboard rebinding still use
 the keyboard or mouse.
 
+### Dead Air
+
+Dead Air is a solo survival map set on an offshore pirate radio station.
+It uses the full Origins client export for the cast, animations, audio and
+native rendering inputs. No separate map export is needed. Choose **Dead Air**
+under **Zombies → Map**, then **Play Solo**, or launch it directly.
+
+```powershell
+cargo run --locked -- --map deadair
+```
+
+- The deck starts powered. The M14 wall buy is on the left as you approach
+  the tower. Pack-a-Punch is on the back of the tower.
+- Follow the amber signs uphill to the Orpheum or the green signs downhill
+  to Ward 09. Each building has a central aisle, two side exits and a route
+  around the outside. Look for the M1927 behind the theatre and the Galil
+  behind the ward. Both rear yards can host the Mystery Box.
+- Find the Relay-9 at Turbine and the Siren at Sonar or roll the Mystery Box.
+  Drop a Siren beacon to draw a crowd, then shoot the beacon with the Relay-9
+  to detonate it early for double damage. Pack-a-Punch turns the Relay-9 into
+  Nine Lives and the Siren into Last Broadcast.
+- Take either ramp behind spawn up to the stern gallery. Buy Undertow at the
+  torpedo rack to pull enemies into a crushing vortex. Electrify it with
+  Relay-9 or upgrade it to Maelstrom for a wider reach.
+- Look for a glowing fuse on the bow railing near Uplink. Follow the
+  floor arrows behind the theatre and ward to find two more at the rails.
+  Recover them to power the Pulse console on the gallery. It fires three
+  electrical sweeps and recharges at the start of each round.
+- Kill five zombies inside each of the three amber relay rings in any order.
+  Hold Interact at the tower console to go on air. Score nine kills inside
+  the red ring during the rush to earn 3,750 points and the Arc Shield.
+  The shield automatically stuns nearby enemies. Five kills recharge it.
+- Return to the tower to summon the Jammer. Get clear of the pink rings
+  before lightning strikes. Below half health, the Jammer sprints and
+  targets three locations at once. Each win awards 2,500 points and boosts
+  weapon damage by 15% for the session, up to 75%.
+- Open the scoreboard for quest instructions and fuse progress.
+
+See the [Station 09 field guide](docs/dead-air/README.md) for the deck
+layout, offscreen Vulkan captures and a close look at the weapon models.
+
 ### TranZit, Die Rise and Buried
 
 Export one or more installed maps with PowerShell 7. Origins stays the default.

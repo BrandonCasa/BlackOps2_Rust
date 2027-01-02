@@ -50,7 +50,7 @@ impl Programs {
         // The pipeline cache outlives editor previews. Keep one module identity
         // per level because entry point indices are local to its contract.
         let (handle, contract, source): (Handle<Shader>, _, _) = match map {
-            MapId::Origins => {
+            MapId::Origins | MapId::DeadAir => {
                 return Self {
                     contracts: serde_json::from_str(include_str!(
                         "../../gameplay/origins/fx_shaders.json"

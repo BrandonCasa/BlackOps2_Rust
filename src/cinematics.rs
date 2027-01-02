@@ -22,7 +22,7 @@ pub(crate) struct LoadingPlayback {
     pub first_frame: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     video: Option<Video>,
 }
-#[derive(Resource, serde::Deserialize)]
+#[derive(Resource, Default, serde::Deserialize)]
 pub(crate) struct Cinematics {
     intro: Option<Sequence>,
     ending: Option<Sequence>,

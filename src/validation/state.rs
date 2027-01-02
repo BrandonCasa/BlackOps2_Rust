@@ -845,6 +845,12 @@ pub(super) fn overlay(
     if let Ok(mut text) = text.single_mut() {
         text.0 = label.clone();
     } else if let Ok(camera) = cameras.single() {
+        // Station 09 uses both upper corners for its live objective panels.
+        let (left, width, max_width) = if *map == crate::maps::MapId::DeadAir {
+            (percent(28.), px(422.), percent(44.))
+        } else {
+            (px(12.), Val::Auto, Val::Auto)
+        };
         commands.spawn((
             Overlay,
             Text::new(label.clone()),
@@ -859,7 +865,9 @@ pub(super) fn overlay(
             Node {
                 position_type: PositionType::Absolute,
                 top: px(12.),
-                left: px(12.),
+                left,
+                width,
+                max_width,
                 padding: UiRect::all(px(8.)),
                 ..default()
             },

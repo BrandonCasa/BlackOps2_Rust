@@ -74,6 +74,9 @@ pub(super) fn rounds(
             }
         }
         survival.round += 1;
+        if game.map == crate::maps::MapId::DeadAir {
+            survival.salvage.get_or_insert_default();
+        }
         survival.remaining = population(&game, survival.round, players.iter().count());
         session.round = survival.round;
         survival.next_spawn = if survival.round == 1 {

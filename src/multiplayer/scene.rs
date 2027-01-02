@@ -64,6 +64,14 @@ fn graphical_defaults_preserve_the_saved_mouse_controls() {
     assert_eq!(app.world().resource::<ControlSettings>(), &saved);
 }
 
+fn prepare(app: &mut App) {
+    settings::install(app, settings::local_path());
+    app.init_resource::<crate::cinematics::LoadingPlayback>()
+        .init_resource::<SessionClock>()
+        .init_resource::<SessionId>()
+        .add_plugins(WorldRenderingPlugin);
+}
+
 fn load(
     app: &mut App,
     root: &Path,
@@ -77,16 +85,12 @@ fn load(
     let zone = zone.to_owned();
     let task = bevy::tasks::IoTaskPool::get()
         .spawn(async move { WorldGraphics::load(&root, &file, &zone) });
-    settings::install(app, settings::local_path());
+    prepare(app);
     app.insert_resource(Scene {
         task,
         environment,
         props,
     })
-    .init_resource::<crate::cinematics::LoadingPlayback>()
-    .init_resource::<SessionClock>()
-    .init_resource::<SessionId>()
-    .add_plugins(WorldRenderingPlugin)
     .add_systems(
         Update,
         (
@@ -98,7 +102,18 @@ fn load(
     );
 }
 
-pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) {
+pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) -> Result<(), String> {
+    if game.map == crate::maps::MapId::DeadAir {
+        let lighting = crate::assets::platform_lighting(root, game)?;
+        prepare(app);
+        let server = app.world().resource::<AssetServer>().clone();
+        lighting.install(&mut app.world_mut().commands(), &server);
+        app.world_mut().flush();
+        // No native world or static models are pending. The procedural set
+        // finishes in Startup before either peer submits controls.
+        app.insert_resource(LevelReady);
+        return Ok(());
+    }
     if game.map == crate::maps::MapId::Origins {
         app.init_resource::<Weather>();
     }
@@ -110,6 +125,7 @@ pub(super) fn survival(app: &mut App, root: &Path, game: &GameDefinition) {
         game.environment.clone(),
         vec![],
     );
+    Ok(())
 }
 
 pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String> {

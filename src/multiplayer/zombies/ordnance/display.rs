@@ -78,6 +78,8 @@ struct Played {
     impacts: u32,
     steps: u32,
     kills: u32,
+    corona: u32,
+    arcs: u32,
     remote_sockets: u32,
 }
 
@@ -253,6 +255,16 @@ fn play(
                 if let Some(flight) = playback.flights.remove(&src.shot) {
                     flight.finish(&mut commands, Some(event.point));
                 }
+                // A single discharge can produce nine arc events. Play
+                // the impact once at the original contact on every client.
+                if crate::weapons::dead_air::relay_chain(&src.weapon.0).is_some() {
+                    audio::binding(
+                        &mut commands,
+                        &game,
+                        &format!("{}.explode", src.weapon.0),
+                        SoundSource::World(event.point),
+                    );
+                }
                 let explicit = if src.goo() {
                     audio::binding(
                         &mut commands,
@@ -283,6 +295,43 @@ fn play(
                 #[cfg(feature = "dev-tools")]
                 {
                     playback.played.impacts += 1;
+                }
+            }
+            Kind::Corona => {
+                native_fx::dead_air::corona(
+                    &mut commands,
+                    event.point,
+                    event.vector,
+                    src.weapon.0 == crate::weapons::dead_air::SOLAR_FLARE,
+                    weapon.mechanics.explosion_radius,
+                );
+                audio::binding(
+                    &mut commands,
+                    &game,
+                    &format!("{}.explode", src.weapon.0),
+                    SoundSource::World(event.point),
+                );
+                #[cfg(feature = "dev-tools")]
+                {
+                    playback.played.corona += 1;
+                }
+            }
+            Kind::Arc => {
+                // A lethal hop can arrive after its walker was despawned.
+                // lightning_arc finalizes both world endpoints immediately.
+                let target = walkers
+                    .iter()
+                    .find(|(_, walker)| Some(walker.id) == event.target)
+                    .map_or(Entity::PLACEHOLDER, |(entity, _)| entity);
+                crate::combat_effects::lightning_arc(
+                    &mut commands,
+                    target,
+                    event.point,
+                    event.vector,
+                );
+                #[cfg(feature = "dev-tools")]
+                {
+                    playback.played.arcs += 1;
                 }
             }
             Kind::Kill => {

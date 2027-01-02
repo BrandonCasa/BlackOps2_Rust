@@ -14,6 +14,7 @@ use crate::{
 use avian3d::prelude::*;
 use bevy::{prelude::*, world_serialization::WorldInstanceReady};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub(crate) mod dead_air_motion;
 mod eyes;
 mod gibs;
 mod leg_skins;
@@ -1249,6 +1250,7 @@ impl Plugin for EnemyPlugin {
                 PostUpdate,
                 (
                     partial_roots,
+                    dead_air_motion::pose.run_if(resource_exists::<GameDefinition>),
                     wounded_joints.run_if(resource_exists::<GameDefinition>),
                     follow_sockets,
                 )
@@ -2974,7 +2976,7 @@ struct DistanceClock {
 fn tracking_range(map: crate::maps::MapId, crawler: bool) -> (f32, f32) {
     use crate::maps::MapId;
     let (distance, height) = match map {
-        MapId::Origins => (1520., 1000.),
+        MapId::Origins | MapId::DeadAir => (1520., 1000.),
         MapId::TranZit => (1500., f32::INFINITY),
         MapId::DieRise => (1000., 500.),
         MapId::Buried => (if crawler { 2400. } else { 1600. }, 600.),

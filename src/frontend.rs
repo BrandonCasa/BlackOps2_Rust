@@ -154,7 +154,12 @@ fn show(
         ))
         .with_children(|parent| {
             if !matches!(**state, GameState::GameOver) {
-                if game.map == MapId::Origins
+                if game.map == MapId::DeadAir {
+                    parent.spawn((
+                        crate::maps::dead_air::poster(&server),
+                        rect(599., 117., 592., 333.),
+                    ));
+                } else if game.map == MapId::Origins
                     && game
                         .content
                         .ui_assets

@@ -54,7 +54,7 @@ pub(super) fn present(
                     ))
                     .id();
                 commands.entity(model).insert(Bear(root));
-                if game.map == crate::maps::MapId::Origins {
+                if game.map.assets() == crate::maps::MapId::Origins {
                     audio::emit(
                         &mut commands,
                         "zmb_hellbox_bear",

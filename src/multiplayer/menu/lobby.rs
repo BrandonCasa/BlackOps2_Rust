@@ -105,7 +105,7 @@ impl LobbyState {
             .iter()
             .position(|m| exported(&root.join("levels").join(m.id)))
             .unwrap_or(0);
-        let zombie = MapId::ALL
+        let zombie = MapId::EXPORTED
             .into_iter()
             .find(|m| m.root(&root).join("world.json").is_file())
             .unwrap_or_default();
@@ -413,8 +413,11 @@ impl Menu {
                 })
                 .collect(),
             Page::Zombies => vec![
-                row("Play Solo", StartZombies)
-                    .hint("Select difficulty on the Zombies title screen."),
+                row("Play Solo", StartZombies).hint(if lobby.zombie == MapId::DeadAir {
+                    "Tune three relays, then survive the broadcast at the tower."
+                } else {
+                    "Select difficulty on the Zombies title screen."
+                }),
                 zm_map(),
                 Row::open(Page::ZombieHost, "Host a private cooperative game."),
                 browse(),
@@ -423,8 +426,11 @@ impl Menu {
             Page::ZombieMaps => MapId::ALL
                 .into_iter()
                 .map(|id| {
-                    row(id.title(), ZombieMap(id))
-                        .hint("Select this map for your next Zombies game.")
+                    row(id.title(), ZombieMap(id)).hint(if id == MapId::DeadAir {
+                        "Solo broadcast quest or four-player survival at sea. Requires the Origins export."
+                    } else {
+                        "Select this map for your next Zombies game."
+                    })
                 })
                 .collect(),
             Page::ZombieHost => vec![
@@ -646,7 +652,7 @@ impl Menu {
                 if !id.root(&lobby.root).join("world.json").is_file() {
                     return Err(format!(
                         "Export {} with tools/export_assets.ps1 before playing.",
-                        id.key()
+                        id.assets().key()
                     ));
                 }
                 return Ok(Some(if matches!(action, HostZombies) {

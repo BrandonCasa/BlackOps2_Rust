@@ -267,6 +267,20 @@ impl GameDefinition {
             definition.stations = Some(try_read(&root.join("stations.json"))?);
             definition.mover_shapes = crate::maps::MoverShapes::load(root)?;
         }
+        Self::bind_actors(root, definition)
+    }
+
+    pub(crate) fn load_dead_air(root: &Path) -> Result<Self, String> {
+        // Bind the exported cast in its original namespace. No BSP, movers,
+        // entity metadata or navigation from the donor map is needed.
+        let mut definition: Self = try_read(&root.join("game.json"))?;
+        definition.navigation_metadata = None;
+        let mut game = Self::bind_actors(root, definition)?;
+        crate::maps::dead_air::configure(&mut game);
+        Ok(game)
+    }
+
+    fn bind_actors(root: &Path, mut definition: Self) -> Result<Self, String> {
         crate::perks::bind_machines(&mut definition, root)?;
         audio::bind(&mut definition, root).map_err(|error| format!("Audio bindings: {error}"))?;
         weapons::bind(&mut definition, root)

@@ -6,7 +6,7 @@ import bevy_pbr::render::{
 import package::rendering::native_world::{normal_slope, slope_normal, surface_probe};
 import package::rendering::native_scripted_model::emissive_probe;
 import package::rendering::native_brdf::direct_specular;
-import package::rendering::native_gbuffer::guide_roughness;
+import package::rendering::native_gbuffer::{equipment_gloss, guide_roughness};
 
 struct GearSample {
     position: vec4f,
@@ -93,7 +93,7 @@ fn shade(surface: PbrInput, mapped_gloss: f32, amounts: vec2f) -> vec4f {
     let ambient = irradiance(sample.ambient, n);
     let correction = reflection_correction(sample, surface.world_normal);
     let roughness = clamp(m.perceptual_roughness, .04, 1.);
-    let fallback = saturate(log2(max(1., 2. / pow(roughness, 4.) - 2.)) / 13.);
+    let fallback = equipment_gloss(roughness);
     let gloss = select(fallback, mapped_gloss, mapped_gloss >= 0.);
     let diffuse = m.base_color.rgb * (1. - m.metallic);
     let f0 = mix(.16 * m.reflectance * m.reflectance, m.base_color.rgb, m.metallic);

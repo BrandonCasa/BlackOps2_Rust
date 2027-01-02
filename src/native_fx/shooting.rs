@@ -325,8 +325,7 @@ struct StaffGlow {
     active: Option<(Entity, u32)>,
 }
 
-#[cfg_attr(test, derive(Clone))]
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct TracerDefinition {
     pub(crate) kind: String,
     material: String,
@@ -334,17 +333,46 @@ pub(crate) struct TracerDefinition {
     pub(crate) speed: f32,
     pub(crate) beam_length: f32,
     pub(crate) beam_width: f32,
-    screw_radius: f32,
-    screw_distance: f32,
+    pub(super) screw_radius: f32,
+    pub(super) screw_distance: f32,
     pub(crate) fade_time: f32,
     pub(crate) fade_scale: f32,
     tex_repeat_rate: f32,
-    colors: [[f32; 4]; 5],
+    pub(super) colors: [[f32; 4]; 5],
 }
 
 pub(crate) fn origins_tracers() -> BTreeMap<String, TracerDefinition> {
     serde_json::from_str(include_str!("../../gameplay/origins/tracers.json"))
         .expect("original weapon TracerDef records")
+}
+
+// All shots start at the animated muzzle. The discharge is a tight helix,
+// the sound wave a wider spiral. Distances are native inches.
+pub(super) fn dead_air_tracers(catalog: &mut Catalog) {
+    use crate::weapons::dead_air::{RELAY, SIREN, UNDERTOW};
+    for (id, [r, g, b], radius, pitch) in [
+        (RELAY, [0.03, 0.96, 1.], 0.85, 18.),
+        (SIREN, [1., 0.37, 0.05], 3.2, 12.),
+        (UNDERTOW, [0.33, 0.51, 1.], 2.4, 37.),
+    ] {
+        catalog.tracers.insert(
+            id.into(),
+            TracerDefinition {
+                kind: "Laser".into(),
+                material: "gfx_tracer".into(),
+                draw_interval: 1,
+                speed: 4800.,
+                beam_length: 360.,
+                beam_width: 1.8,
+                screw_radius: radius,
+                screw_distance: pitch,
+                fade_time: 0.,
+                fade_scale: 1.,
+                tex_repeat_rate: 2.,
+                colors: [0., 0.55, 0.95, 1., 0.].map(|alpha| [r, g, b, alpha]),
+            },
+        );
+    }
 }
 
 #[derive(Component)]
@@ -622,6 +650,11 @@ fn shots(
         let flash_pose = socket_pose(flash, &poses, effects.flash_offset);
         if let (Some(effect), Some(tag), Some(_pose)) = (muzzle, flash, flash_pose) {
             let _emitter = viewmodel_fx(&mut commands, effect, tag, effects.flash_offset, 1.);
+            // The workshop guns keep their receiver's gas, smoke and shell
+            // effects. Their coloured muzzle ports ride the very same tag.
+            if catalog.contains(&shot.weapon.0) {
+                viewmodel_fx(&mut commands, &shot.weapon.0, tag, effects.flash_offset, 1.);
+            }
             #[cfg(feature = "dev-tools")]
             commands
                 .entity(_emitter)

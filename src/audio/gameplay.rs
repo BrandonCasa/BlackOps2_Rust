@@ -43,6 +43,10 @@ impl EquipClock {
             *self = Self::default();
             return;
         };
+        if crate::maps::dead_air::foley::owns(game, &held.definition) {
+            *self = Self::default();
+            return;
+        }
         let switched = self.weapon.as_ref() != Some(&held.definition);
         let source = SoundSource::attached(player);
         if switched || self.sequence != inventory.sequence {
@@ -279,7 +283,7 @@ fn reset_trigger_audio(mut state: ResMut<TriggerAudio>, mut score: ResMut<score:
 
 fn map_underscore(map: MapId, room: &str) -> &'static str {
     match map {
-        MapId::Origins => "mus_underscore_default",
+        MapId::Origins | MapId::DeadAir => "mus_underscore_default",
         MapId::TranZit => "mus_transit_underscore",
         MapId::DieRise => "mus_highrise_underscore",
         MapId::Buried if room.starts_with("buried_mansion_") => "mus_underscore_hauntedhouse",
@@ -689,6 +693,9 @@ fn actions(
         else {
             continue;
         };
+        if crate::maps::dead_air::foley::owns_notes(&game, &rig.weapon, clip) {
+            continue;
+        }
         let animation_index = || {
             game.content
                 .animations
@@ -1330,11 +1337,11 @@ fn world(
     }
     if round_started {
         if !state.raid && !score.ghost_round() {
-            emit(
-                &mut commands,
-                "mus_zombie_round_start",
-                SoundSource::World(position),
-            );
+            let cue = (session.round == 1)
+                .then(|| game.audio.bindings.get("round.opening"))
+                .flatten()
+                .map_or("mus_zombie_round_start", String::as_str);
+            emit(&mut commands, cue, SoundSource::World(position));
         }
         state.round = session.round;
     }
