@@ -533,10 +533,10 @@ fn prepare(
             continue;
         };
         let limits = device.limits();
-        // RR reads just one packed material per pixel. Keep a full record for
-        // the previous-history binding even at tiny render sizes.
+        // RR packs four roughness bytes per word, padding the last word of
+        // each row. The unused previous binding must still fit one History.
         let history_bytes = if rr.is_some() {
-            (4 * u64::from(size.x) * u64::from(size.y)).max(24)
+            (4 * u64::from(size.x.div_ceil(4)) * u64::from(size.y)).max(24)
         } else {
             lighting_bytes(size)
         };

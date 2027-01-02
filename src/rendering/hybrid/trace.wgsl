@@ -12,8 +12,8 @@ struct Light {
     emitter_radius: f32,
 }
 struct LightGrid {
-    cells: array<vec2u, 4096>,
-    lights: array<Light>,
+    offsets: array<u32, 4097>,
+    data: array<vec4u>, // four indices per vector, then five vectors per light
 }
 @group(0) @binding(13) var<storage, read> grid: LightGrid;
 @group(0) @binding(19) var emitter_radiance: texture_2d<f32>;
@@ -32,7 +32,20 @@ fn light_color(light: Light) -> vec3f {
 
 fn light_span(p: vec3f) -> vec2u {
     let cell = vec2u(clamp(p.xz / 8.0 + 32.0, vec2f(0), vec2f(63)));
-    return grid.cells[cell.y * 64u + cell.x];
+    let i = cell.y * 64u + cell.x;
+    return vec2u(grid.offsets[i], grid.offsets[i + 1u]);
+}
+
+fn light_id(i: u32) -> u32 {
+    return grid.data[i >> 2u][i & 3u];
+}
+
+fn grid_light(id: u32) -> Light {
+    let start = ((grid.offsets[4096] + 3u) >> 2u) + id * 5u;
+    let extra = bitcast<vec4f>(grid.data[start + 4u]);
+    return Light(bitcast<vec4f>(grid.data[start]), bitcast<vec4f>(grid.data[start + 1u]),
+        bitcast<vec4f>(grid.data[start + 2u]), bitcast<vec4f>(grid.data[start + 3u]),
+        extra.x, extra.y, extra.z, extra.w);
 }
 struct TraceView {
     world_from_clip: mat4x4f,
@@ -68,8 +81,9 @@ struct History {
 @group(0) @binding(7) var<storage, read> previous: array<History>;
 @group(0) @binding(8) var<storage, read_write> current: array<u32>;
 @group(0) @binding(9) var<storage, read_write> cache: array<atomic<u32>>;
-// Color origin, residency/emission slot, cutout threshold (water flag when untextured).
-@group(0) @binding(10) var<storage, read> materials: array<vec4u>;
+// Low/high halves: color tile and residency/emission slot. Second word: cutout
+// threshold and emitter tag, or the water flag for an untextured hit.
+@group(0) @binding(10) var<storage, read> materials: array<vec2u>;
 @group(0) @binding(11) var atlas: texture_2d<f32>;
 @group(0) @binding(12) var<storage, read> triangles: array<u32>;
 
@@ -142,10 +156,15 @@ fn hit_uv(hit: RayIntersection, id: u32) -> vec2f {
     return fract(uv);
 }
 
+fn tile_origin(index: u32) -> vec2u {
+    return vec2u(index & 63u, index >> 6u) * 64u;
+}
+
 fn covered(hit: RayIntersection) -> bool {
     let id = hit.instance_custom_data + hit.geometry_index;
     let tile = materials[id];
-    if tile.z == 0u { return false; }
+    if tile.x == 0u { return false; }
+    let origin = tile_origin(tile.x & 65535u);
     let alpha = unpack4x8unorm(triangles[triangles[id] + 4u * hit.primitive_index + 3u]);
     let vertex = alpha.x + dot(alpha.yz - alpha.xx, hit.barycentrics);
     let uv = hit_uv(hit, id) * 64.0 - 0.5;
@@ -153,21 +172,21 @@ fn covered(hit: RayIntersection) -> bool {
     var taps: vec4f;
     if all(lo < vec2u(63)) {
         // Gather exactly at the four-texel corner. Keep the original bilinear weights.
-        let center = vec2f(tile.xy + lo + 1u) / vec2f(textureDimensions(atlas));
+        let center = vec2f(origin + lo + 1u) / vec2f(textureDimensions(atlas));
         taps = textureGather(3, atlas, projected_sampler, center).wzxy;
     } else {
         // Wrap within this material, never across atlas tiles.
         let hi = (lo + 1u) % vec2u(64);
-        taps = vec4f(textureLoad(atlas, tile.xy + lo, 0).a,
-            textureLoad(atlas, tile.xy + vec2u(hi.x, lo.y), 0).a,
-            textureLoad(atlas, tile.xy + vec2u(lo.x, hi.y), 0).a,
-            textureLoad(atlas, tile.xy + hi, 0).a);
+        taps = vec4f(textureLoad(atlas, origin + lo, 0).a,
+            textureLoad(atlas, origin + vec2u(hi.x, lo.y), 0).a,
+            textureLoad(atlas, origin + vec2u(lo.x, hi.y), 0).a,
+            textureLoad(atlas, origin + hi, 0).a);
     }
     let f = fract(uv);
     let a = mix(taps.x, taps.y, f.x);
     let b = mix(taps.z, taps.w, f.x);
     let coverage = vertex * mix(a, b, f.y);
-    return select(coverage >= 128.0 / 255.0, coverage > 0.0, (tile.w & 255u) == 1u);
+    return select(coverage >= 128.0 / 255.0, coverage > 0.0, (tile.y & 255u) == 1u);
 }
 
 fn visible(p: vec3f, direction: vec3f, distance: f32) -> bool {
@@ -228,21 +247,21 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     let n = normalize(cross(e0, e1));
     let id = hit.instance_custom_data + hit.geometry_index;
     let tile = materials[id];
-    if tile.z == 0u {
-        return Hit(hit.t, faceForward(n, direction, n), tile.w != 0u, vec3f(0), vec3f(0), 0u);
+    if tile.x == 0u {
+        return Hit(hit.t, faceForward(n, direction, n), tile.y != 0u, vec3f(0), vec3f(0), 0u);
     }
     // Bilinear secondary hits without bleeding into adjacent 64x64 tiles.
     let uv = hit_uv(hit, id);
     let pixel = clamp(uv * 64.0, vec2f(0.5), vec2f(63.5));
     let texel = 1.0 / vec2f(textureDimensions(atlas));
-    let color = textureSampleLevel(atlas, projected_sampler, (vec2f(tile.xy) + pixel) * texel, 0.0).rgb;
+    let origin = tile_origin(tile.x & 65535u);
+    let color = textureSampleLevel(atlas, projected_sampler, (vec2f(origin) + pixel) * texel, 0.0).rgb;
     var emission = vec3f(0);
-    if tile.z >= 2u {
-        let index = tile.z - 2u;
-        let origin = vec2u(index % 64u, index / 64u) * 64u;
-        emission = hit_emission(origin, uv);
+    let glow = tile.x >> 16u;
+    if glow >= 2u {
+        emission = hit_emission(tile_origin(glow - 2u), uv);
     }
-    return Hit(hit.t, faceForward(n, direction, n), false, color * color, emission, tile.w >> 8u);
+    return Hit(hit.t, faceForward(n, direction, n), false, color * color, emission, tile.y >> 8u);
 }
 
 fn falloff(light: Light, from_light: vec3f, d: f32) -> vec3f {
@@ -313,7 +332,8 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
     var area: Candidate;
     var next_area: Candidate;
     for (var i = span.x; i < span.y; i++) {
-        let light = grid.lights[i];
+        let id = light_id(i);
+        let light = grid_light(id);
         let delta = light.position_radius.xyz - p;
         let d2 = dot(delta, delta);
         let radius = light.position_radius.w;
@@ -325,7 +345,7 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
         let rgb = light_color(light) * (dot(n, dir) * falloff(light, -dir, d));
         let power = luminance(rgb);
         if power <= 0.0001 { continue; }
-        let candidate = Candidate(rgb, power, dir, d - light.shell, light.emitter_radius / d, i);
+        let candidate = Candidate(rgb, power, dir, d - light.shell, light.emitter_radius / d, id);
         // Direct diffuse spill must not evict an authored lamp, its shadow
         // fallback, or its specular lobe, even if the surface is brighter.
         if is_emitter(light) {
@@ -367,7 +387,7 @@ fn sun_visible(p: vec3f, uv: vec2f) -> bool {
 fn unblocked(p: vec3f, c: Candidate, uv: vec2f) -> bool {
     if c.power <= 0.0 { return false; }
     if c.distance <= 2.0 * BIAS { return true; }
-    let light = grid.lights[c.id];
+    let light = grid_light(c.id);
     let axis = select(c.dir, light.direction_outer.xyz, light.beam_length > 0.0);
     let offset = basis(axis) * vec3f(uv * light.emitter_radius, 0);
     let ray = c.dir * (c.distance + light.shell) + offset;
@@ -403,13 +423,13 @@ fn emitter_visibility(p: vec3f, c: Candidate) -> f32 {
 
 fn direct_visibility(p: vec3f, c: Candidate, uv: vec2f) -> f32 {
     if c.power <= 0.0 { return 0.0; }
-    if is_emitter(grid.lights[c.id]) { return emitter_visibility(p, c); }
+    if is_emitter(grid_light(c.id)) { return emitter_visibility(p, c); }
     return f32(unblocked(p, c, uv));
 }
 
 struct Irradiance {
     rgb: vec3f,
-    emitter: u32, // grid index + 1, zero when no area source reached the receiver
+    emitter: u32, // light index + 1, zero when no area source reached the receiver
 }
 
 fn irradiance_at(p: vec3f, n: vec3f) -> Irradiance {
@@ -429,7 +449,7 @@ fn irradiance_at(p: vec3f, n: vec3f) -> Irradiance {
         if !unblocked(p, lamp, disk()) { return result; }
     }
     result.rgb += lamp.rgb;
-    if is_emitter(grid.lights[lamp.id]) { result.emitter = lamp.id + 1u; }
+    if is_emitter(grid_light(lamp.id)) { result.emitter = lamp.id + 1u; }
     return result;
 }
 
@@ -473,12 +493,13 @@ fn emitter_at(receiver: vec3f, hit: vec3f, tag: u32) -> u32 {
     var closest = 1e20;
     var result = 0u;
     for (var i = span.x; i < span.y; i++) {
-        let lamp = grid.lights[i];
+        let id = light_id(i);
+        let lamp = grid_light(id);
         if !is_emitter(lamp) || lamp.projector.x != f32(tag) { continue; }
         let d = distance(lamp.position_radius.xyz, hit);
         if d < closest && d <= 2.0 * lamp.emitter_radius
             && distance(receiver, lamp.position_radius.xyz) < lamp.position_radius.w {
-            result = i + 1u;
+            result = id + 1u;
             closest = d;
         }
     }
@@ -524,7 +545,7 @@ fn indirect_ray(origin: vec3f, wi: vec3f, normal: vec3f, pixel: vec2u) -> Path {
         if hit.emitter_tag != 0u && any(glow > vec3f(0)) {
             let source = emitter_at(p, p + hit.distance * direction, hit.emitter_tag);
             if source != 0u {
-                if !any(light_color(grid.lights[source - 1u]) > vec3f(0)) {
+                if !any(light_color(grid_light(source - 1u)) > vec3f(0)) {
                     // A live cue can turn off a surface whose atlas is static.
                     glow = vec3f(0);
                 } else if source == previous_emitter || (bounce == 0u &&
@@ -646,7 +667,7 @@ fn lamp_fog(ndc: vec2f, ray: vec3f, depth_limit: f32) -> vec3f {
     return fog * view.sun_direction.w;
 }
 
-// Full temporal records match History. RR instead writes only the material word.
+// Full temporal records match History. RR only needs the roughness byte.
 fn store_history(index: u32, value: History) {
     let base = index * 6u;
     current[base] = bitcast<u32>(value.depth);
@@ -686,7 +707,7 @@ fn area_gloss(roughness: f32) -> f32 {
 fn local_light(c: Candidate, visibility: f32, diffuse: vec3f, n: vec3f, v: vec3f,
     roughness: f32, f0: f32) -> vec3f {
     if visibility <= 0.0 || c.power <= 0.0 { return vec3f(0); }
-    if is_emitter(grid.lights[c.id]) {
+    if is_emitter(grid_light(c.id)) {
         // Combine the disk's half-vector footprint with the GGX slope.
         // The normalized lobe widens and loses peak intensity at close range.
         let slope = min(1.0, length(vec2f(roughness * roughness, 0.5 * c.angular_radius)));
@@ -890,18 +911,49 @@ fn resolve_lobe(lobe: Lobe, contrast: f32, rough: f32, encoded: vec3f, response:
     return (lobe.sum + lobe.brightest.rgb * retained) * inv;
 }
 
+struct GatherTap {
+    normal: vec4f,
+    diffuse_depth: vec4f,
+    spec_distance: vec4f,
+}
+
+fn unpack_incident(s: Incident) -> GatherTap {
+    let br = unpack2x16float(s.diffuse_b_spec_r);
+    return GatherTap(unpack4x8snorm(s.normal),
+        vec4f(unpack2x16float(s.diffuse_rg), br.x, s.depth),
+        vec4f(br.y, unpack2x16float(s.spec_gb), s.distance));
+}
+
+var<workgroup> noisy_tile: array<GatherTap, 144>;
+
 @compute @workgroup_size(8, 8)
-fn denoise(@builtin(global_invocation_id) gid: vec3u) {
+fn denoise(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lane: u32) {
     let dims = (view.render_size + 1u) / 2u;
+    // The 64 overlapping 5x5 filters share one 12x12 tile. Zero depth
+    // rejects taps outside the image. All lanes must reach the barrier.
+    let local = gid.xy % 8u;
+    let base = gid.xy - local - 2u;
+    for (var i = lane; i < 144u; i += 64u) {
+        let q = base + vec2u(i % 12u, i / 12u);
+        if all(q < dims) {
+            var value = unpack_incident(noisy[q.y * dims.x + q.x]);
+            if value.diffuse_depth.w != 0.0 {
+                value.normal = vec4f(normalize(value.normal.xyz), value.normal.w);
+            }
+            noisy_tile[i] = value;
+        }
+    }
+    workgroupBarrier();
     if any(gid.xy >= dims) { return; }
     let index = gid.y * dims.x + gid.x;
+    let slot = i32((local.y + 2u) * 12u + local.x + 2u);
     let center = noisy[index];
     if center.depth == 0.0 {
         samples[index] = center;
         return;
     }
-    let guide = unpack4x8snorm(center.normal);
-    let n = normalize(guide.xyz);
+    let guide = noisy_tile[slot].normal;
+    let n = guide.xyz;
     let rough = abs(guide.w);
     let z_scale = 1.0 / max(0.002, abs(center.depth) * 0.018);
     let pixel = launch_pixel(gid.xy, view.render_size);
@@ -917,13 +969,12 @@ fn denoise(@builtin(global_invocation_id) gid: vec3u) {
     var reflection: Lobe;
     for (var y = -2; y <= 2; y++) {
         for (var x = -2; x <= 2; x++) {
-            let q = vec2u(vec2i(gid.xy) + vec2i(x, y));
-            if any(q >= dims) { continue; }
-            let tap = noisy[q.y * dims.x + q.x];
-            let nr = unpack4x8snorm(tap.normal);
-            if tap.depth * center.depth <= 0.0 || (abs(nr.w) < 0.0625) != (rough < 0.0625) { continue; }
-            let depth_w = saturate(1.0 - abs(tap.depth - center.depth) * z_scale);
-            let dn = 1.0 - saturate(dot(n, normalize(nr.xyz)));
+            let tap = noisy_tile[slot + y * 12 + x];
+            let nr = tap.normal;
+            let depth_z = tap.diffuse_depth.w;
+            if depth_z * center.depth <= 0.0 || (abs(nr.w) < 0.0625) != (rough < 0.0625) { continue; }
+            let depth_w = saturate(1.0 - abs(depth_z - center.depth) * z_scale);
+            let dn = 1.0 - saturate(dot(n, nr.xyz));
             let distance2 = f32(x*x + y*y);
             let rough_delta = abs(rough - abs(nr.w));
             let diffuse_w = depth_w * saturate(1.0 - dn * 5.0) * exp2(-distance2 * 0.28)
@@ -931,17 +982,17 @@ fn denoise(@builtin(global_invocation_id) gid: vec3u) {
             var spec_w = depth_w * saturate(1.0 - dn * mix(96.0, 8.0, rough))
                 * saturate(1.0 - rough_delta * 6.0)
                 * exp2(-distance2 * mix(2.0, 0.28, rough));
-            if center.distance > 0.0 && tap.distance > 0.0 {
-                let gap = abs(tap.distance - center.distance) / max(tap.distance, center.distance);
+            let hit_distance = tap.spec_distance.w;
+            if center.distance > 0.0 && hit_distance > 0.0 {
+                let gap = abs(hit_distance - center.distance) / max(hit_distance, center.distance);
                 spec_w *= saturate(1.0 - gap * (1.0 - rough));
             }
-            let br = unpack2x16float(tap.diffuse_b_spec_r);
-            let incoming = vec3f(unpack2x16float(tap.diffuse_rg), br.x);
-            let reflected = vec3f(br.y, unpack2x16float(tap.spec_gb));
+            let incoming = tap.diffuse_depth.rgb;
+            let reflected = tap.spec_distance.rgb;
             let wd = diffuse_w / (1.0 + peak(incoming * diffuse_response));
             let wr = spec_w / (1.0 + peak(reflected * glossy_response));
             illumination = include_sample(illumination, incoming, wd, false);
-            reflection = include_sample(reflection, reflected, wr, tap.distance > 0.0);
+            reflection = include_sample(reflection, reflected, wr, hit_distance > 0.0);
         }
     }
     let gi = resolve_lobe(illumination, 2.0, rough, encoded, albedo);
@@ -956,12 +1007,6 @@ struct Estimate {
     valid: bool,
 }
 
-struct GatherTap {
-    normal: vec4f,
-    diffuse_depth: vec4f,
-    spec_distance: vec4f,
-}
-
 var<workgroup> incident_tile: array<GatherTap, 49>;
 
 fn stage_incident(gid: vec2u, shift: vec2u, size: vec2u) -> vec2i {
@@ -973,11 +1018,7 @@ fn stage_incident(gid: vec2u, shift: vec2u, size: vec2u) -> vec2i {
         let dims = (size + 1u) / 2u;
         let uv = base + vec2i(vec2u(lane % 7u, lane / 7u));
         let q = vec2u(clamp(uv, vec2i(0), vec2i(dims) - 1));
-        let s = samples[q.y * dims.x + q.x];
-        let br = unpack2x16float(s.diffuse_b_spec_r);
-        incident_tile[lane] = GatherTap(unpack4x8snorm(s.normal),
-            vec4f(unpack2x16float(s.diffuse_rg), br.x, s.depth),
-            vec4f(br.y, unpack2x16float(s.spec_gb), s.distance));
+        incident_tile[lane] = unpack_incident(samples[q.y * dims.x + q.x]);
     }
     return base;
 }
@@ -1042,7 +1083,7 @@ var<workgroup> shadows: array<Shadow, 64>;
 
 fn signature(c: Candidate) -> u32 {
     if c.power <= 0.0 { return 0u; }
-    let light = grid.lights[c.id];
+    let light = grid_light(c.id);
     let pos = bitcast<vec3u>(light.position_radius.xyz);
     let cone = pack4x8snorm(light.direction_outer);
     return pcg(pos.x ^ pcg(pos.y ^ pcg(pos.z ^ cone)));
@@ -1078,8 +1119,22 @@ fn filtered_shadow(l: vec2i, z: f32, n: vec3f, key: u32, mask: vec4f, old: Histo
     return select(result, current_vis, (difference < vec4f(0.027)) | (difference > vec4f(0.85)));
 }
 
+var<workgroup> rr_roughness: array<f32, 64>;
+
+// RR groups never shift. Share the incident tile barrier and let one lane
+// per four horizontal pixels own a whole word, even at the right edge.
+fn store_roughness(pixel: vec2u, lane: u32, size: vec2u, roughness: f32) {
+    rr_roughness[lane] = roughness;
+    workgroupBarrier();
+    if all(pixel < size) && (pixel.x & 3u) == 0u {
+        let word = pixel.y * ((size.x + 3u) >> 2u) + (pixel.x >> 2u);
+        current[word] = pack4x8unorm(vec4f(rr_roughness[lane], rr_roughness[lane + 1u],
+            rr_roughness[lane + 2u], rr_roughness[lane + 3u]));
+    }
+}
+
 @compute @workgroup_size(8, 8)
-fn trace(@builtin(global_invocation_id) gid: vec3u) {
+fn trace(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lane: u32) {
     let size = textureDimensions(hdr);
     // Move the filter boundaries so the same pixels don't always miss
     // a neighbor. Padded lanes still have to reach workgroupBarrier().
@@ -1156,7 +1211,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     var key = 0u;
     let tile_base = stage_incident(gid.xy, shift, size);
     if rr {
-        workgroupBarrier();
+        store_roughness(gid.xy, lane, size, select(0.0, select(abs(nr.w), roughness, shade), valid));
     } else {
         // filtered_shadow already synchronizes the group.
         key = (signature(lights.first) ^ (signature(lights.second) >> 3u)
@@ -1164,17 +1219,15 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
         visibility = filtered_shadow(vec2i(gid.xy % 8u), select(0.0, receiver, shade), n, key, mask, old);
         // The screen tile shifts each frame. Never reintroduce its motion
         // into a resolved area shadow, particularly on first-person meshes.
-        if lights.first.power > 0.0 && is_emitter(grid.lights[lights.first.id]) { visibility.y = a; }
-        if lights.second.power > 0.0 && is_emitter(grid.lights[lights.second.id]) { visibility.z = b; }
+        if lights.first.power > 0.0 && is_emitter(grid_light(lights.first.id)) { visibility.y = a; }
+        if lights.second.power > 0.0 && is_emitter(grid_light(lights.second.id)) { visibility.z = b; }
         if lights.area.power > 0.0 { visibility.w = c; }
     }
     if !inside { return; }
     if !shade {
-        var skipped: History;
-        if valid { skipped.material = pack4x8unorm(vec4f(surface.rgb, abs(nr.w))); }
-        if rr {
-            current[index] = skipped.material;
-        } else {
+        if !rr {
+            var skipped: History;
+            if valid { skipped.material = pack4x8unorm(vec4f(surface.rgb, abs(nr.w))); }
             store_history(index, skipped);
         }
         textureStore(hdr, pixel, vec4f(native_color + fog, 0));
@@ -1188,10 +1241,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let exposure = view.sun_direction.w;
     let path = gather(pixel, size, receiver, n, roughness, diffuse, water, tile_base, encoded);
     var indirect = path.radiance * (attenuation * exposure);
-    if rr {
-        // RR owns temporal accumulation. dlss_inputs only reads the shaded roughness.
-        current[index] = pack4x8unorm(material);
-    } else {
+    if !rr {
         let age = old.normal_age >> 24u;
         let history_rgb = vec3f(unpack2x16float(old.rg), unpack2x16float(old.b_lights).x);
         let limit = select(16u, 4u, water);

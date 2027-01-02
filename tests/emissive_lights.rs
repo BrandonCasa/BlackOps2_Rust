@@ -8,12 +8,16 @@ use wgpu::{util::DeviceExt, *};
 // contains an occluder, the center cell three active patches and one switched
 // off, and the right cell two patches sharing the budget with a primary lamp.
 fn lights() -> Vec<u8> {
-    let mut cells = vec![[0u32, 4]; 4096];
-    cells[32 * 64 + 31] = [4, 5];
-    cells[32 * 64 + 33] = [5, 8];
-    let mut bytes: Vec<_> = cells
+    let mut offsets = vec![0u32; 4097];
+    let center = 32 * 64 + 32;
+    offsets[center] = 1;
+    offsets[center + 1] = 5;
+    offsets[center + 2..].fill(8);
+    // Align the index vectors to 16 bytes. The left cell references light 4.
+    let mut bytes: Vec<_> = offsets
         .into_iter()
-        .flatten()
+        .chain([0; 3])
+        .chain([4, 0, 1, 2, 3, 5, 6, 7])
         .flat_map(u32::to_le_bytes)
         .collect();
     for (id, x) in [0., 1.2, 2.4, -1.2, -8., 8., 9.2, 8.]
@@ -60,6 +64,12 @@ fn direct_lighting_replaces_only_the_sampled_visible_emitter() {
         include_str!("../src/rendering/native_brdf.wesl"),
         include_str!("../src/rendering/native_projector.wesl"),
         r#"
+        @compute @workgroup_size(8,8)
+        fn check_roughness(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lane: u32) {
+            let size = vec2u(259,9);
+            let value = f32((gid.x + gid.y * size.x) & 255u) / 255.0;
+            store_roughness(gid.xy, lane, size, select(0.0, value, all(gid.xy < size)));
+        }
         @group(0) @binding(20) var<storage, read_write> measured: array<vec4f>;
         @compute @workgroup_size(1) fn check_emitters(@builtin(global_invocation_id) thread: vec3u) {
             let i = thread.x;
@@ -241,7 +251,7 @@ fn direct_lighting_replaces_only_the_sampled_visible_emitter() {
     let cache = buffer(&[0; 4096], BufferUsages::STORAGE);
     let triangles = buffer(&[0; 64], BufferUsages::STORAGE);
     let material = buffer(
-        &[64u32, 0, 2, 123 << 8]
+        &[1u32 | (2 << 16), 123 << 8]
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>(),
@@ -282,10 +292,58 @@ fn direct_lighting_replaces_only_the_sampled_visible_emitter() {
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(CASES as u32, 1, 1);
     }
+    // Exercise all byte codes and the partial workgroups at both edges.
+    let guide_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("check_roughness"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    const ROW: usize = 260;
+    let guides = buffer(
+        &[0xaa; ROW * 9 + 4],
+        BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+    );
+    let guides_read = buffer(
+        &[0; ROW * 9 + 4],
+        BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+    );
+    let guide_group = device.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout: &guide_pipeline.get_bind_group_layout(0),
+        entries: &[BindGroupEntry {
+            binding: 8,
+            resource: guides.as_entire_binding(),
+        }],
+    });
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&guide_pipeline);
+        pass.set_bind_group(0, &guide_group, &[]);
+        pass.dispatch_workgroups(33, 2, 1);
+    }
+    encoder.copy_buffer_to_buffer(&guides, 0, &guides_read, 0, (ROW * 9 + 4) as u64);
     encoder.copy_buffer_to_buffer(&result, 0, &readback, 0, (CASES * 16) as u64);
     queue.submit([encoder.finish()]);
     readback.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+    guides_read
+        .slice(..)
+        .map_async(MapMode::Read, |r| r.unwrap());
     device.poll(PollType::wait_indefinitely()).unwrap();
+    let guide_bytes = guides_read.slice(..).get_mapped_range().unwrap();
+    for y in 0..9 {
+        for x in 0..ROW {
+            assert_eq!(
+                guide_bytes[y * ROW + x],
+                if x == 259 { 0 } else { (y * 259 + x) as u8 },
+                "roughness ({x},{y})"
+            );
+        }
+    }
+    assert_eq!(&guide_bytes[9 * ROW..], &[0xaa; 4]);
+
     let bytes = readback.slice(..).get_mapped_range().unwrap();
     // Balanced diffuse hit, additional reflection, proxy ID, full-quality direct hit.
     let expected = [

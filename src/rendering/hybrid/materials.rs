@@ -208,7 +208,7 @@ pub(in crate::rendering) struct HitMaterials {
     pub buffer: Option<Buffer>,
     pub atlas: Option<TextureView>,
     tiles: Tiles,
-    records: Vec<[[u8; 4]; 4]>,
+    records: Vec<[[u8; 4]; 2]>,
     slots: Vec<Option<(MaterialKey, Option<HitTexture>)>>,
     ready_rigid: Option<u32>,
     ready_animated: Option<u64>,
@@ -216,7 +216,10 @@ pub(in crate::rendering) struct HitMaterials {
 
 const TILE_SIZE: u32 = 64;
 const TILES_PER_ROW: u32 = 64;
-pub(super) const RECORD_SIZE: u64 = size_of::<[u32; 4]>() as u64;
+pub(super) const RECORD_SIZE: u64 = size_of::<[u32; 2]>() as u64;
+// The high half stores 0 (pending/untextured), 1 (color only), or glow index + 2.
+// Keep both tile indices exact, including the last tile in a full atlas.
+const _: () = assert!(TILES_PER_ROW * TILES_PER_ROW + 1 <= u16::MAX as u32);
 
 fn tile_origin(index: u32) -> UVec2 {
     UVec2::new(index % TILES_PER_ROW, index / TILES_PER_ROW) * TILE_SIZE
@@ -345,11 +348,11 @@ impl HitMaterials {
                     }
                 }
                 *slot = None;
-                self.records[index] = [[0; 4]; 4];
+                self.records[index] = default();
                 changed = true;
             }
         }
-        self.records.resize(count, [[0; 4]; 4]);
+        self.records.resize(count, default());
         self.slots.resize(count, None);
         self.ready_rigid = Some(scene.rigid_revision);
         self.ready_animated = scene.animated_revision;
@@ -373,7 +376,7 @@ impl HitMaterials {
             let (texture, cutoff) = match resolve(key) {
                 Some((None, _)) => {
                     let water = matches!(key, MaterialKey::Water(_));
-                    self.records[index] = [0, 0, 0, u32::from(water)].map(u32::to_le_bytes);
+                    self.records[index] = [0, u32::from(water)].map(u32::to_le_bytes);
                     changed = true;
                     *slot = Some((key, None));
                     continue;
@@ -393,11 +396,8 @@ impl HitMaterials {
                 .and_then(|e| self.tiles.reserve(TileKey::Emission(e)));
             let (emission_tile, glow) =
                 emission.map_or((1, false), |(index, upload)| (index + 2, upload));
-            let color_origin = tile_origin(tile);
             self.records[index] = [
-                color_origin.x,
-                color_origin.y,
-                emission_tile,
+                tile | (emission_tile << 16),
                 u32::from(cutoff)
                     | if emission_tile >= 2 {
                         super::emission::tag(key) << 8
@@ -412,7 +412,7 @@ impl HitMaterials {
                     texture,
                     Upload {
                         emission_tile,
-                        color_origin,
+                        color_origin: tile_origin(tile),
                         write_color: color as u32,
                         write_emission: glow as u32,
                         mask_alpha: texture.emission.is_some_and(|e| e.mask_alpha) as u32,
@@ -617,7 +617,9 @@ fn ray_material_updates_distinguish_motion_rebinding_and_late_images() {
         Some(1)
     );
     assert_eq!(table.tiles.live[&TileKey::Color(texture.color)].1, 2);
-    let flags = u32::from_le_bytes(table.records[1][3]);
+    assert_eq!(table.records[0].map(u32::from_le_bytes), [1 << 16, 0]);
+    assert_eq!(u32::from_le_bytes(table.records[1][0]), 3 << 16);
+    let flags = u32::from_le_bytes(table.records[1][1]);
     assert_eq!(flags & 255, 90);
     assert_eq!(flags >> 8, super::emission::tag(lamp));
     assert_eq!(
@@ -642,7 +644,7 @@ fn ray_material_updates_distinguish_motion_rebinding_and_late_images() {
         table.refresh(&scene, |_| Some((None, 0)), |_, _| unreachable!()),
         Some(0)
     );
-    assert_eq!(table.records[0].map(u32::from_le_bytes), [0, 0, 0, 1]);
+    assert_eq!(table.records[0].map(u32::from_le_bytes), [0, 1]);
     assert!(table.tiles.live.is_empty());
     assert_eq!(table.tiles.free.len(), 2);
 }

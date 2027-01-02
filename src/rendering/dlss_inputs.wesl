@@ -101,8 +101,9 @@ fn fragment(input: Input) -> Output {
             material = vec4<f32>(faceForward(normalize(material.xyz), ray, material.xyz), material.w);
             @if(HYBRID) {
                 if specular_distance >= 0.0 {
-                    let index = u32(pixel.y) * u32(reprojection.render_size.x) + u32(pixel.x);
-                    material.w = unpack4x8unorm(history[index]).a;
+                    let stride = (u32(reprojection.render_size.x) + 3u) >> 2u;
+                    let word = history[u32(pixel.y) * stride + (u32(pixel.x) >> 2u)];
+                    material.w = unpack4x8unorm(word)[u32(pixel.x) & 3u];
                 }
             }
             let reflectance = specular_albedo(material.w, saturate(abs(dot(material.xyz, ray))));
